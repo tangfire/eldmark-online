@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# M3 graphical E2E: Nakama + Go Zone + two real Godot clients (attacker/observer).
+# Usage: ZONE_TICKET_KEY=... bash scripts/m3_e2e.sh   (from eldmark-online/)
+set -u
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+GODOT="${GODOT:-$ROOT/../.tools/Godot_v4.7.2-stable_win64.exe}"
+KEY="${ZONE_TICKET_KEY:-m3-e2e-key-2026}"
+RES="$ROOT/test-results/m3"
+CLIENT="$ROOT/godot-client"
+mkdir -p "$RES/attacker" "$RES/observer"
+
+echo "== build go-zone =="
+(cd "$ROOT/go-zone-server" && go build -o /tmp/go-zone.exe ./cmd/go-zone) || exit 1
+
+echo "== clean leftovers =="
+taskkill //IM Godot_v4.7.2-stable_win64.exe //F >/dev/null 2>&1
+for pid in $(netstat -ano | grep ":24700" | grep -oE "[0-9]+$" | sort -u); do
+  taskkill //PID "$pid" //F >/dev/null 2>&1
+done
+sleep 1
+
+echo "== start go-zone =="
+/tmp/go-zone.exe -addr 127.0.0.1:24700 -metrics 127.0.0.1:24701 -ticket-key "$KEY" \
+  > "$RES/zone.log" 2>&1 &
+ZONE_PID=$!
+
+echo "== start nakama =="
+(cd "$ROOT/nakama-server" && ZONE_TICKET_KEY="$KEY" docker compose up -d postgres nakama) || exit 1
+for i in $(seq 1 40); do
+  st=$(docker inspect -f '{{.State.Health.Status}}' template_nk_backend 2>/dev/null)
+  [ "$st" = "healthy" ] && break; sleep 3
+done
+echo "nakama=$st"
+[ "$st" = "healthy" ] || { kill $ZONE_PID; exit 1; }
+
+echo "== start attacker =="
+"$GODOT" --path "$CLIENT" -- --nakama=127.0.0.1:8450 --device-id=atk-device-0001 \
+  --name=Ana --e2e=attacker --e2e-report="$RES/attacker/report.json" \
+  --e2e-shots="$RES/attacker" > "$RES/attacker/client.log" 2>&1 &
+ATK_PID=$!
+sleep 1
+
+echo "== start observer =="
+"$GODOT" --path "$CLIENT" -- --nakama=127.0.0.1:8450 --device-id=obs-device-0001 \
+  --name=Boris --e2e=observer --e2e-report="$RES/observer/report.json" \
+  --e2e-shots="$RES/observer" > "$RES/observer/client.log" 2>&1 &
+OBS_PID=$!
+
+# Hard cap: wait until BOTH clients exit (the attacker finishes first); kill
+# anything still alive at 120 s.
+for i in $(seq 1 120); do
+  o=0; a=0
+  kill -0 $OBS_PID 2>/dev/null || o=1
+  kill -0 $ATK_PID 2>/dev/null || a=1
+  [ "$o" = "1" ] && [ "$a" = "1" ] && break
+  sleep 1
+done
+kill -0 $OBS_PID 2>/dev/null && { kill $OBS_PID; echo "observer timeout"; }
+kill -0 $ATK_PID 2>/dev/null && { kill $ATK_PID; echo "attacker timeout"; }
+wait $OBS_PID 2>/dev/null; OBS_RC=$?
+wait $ATK_PID 2>/dev/null; ATK_RC=$?
+echo "== zone metrics =="
+curl -s http://127.0.0.1:24701/metrics > "$RES/zone_metrics.txt" 2>/dev/null
+kill $ZONE_PID 2>/dev/null
+
+echo "== reports =="
+echo "--- attacker (rc=$ATK_RC) ---"; cat "$RES/attacker/report.json" 2>/dev/null || tail -25 "$RES/attacker/client.log"
+echo "--- observer (rc=$OBS_RC) ---"; cat "$RES/observer/report.json" 2>/dev/null || tail -25 "$RES/observer/client.log"
+[ -f "$RES/attacker/report.json" ] && [ -f "$RES/observer/report.json" ] && \
+  grep -q '"ok": true' "$RES/attacker/report.json" && grep -q '"ok": true' "$RES/observer/report.json"
