@@ -1,0 +1,29 @@
+# Godot generated/imported/editor data
+godot-client/.godot/
+godot-client/build/
+godot-client/.import/
+godot-client/export.cfg
+godot-client/export_presets.cfg
+
+# Go build/test artifacts
+**/bin/
+**/build/
+!nakama-server/build/
+!nakama-server/build/**
+**/coverage.out
+**/coverage.html
+**/*.test
+**/*.prof
+
+# Local secrets/configuration
+.env
+.env.*
+!.env.example
+**/local-secrets/
+**/*.key
+**/*.pem
+
+# Logs and generated reports
+**/*.log
+**/reports/
+**/test-results/
