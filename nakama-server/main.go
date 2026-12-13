@@ -23,11 +23,12 @@ import (
 )
 
 var (
-	errInternalError  = runtime.NewError("internal server error", 13) // INTERNAL
-	errMarshal        = runtime.NewError("cannot marshal type", 13)   // INTERNAL
-	errNoInputAllowed = runtime.NewError("no input allowed", 3)       // INVALID_ARGUMENT
-	errNoUserIdFound  = runtime.NewError("no user ID in context", 3)  // INVALID_ARGUMENT
-	errUnmarshal      = runtime.NewError("cannot unmarshal type", 13) // INTERNAL
+	errInternalError  = runtime.NewError("internal server error", 13)             // INTERNAL
+	errMarshal        = runtime.NewError("cannot marshal type", 13)               // INTERNAL
+	errNoInputAllowed = runtime.NewError("no input allowed", 3)                   // INVALID_ARGUMENT
+	errNoUserIdFound  = runtime.NewError("no user ID in context", 3)              // INVALID_ARGUMENT
+	errUnmarshal      = runtime.NewError("cannot unmarshal type", 13)             // INTERNAL
+	errZoneKeyMissing = runtime.NewError("ZONE_TICKET_KEY is not configured", 13) // INTERNAL
 )
 
 const (
@@ -47,6 +48,16 @@ func InitModule(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runti
 	}
 
 	if err := initializer.RegisterRpc(rpcIdRewards, rpcRewards); err != nil {
+		return err
+	}
+
+	// Eldmark Online control plane: issues short-lived HMAC tickets that the
+	// Go Dedicated Zone verifies (shared ZONE_TICKET_KEY).
+	zoneCfg, err := loadZoneConfig()
+	if err != nil {
+		return err
+	}
+	if err := initializer.RegisterRpc(rpcIdJoinZone, rpcJoinZone(zoneCfg)); err != nil {
 		return err
 	}
 

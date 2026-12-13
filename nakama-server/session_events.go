@@ -49,7 +49,8 @@ func eventSessionEndFunc(db *sql.DB) func(context.Context, runtime.Logger, *api.
 		}
 
 		// Restrict the time allowed with the DB operation so we can fail fast in a stampeding herd scenario.
-		ctx2, _ := context.WithTimeout(ctx, 1*time.Second)
+		ctx2, cancel := context.WithTimeout(ctx, 1*time.Second)
+		defer cancel()
 		query := `
 UPDATE
     users AS u
@@ -108,17 +109,20 @@ func eventSessionStartFunc(nk runtime.NakamaModule) func(context.Context, runtim
 				continue
 			}
 
-			ctx2, _ := context.WithTimeout(context.Background(), 3*time.Second)
+			ctx2, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			if err := nk.NotificationsSend(ctx2, notifications); err != nil {
 				logger.WithField("err", err).Error("nk.NotificationsSend error.")
+				cancel()
 				continue
 			}
 
 			// Force disconnect the socket for the user's other game client.
 			if err := nk.SessionDisconnect(ctx2, presence.GetSessionId()); err != nil {
 				logger.WithField("err", err).Error("nk.SessionDisconnect error.")
+				cancel()
 				continue
 			}
+			cancel()
 		}
 	}
 }
