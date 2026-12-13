@@ -11,8 +11,9 @@ services:
       - "5432"
     image: postgres:12.2-alpine
     ports:
+      # 5432 is free on this host; the internal 8080 mapping is not published
+      # because another local stack already owns host port 8080.
       - "5432:5432"
-      - "8080:8080"
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "postgres", "-d", "nakama"]
       interval: 3s
@@ -21,28 +22,17 @@ services:
     volumes:
       - data:/var/lib/postgresql/data
 
-  tf:
-    image: tensorflow/serving
-    container_name: template_tf
-    environment:
-      - MODEL_NAME=ttt
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8501/"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    ports:
-      - "8501"
-    volumes:
-      - ./model:/models/ttt
-    restart: unless-stopped
 
   nakama:
     build: .
     container_name: template_nk_backend
     depends_on:
       - postgres
-      - tf
+    environment:
+      - ZONE_TICKET_KEY=${ZONE_TICKET_KEY:?set ZONE_TICKET_KEY}
+      - ZONE_ID=${ZONE_ID:-vado_gris}
+      - ZONE_HOST=${ZONE_HOST:-127.0.0.1}
+      - ZONE_PORT=${ZONE_PORT:-24700}
     entrypoint:
       - "/bin/sh"
       - "-ecx"
@@ -61,9 +51,11 @@ services:
     links:
       - "postgres:db"
     ports:
-      - "7349:7349"
-      - "7350:7350"
-      - "7351:7351"
+      # Workspace convention: host HTTP 8450 / realtime 8449 / console 8451
+      # (container keeps Nakama defaults so the healthcheck and config match).
+      - "8450:7350"
+      - "8449:7349"
+      - "8451:7351"
     restart: unless-stopped
 
 volumes:
