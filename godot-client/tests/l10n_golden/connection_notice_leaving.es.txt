@@ -1,0 +1,3 @@
+label	Saliendo de la zona
+label	Estás en combate: tu personaje se queda 15 segundos en la zona antes de desaparecer.
+button	Salir ya

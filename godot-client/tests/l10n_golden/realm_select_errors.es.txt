@@ -1,0 +1,16 @@
+label	Eldmark
+label	Elige tu reino
+button	Vardheim
+button	Solmarch
+tooltip	El servidor ha rechazado este reino: tiene demasiados jugadores
+button	Askarra
+tooltip	Este reino no puede entrar en la zona
+label	Completo
+label	Servidor
+placeholder	dirección o dirección:puerto
+label	Nombre
+placeholder	de 3 a 16 letras, empezando por mayúscula
+label	El nombre debe tener al menos 3 letras
+label	Escribe la dirección del servidor
+button	Salir
+button	Entrar

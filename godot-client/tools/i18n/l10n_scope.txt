@@ -1,0 +1,54 @@
+# Files already migrated to L10n (docs/localization.md section 10.3). Every increment adds its own.
+#
+# l10n_extract.py reads the .tscn and .tres files listed here (code calls are explicit marking, so all of
+# scripts/client is read for them); l10n_scan.py (L1c) checks that nothing in these files is left unmarked.
+# One path or glob per line, relative to the repository root.
+
+# L1a: the L10n runtime and the settings window.
+scripts/client/l10n/l10n.gd
+scripts/client/ui/client_settings.gd
+scripts/client/ui/settings_menu.gd
+scripts/client/ui/ui_confirm_dialog.gd
+scripts/client/audio/audio_buses.gd
+
+# L1b: the development realm choice.
+scenes/ui/realm_select.tscn
+scripts/client/realm_select.gd
+scripts/client/l10n/realm_text.gd
+scripts/client/l10n/name_rule_text.gd
+
+# L1c: the title screen (sign in, forgot password) and the base of the front screens.
+scripts/client/ui/front_screen.gd
+scripts/client/ui/title_screen.gd
+
+# MUN-13: the world data (place names and pass prompts).
+data/zones/*.tres
+data/zones/*/layout.tres
+data/dungeons/*.tres
+# PRG-47: the level-up notice and what the level opens.
+scripts/client/progress/level_up_banner.gd
+scripts/client/progress/unlock_text.gd
+# UI-27 (MUN-16): the "Press E" prompt, the window of inscriptions and the texts of the interactables.
+scripts/client/world/interaction_texts.gd
+scripts/client/world/interaction_detector.gd
+scripts/client/ui/interaction_prompt.gd
+scripts/client/ui/inscription_window.gd
+
+# L4a: the client text of the server messages (the catalog templates live here).
+scripts/client/l10n/server_message_text.gd
+
+# MUN-18 and UI-28: the dialogue window and the dialogues of the NPCs.
+scripts/client/ui/dialogue_window.gd
+scripts/client/world/dialogue_texts.gd
+data/dialogues/*.tres
+# UI-73: the NPC nameplate list (its drawing, nameplate.gd, waits for UIFonts.draw_text) and the translated names of the scaling NPC definitions.
+scripts/client/nameplates.gd
+scripts/client/l10n/npc_text.gd
+data/npcs/wolves/*.tres
+data/npcs/boars/*.tres
+data/npcs/fauna/*.tres
+data/npcs/bandits/*.tres
+data/npcs/forsworn/*.tres
+data/npcs/hollow/hollow_*.tres
+# CMB-46: the titles and tooltips of the new status effects.
+scripts/client/l10n/status_text.gd

@@ -1,0 +1,502 @@
+[gd_resource type="Resource" script_class="CombatClipSet" format=3]
+
+[ext_resource type="Script" path="res://scripts/client/combat_clip_set.gd" id="1_set"]
+[ext_resource type="Script" path="res://scripts/client/combat_action_anim.gd" id="2_anim"]
+[ext_resource type="Script" path="res://scripts/client/combat_clip_segment.gd" id="3_seg"]
+
+[sub_resource type="Resource" id="Seg_sword_light_1_windup"]
+script = ExtResource("3_seg")
+animation = &"ual2/Sword_Regular_A"
+from_s = 0.0
+to_s = 0.2
+
+[sub_resource type="Resource" id="Seg_sword_light_1_active"]
+script = ExtResource("3_seg")
+animation = &"ual2/Sword_Regular_A"
+from_s = 0.2
+to_s = 0.33
+
+[sub_resource type="Resource" id="Seg_sword_light_1_recovery"]
+script = ExtResource("3_seg")
+animation = &"ual2/Sword_Regular_A_Rec"
+from_s = 0.05
+to_s = 0.5
+
+[sub_resource type="Resource" id="Seg_sword_light_2_windup"]
+script = ExtResource("3_seg")
+animation = &"ual2/Sword_Regular_B"
+from_s = 0.07
+to_s = 0.2
+
+[sub_resource type="Resource" id="Seg_sword_light_2_active"]
+script = ExtResource("3_seg")
+animation = &"ual2/Sword_Regular_B"
+from_s = 0.2
+to_s = 0.32
+
+[sub_resource type="Resource" id="Seg_sword_light_2_recovery"]
+script = ExtResource("3_seg")
+animation = &"ual2/Sword_Regular_B_Rec"
+from_s = 0.15
+to_s = 0.45
+
+[sub_resource type="Resource" id="Seg_sword_light_3_windup"]
+script = ExtResource("3_seg")
+animation = &"ual2/Sword_Regular_C"
+from_s = 0.35
+to_s = 0.6
+
+[sub_resource type="Resource" id="Seg_sword_light_3_active"]
+script = ExtResource("3_seg")
+animation = &"ual2/Sword_Regular_C"
+from_s = 0.6
+to_s = 0.72
+
+[sub_resource type="Resource" id="Seg_sword_light_3_recovery"]
+script = ExtResource("3_seg")
+animation = &"ual2/Sword_Regular_C"
+from_s = 0.9
+to_s = 1.55
+
+[sub_resource type="Resource" id="Seg_sword_heavy_windup"]
+script = ExtResource("3_seg")
+animation = &"ual2/Sword_Heavy_Combo"
+from_s = 2.2
+to_s = 2.5
+
+[sub_resource type="Resource" id="Seg_sword_heavy_active"]
+script = ExtResource("3_seg")
+animation = &"ual2/Sword_Heavy_Combo"
+from_s = 2.5
+to_s = 2.66
+
+[sub_resource type="Resource" id="Seg_sword_heavy_recovery"]
+script = ExtResource("3_seg")
+animation = &"ual2/Sword_Heavy_Combo"
+from_s = 3.1
+to_s = 3.85
+
+[sub_resource type="Resource" id="Seg_charge_main"]
+script = ExtResource("3_seg")
+animation = &"ual2/Sword_Heavy_Combo"
+from_s = 1.95
+to_s = 2.2
+
+[sub_resource type="Resource" id="Seg_block_main"]
+script = ExtResource("3_seg")
+animation = &"ual2/Idle_Shield_Loop"
+from_s = 0.0
+to_s = 2.5
+
+[sub_resource type="Resource" id="Seg_dodge_main"]
+script = ExtResource("3_seg")
+animation = &"ual1/Roll"
+from_s = 0.04
+to_s = 0.94
+
+[sub_resource type="Resource" id="Seg_stagger_main"]
+script = ExtResource("3_seg")
+animation = &"ual1/Hit_Chest"
+from_s = 0.0
+to_s = 0.333
+
+[sub_resource type="Resource" id="Seg_stagger_head_main"]
+script = ExtResource("3_seg")
+animation = &"ual1/Hit_Head"
+from_s = 0.0
+to_s = 0.433
+
+[sub_resource type="Resource" id="Seg_stun_main"]
+script = ExtResource("3_seg")
+animation = &"ual2/Idle_Shield_Break"
+from_s = 0.0
+to_s = 1.06
+
+[sub_resource type="Resource" id="Seg_dead_main"]
+script = ExtResource("3_seg")
+animation = &"ual1/Death01"
+from_s = 0.65
+to_s = 1.45
+
+[sub_resource type="Resource" id="Anim_sword_light_1"]
+script = ExtResource("2_anim")
+key = &"sword_light_1"
+upper_body = true
+windup = SubResource("Seg_sword_light_1_windup")
+active = SubResource("Seg_sword_light_1_active")
+recovery = SubResource("Seg_sword_light_1_recovery")
+contact_s = 0.267
+duration_s = 0.0
+hold_end = false
+blend_in_s = 0.06
+blend_out_s = 0.12
+lower_weight = 1.0
+keep_left_arm = true
+
+[sub_resource type="Resource" id="Anim_sword_light_2"]
+script = ExtResource("2_anim")
+key = &"sword_light_2"
+upper_body = true
+windup = SubResource("Seg_sword_light_2_windup")
+active = SubResource("Seg_sword_light_2_active")
+recovery = SubResource("Seg_sword_light_2_recovery")
+contact_s = 0.267
+duration_s = 0.0
+hold_end = false
+blend_in_s = 0.1
+blend_out_s = 0.2
+lower_weight = 1.0
+lower_weight_recovery = 0.3
+keep_left_arm = true
+
+[sub_resource type="Resource" id="Anim_sword_light_3"]
+script = ExtResource("2_anim")
+key = &"sword_light_3"
+upper_body = true
+windup = SubResource("Seg_sword_light_3_windup")
+active = SubResource("Seg_sword_light_3_active")
+recovery = SubResource("Seg_sword_light_3_recovery")
+contact_s = 0.667
+duration_s = 0.0
+hold_end = false
+blend_in_s = 0.06
+blend_out_s = 0.12
+lower_weight = 1.0
+keep_left_arm = true
+lower_weight_windup = 0.0
+
+[sub_resource type="Resource" id="Anim_sword_heavy"]
+script = ExtResource("2_anim")
+key = &"sword_heavy"
+upper_body = true
+windup = SubResource("Seg_sword_heavy_windup")
+active = SubResource("Seg_sword_heavy_active")
+recovery = SubResource("Seg_sword_heavy_recovery")
+contact_s = 2.6
+duration_s = 0.0
+hold_end = false
+blend_in_s = 0.08
+blend_out_s = 0.15
+lower_weight = 1.0
+keep_left_arm = true
+lower_weight_windup = 0.5
+
+[sub_resource type="Resource" id="Anim_charge"]
+script = ExtResource("2_anim")
+key = &"charge"
+upper_body = true
+windup = SubResource("Seg_charge_main")
+contact_s = -1.0
+duration_s = 0.35
+hold_end = true
+blend_in_s = 0.08
+blend_out_s = 0.1
+sway_s = 0.1
+sway_hz = 1.4
+lower_weight = 1.0
+keep_left_arm = true
+
+[sub_resource type="Resource" id="Anim_block"]
+script = ExtResource("2_anim")
+key = &"block"
+upper_body = true
+windup = SubResource("Seg_block_main")
+contact_s = -1.0
+duration_s = 2.5
+hold_end = false
+loop = true
+blend_in_s = 0.1
+blend_out_s = 0.15
+
+[sub_resource type="Resource" id="Anim_dodge"]
+script = ExtResource("2_anim")
+key = &"dodge"
+upper_body = false
+windup = SubResource("Seg_dodge_main")
+contact_s = -1.0
+duration_s = 0.45
+hold_end = false
+blend_in_s = 0.04
+blend_out_s = 0.1
+
+[sub_resource type="Resource" id="Anim_stagger"]
+script = ExtResource("2_anim")
+key = &"stagger"
+upper_body = false
+windup = SubResource("Seg_stagger_main")
+contact_s = -1.0
+duration_s = 0.35
+hold_end = true
+blend_in_s = 0.05
+blend_out_s = 0.1
+
+[sub_resource type="Resource" id="Anim_stagger_short"]
+script = ExtResource("2_anim")
+key = &"stagger_short"
+windup = SubResource("Seg_stagger_main")
+upper_body = false
+contact_s = -1.0
+duration_s = 0.3
+hold_end = false
+blend_in_s = 0.04
+blend_out_s = 0.1
+
+[sub_resource type="Resource" id="Anim_stagger_head"]
+script = ExtResource("2_anim")
+key = &"stagger_head"
+windup = SubResource("Seg_stagger_head_main")
+upper_body = false
+contact_s = -1.0
+duration_s = 0.4
+hold_end = false
+blend_in_s = 0.04
+blend_out_s = 0.1
+
+[sub_resource type="Resource" id="Anim_stun"]
+script = ExtResource("2_anim")
+key = &"stun"
+upper_body = true
+windup = SubResource("Seg_stun_main")
+contact_s = -1.0
+duration_s = 1.0
+hold_end = true
+blend_in_s = 0.05
+blend_out_s = 0.15
+
+[sub_resource type="Resource" id="Anim_dead"]
+script = ExtResource("2_anim")
+key = &"dead"
+upper_body = false
+windup = SubResource("Seg_dead_main")
+contact_s = -1.0
+duration_s = 0.6
+hold_end = true
+blend_in_s = 0.1
+blend_out_s = 0.2
+
+[sub_resource type="Resource" id="Seg_shield_bash_windup"]
+script = ExtResource("3_seg")
+animation = &"ual2/Shield_OneShot"
+from_s = 0.0
+to_s = 0.3
+
+[sub_resource type="Resource" id="Seg_shield_bash_active"]
+script = ExtResource("3_seg")
+animation = &"ual2/Shield_OneShot"
+from_s = 0.3
+to_s = 0.45
+
+[sub_resource type="Resource" id="Seg_shield_bash_recovery"]
+script = ExtResource("3_seg")
+animation = &"ual2/Shield_OneShot"
+from_s = 0.45
+to_s = 0.83
+
+[sub_resource type="Resource" id="Seg_shield_rush_windup"]
+script = ExtResource("3_seg")
+animation = &"ual2/Shield_Dash"
+from_s = 0.0
+to_s = 0.15
+
+[sub_resource type="Resource" id="Seg_shield_rush_active"]
+script = ExtResource("3_seg")
+animation = &"ual2/Shield_Dash"
+from_s = 0.15
+to_s = 0.75
+
+[sub_resource type="Resource" id="Seg_shield_rush_recovery"]
+script = ExtResource("3_seg")
+animation = &"ual2/Shield_Dash"
+from_s = 0.75
+to_s = 1.1
+
+[sub_resource type="Resource" id="Seg_shield_wall_main"]
+script = ExtResource("3_seg")
+animation = &"ual2/Idle_Shield_Loop"
+from_s = 0.0
+to_s = 2.5
+
+[sub_resource type="Resource" id="Seg_drink_windup"]
+script = ExtResource("3_seg")
+animation = &"ual2/Consume"
+from_s = 0.0
+to_s = 0.9
+
+[sub_resource type="Resource" id="Seg_drink_active"]
+script = ExtResource("3_seg")
+animation = &"ual2/Consume"
+from_s = 0.9
+to_s = 0.95
+
+[sub_resource type="Resource" id="Seg_drink_recovery"]
+script = ExtResource("3_seg")
+animation = &"ual2/Consume"
+from_s = 0.95
+to_s = 1.33
+
+[sub_resource type="Resource" id="Seg_swap_main"]
+script = ExtResource("3_seg")
+animation = &"ual1/Sword_Idle"
+from_s = 0.0
+to_s = 0.4
+
+[sub_resource type="Resource" id="Seg_downed_main"]
+script = ExtResource("3_seg")
+animation = &"ual1/Crouch_Idle_Loop"
+from_s = 0.0
+to_s = 2.933
+
+[sub_resource type="Resource" id="Seg_downed_crawl_main"]
+script = ExtResource("3_seg")
+animation = &"ual1/Crouch_Fwd_Loop"
+from_s = 0.0
+to_s = 2.0
+
+[sub_resource type="Resource" id="Seg_revive_main"]
+script = ExtResource("3_seg")
+animation = &"ual1/Fixing_Kneeling"
+from_s = 0.0
+to_s = 3.0
+
+[sub_resource type="Resource" id="Seg_execute_main"]
+script = ExtResource("3_seg")
+animation = &"ual2/Sword_Heavy_Combo"
+from_s = 2.1
+to_s = 3.1
+
+[sub_resource type="Resource" id="Seg_get_up_main"]
+script = ExtResource("3_seg")
+animation = &"ual2/LayToIdle"
+from_s = 0.0
+to_s = 1.5
+
+[sub_resource type="Resource" id="Anim_shield_bash"]
+script = ExtResource("2_anim")
+key = &"shield_bash"
+upper_body = true
+windup = SubResource("Seg_shield_bash_windup")
+active = SubResource("Seg_shield_bash_active")
+recovery = SubResource("Seg_shield_bash_recovery")
+contact_s = 0.38
+duration_s = 0.0
+hold_end = false
+blend_in_s = 0.06
+blend_out_s = 0.12
+lower_weight = 1.0
+
+[sub_resource type="Resource" id="Anim_shield_rush"]
+script = ExtResource("2_anim")
+key = &"shield_rush"
+upper_body = false
+windup = SubResource("Seg_shield_rush_windup")
+active = SubResource("Seg_shield_rush_active")
+recovery = SubResource("Seg_shield_rush_recovery")
+contact_s = 0.4
+duration_s = 0.0
+hold_end = false
+blend_in_s = 0.06
+blend_out_s = 0.15
+lower_weight = 1.0
+
+[sub_resource type="Resource" id="Anim_shield_wall"]
+script = ExtResource("2_anim")
+key = &"shield_wall"
+upper_body = true
+windup = SubResource("Seg_shield_wall_main")
+contact_s = -1.0
+duration_s = 2.5
+hold_end = false
+loop = true
+blend_in_s = 0.08
+blend_out_s = 0.15
+
+[sub_resource type="Resource" id="Anim_drink"]
+script = ExtResource("2_anim")
+key = &"drink"
+upper_body = true
+windup = SubResource("Seg_drink_windup")
+active = SubResource("Seg_drink_active")
+recovery = SubResource("Seg_drink_recovery")
+contact_s = -1.0
+duration_s = 0.0
+hold_end = false
+blend_in_s = 0.1
+blend_out_s = 0.15
+
+[sub_resource type="Resource" id="Anim_swap"]
+script = ExtResource("2_anim")
+key = &"swap"
+upper_body = true
+windup = SubResource("Seg_swap_main")
+contact_s = -1.0
+duration_s = 0.4
+hold_end = false
+blend_in_s = 0.2
+blend_out_s = 0.2
+
+[sub_resource type="Resource" id="Anim_downed"]
+script = ExtResource("2_anim")
+key = &"downed"
+upper_body = false
+windup = SubResource("Seg_downed_main")
+contact_s = -1.0
+duration_s = 2.933
+hold_end = false
+blend_in_s = 0.25
+blend_out_s = 0.25
+loop = true
+
+[sub_resource type="Resource" id="Anim_downed_crawl"]
+script = ExtResource("2_anim")
+key = &"downed_crawl"
+upper_body = false
+windup = SubResource("Seg_downed_crawl_main")
+contact_s = -1.0
+duration_s = 2.0
+hold_end = false
+loop = true
+blend_in_s = 0.25
+blend_out_s = 0.25
+
+[sub_resource type="Resource" id="Anim_revive"]
+script = ExtResource("2_anim")
+key = &"revive"
+upper_body = false
+windup = SubResource("Seg_revive_main")
+contact_s = -1.0
+duration_s = 3.0
+hold_end = false
+blend_in_s = 0.15
+blend_out_s = 0.2
+
+[sub_resource type="Resource" id="Anim_execute"]
+script = ExtResource("2_anim")
+key = &"execute"
+upper_body = true
+windup = SubResource("Seg_execute_main")
+contact_s = -1.0
+duration_s = 1.0
+hold_end = false
+blend_in_s = 0.08
+blend_out_s = 0.15
+lower_weight = 1.0
+keep_left_arm = true
+
+[sub_resource type="Resource" id="Anim_get_up"]
+script = ExtResource("2_anim")
+key = &"get_up"
+upper_body = false
+windup = SubResource("Seg_get_up_main")
+contact_s = -1.0
+duration_s = 1.5
+hold_end = false
+blend_in_s = 0.1
+blend_out_s = 0.2
+
+[resource]
+script = ExtResource("1_set")
+entries = Array[ExtResource("2_anim")]([SubResource("Anim_sword_light_1"), SubResource("Anim_sword_light_2"), SubResource("Anim_sword_light_3"), SubResource("Anim_sword_heavy"), SubResource("Anim_charge"), SubResource("Anim_block"), SubResource("Anim_dodge"), SubResource("Anim_stagger"), SubResource("Anim_stagger_short"), SubResource("Anim_stagger_head"), SubResource("Anim_stun"), SubResource("Anim_dead"), SubResource("Anim_shield_bash"), SubResource("Anim_shield_rush"), SubResource("Anim_shield_wall"), SubResource("Anim_drink"), SubResource("Anim_swap"), SubResource("Anim_downed"), SubResource("Anim_downed_crawl"), SubResource("Anim_revive"), SubResource("Anim_execute"), SubResource("Anim_get_up")])
+libraries = Dictionary[StringName, String]({
+&"ual1": "res://assets/animations/ual1/UAL1_Standard.glb",
+&"ual2": "res://assets/animations/ual2/UAL2_Standard.glb"
+})

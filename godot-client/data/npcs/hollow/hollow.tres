@@ -1,0 +1,19 @@
+[gd_resource type="Resource" script_class="NpcDefinition" format=3]
+
+[ext_resource type="Script" path="res://scripts/shared/ai/npc_definition.gd" id="1_npcdef"]
+
+[resource]
+script = ExtResource("1_npcdef")
+id = &"hollow"
+display_name = "Hueco"
+max_health = 2500
+weapon_id = &"npc_hollow"
+attack_gap_s = Vector2(0.7, 1.4)
+garrison_id = &"realm_guard"
+xp_reward = 40
+gold_reward = 2
+family = &"hollow"
+rank = 2
+scales_with_level = false
+level_min = 10
+level_max = 60

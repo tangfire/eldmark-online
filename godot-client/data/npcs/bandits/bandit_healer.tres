@@ -1,0 +1,29 @@
+[gd_resource type="Resource" script_class="NpcDefinition" format=3]
+
+[ext_resource type="Script" path="res://scripts/shared/ai/npc_definition.gd" id="1_npcdef"]
+
+[resource]
+script = ExtResource("1_npcdef")
+id = &"bandit_healer"
+display_name = "Bandit Healer"
+max_health = 1000
+weapon_id = &"npc_guard"
+perception_radius = 20.0
+perception_cone_deg = 140.0
+awareness_radius = 5.0
+lose_radius = 30.0
+alert_radius = 20.0
+leash_radius = 34.0
+family = &"bandits"
+rank = 1
+archetype = 4
+aggression = 0
+level_min = 5
+level_max = 10
+health_factor = 0.8
+xp_factor = 1.5
+gold_factor = 1.5
+group_size = Vector2i(1, 1)
+respawn_base_s = 150.0
+respawn_min_s = 50.0
+visual_id = &"bandit_healer"

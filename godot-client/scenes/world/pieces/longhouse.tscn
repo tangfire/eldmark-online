@@ -1,0 +1,11 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scripts/world/piece_lod.gd" id="1_lod"]
+[ext_resource type="PackedScene" path="res://assets/models/environment/custom/vardheim/longhouse.glb" id="2_model"]
+
+[node name="Longhouse" type="Node3D"]
+script = ExtResource("1_lod")
+lod0_range = 60.0
+lod1_range = 0.0
+
+[node name="Model" parent="." instance=ExtResource("2_model")]

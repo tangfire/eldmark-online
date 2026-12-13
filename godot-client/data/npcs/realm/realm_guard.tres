@@ -1,0 +1,25 @@
+[gd_resource type="Resource" script_class="NpcDefinition" format=3]
+
+[ext_resource type="Script" path="res://scripts/shared/ai/npc_definition.gd" id="1_npcdef"]
+
+[resource]
+script = ExtResource("1_npcdef")
+id = &"realm_guard"
+display_name = "Guardia del reino"
+max_health = 2500
+weapon_id = &"npc_guard"
+chase_speed_scale = 1.0
+perception_radius = 20.0
+perception_cone_deg = 150.0
+awareness_radius = 5.0
+lose_radius = 30.0
+leash_radius = 30.0
+block_chance = 0.2
+attack_gap_s = Vector2(0.6, 1.2)
+xp_reward = 60
+gold_reward = 3
+family = &"realm"
+rank = 2
+scales_with_level = false
+level_min = 10
+level_max = 60

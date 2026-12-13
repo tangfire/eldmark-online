@@ -1,0 +1,34 @@
+[gd_resource type="Resource" script_class="NpcDefinition" format=3]
+
+[ext_resource type="Script" path="res://scripts/shared/ai/npc_definition.gd" id="1_npcdef"]
+
+[resource]
+script = ExtResource("1_npcdef")
+id = &"ford_captain"
+display_name = "Capitán del Vado"
+max_health = 30000
+weapon_id = &"npc_captain"
+is_boss = true
+patrol_speed_scale = 0.4
+chase_speed_scale = 0.9
+perception_radius = 22.0
+perception_cone_deg = 160.0
+awareness_radius = 6.0
+lose_radius = 34.0
+leash_radius = 36.0
+heavy_chance = 0.0
+block_chance = 0.0
+attack_gap_s = Vector2(0.5, 1.0)
+special_every = 3
+circle_distance = 4.0
+shouts = true
+reinforcement_id = &"hollow"
+reinforcement_count = 2
+garrison_id = &"realm_captain"
+xp_reward = 400
+gold_reward = 50
+family = &"hollow"
+rank = 5
+scales_with_level = false
+level_min = 10
+level_max = 60

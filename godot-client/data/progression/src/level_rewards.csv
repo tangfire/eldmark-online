@@ -1,0 +1,30 @@
+# Unlock calendar (docs/advancement.md section 3, PRG-47). One row per thing a level opens.
+# kind: weapon_slots, ability_slot, potions, mastery, tree_row, specialization, ultimate, spec_rank, place, free_respec_end, item_upgrades, level_cap
+# arg: the number (slot, row, rank) or the place id; 0 when the kind has none.
+level,kind,arg
+1,weapon_slots,2
+1,ability_slot,1
+1,potions,0
+1,mastery,0
+3,ability_slot,2
+6,ability_slot,3
+8,tree_row,2
+10,specialization,1
+10,ultimate,0
+10,place,zone_2
+10,place,vado_gris
+14,tree_row,3
+15,place,ossuaries
+20,tree_row,4
+20,spec_rank,2
+20,place,eldrun
+20,place,zone_3
+20,free_respec_end,0
+25,tree_row,5
+30,spec_rank,3
+32,place,zone_4
+40,spec_rank,4
+45,place,frontier
+50,spec_rank,5
+50,item_upgrades,0
+60,level_cap,0

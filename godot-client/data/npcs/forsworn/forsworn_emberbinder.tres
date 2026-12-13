@@ -1,0 +1,28 @@
+[gd_resource type="Resource" script_class="NpcDefinition" format=3]
+
+[ext_resource type="Script" path="res://scripts/shared/ai/npc_definition.gd" id="1_npcdef"]
+
+[resource]
+script = ExtResource("1_npcdef")
+id = &"forsworn_emberbinder"
+display_name = "Forsworn Emberbinder"
+max_health = 1000
+weapon_id = &"npc_hollow"
+perception_radius = 22.0
+perception_cone_deg = 140.0
+awareness_radius = 5.0
+lose_radius = 32.0
+alert_radius = 18.0
+leash_radius = 34.0
+family = &"forsworn"
+rank = 1
+archetype = 3
+aggression = 0
+level_min = 8
+level_max = 10
+health_factor = 0.8
+xp_factor = 1.5
+group_size = Vector2i(1, 2)
+respawn_base_s = 150.0
+respawn_min_s = 50.0
+visual_id = &"forsworn_emberbinder"

@@ -1,0 +1,80 @@
+[gd_resource type="Resource" script_class="WeaponBalanceBands" format=3]
+
+[ext_resource type="Script" path="res://scripts/shared/combat/weapon_balance_bands.gd" id="1_bands"]
+[ext_resource type="Script" path="res://scripts/shared/combat/weapon_band.gd" id="2_band"]
+
+[sub_resource type="Resource" id="Resource_shield"]
+script = ExtResource("2_band")
+id = &"shield"
+light_dps_min = 145.0
+light_dps_max = 160.0
+heavy_dps_max = 140.0
+abilities_share_max = 0.25
+note = "block 1.0"
+
+[sub_resource type="Resource" id="Resource_control"]
+script = ExtResource("2_band")
+id = &"control"
+light_dps_min = 145.0
+light_dps_max = 160.0
+heavy_dps_max = 160.0
+abilities_share_max = 0.25
+note = "control <= 2.5 s / 20 s"
+
+[sub_resource type="Resource" id="Resource_no_shield"]
+script = ExtResource("2_band")
+id = &"no_shield"
+light_dps_min = 160.0
+light_dps_max = 182.0
+heavy_dps_max = 160.0
+abilities_share_max = 0.25
+note = "block <= 0.7"
+
+[sub_resource type="Resource" id="Resource_reach"]
+script = ExtResource("2_band")
+id = &"reach"
+light_dps_min = 140.0
+light_dps_max = 155.0
+heavy_dps_max = 140.0
+abilities_share_max = 0.25
+note = ""
+
+[sub_resource type="Resource" id="Resource_assassin"]
+script = ExtResource("2_band")
+id = &"assassin"
+light_dps_min = 130.0
+light_dps_max = 145.0
+heavy_dps_max = 140.0
+abilities_share_max = 0.25
+note = "back x1.8"
+
+[sub_resource type="Resource" id="Resource_ranged"]
+script = ExtResource("2_band")
+id = &"ranged"
+light_dps_min = 90.0
+light_dps_max = 125.0
+heavy_dps_max = 135.0
+abilities_share_max = 0.25
+note = "no block"
+
+[sub_resource type="Resource" id="Resource_magic"]
+script = ExtResource("2_band")
+id = &"magic"
+light_dps_min = 88.0
+light_dps_max = 110.0
+heavy_dps_max = 135.0
+abilities_share_max = 0.6
+note = "no block, limited by mana"
+
+[sub_resource type="Resource" id="Resource_healer"]
+script = ExtResource("2_band")
+id = &"healer"
+light_dps_min = 55.0
+light_dps_max = 75.0
+heavy_dps_max = 115.0
+abilities_share_max = 0.25
+note = "damage 55-75; healing of the light <= 80 HPS; sustained healing on one ally <= 117 HPS"
+
+[resource]
+script = ExtResource("1_bands")
+bands = Array[ExtResource("2_band")]([SubResource("Resource_shield"), SubResource("Resource_control"), SubResource("Resource_no_shield"), SubResource("Resource_reach"), SubResource("Resource_assassin"), SubResource("Resource_ranged"), SubResource("Resource_magic"), SubResource("Resource_healer")])

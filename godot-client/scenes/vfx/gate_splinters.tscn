@@ -1,0 +1,110 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scripts/client/vfx/vfx_effect.gd" id="1_p84oy"]
+[ext_resource type="Material" path="res://scenes/vfx/materials/splinter.tres" id="4_3lqsn"]
+[ext_resource type="Material" path="res://scenes/vfx/materials/puff_wood_dust.tres" id="5_jlucg"]
+
+[sub_resource type="Gradient" id="Gradient_fdjn0"]
+offsets = PackedFloat32Array(0, 0.72, 1)
+colors = PackedColorArray(1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0)
+
+[sub_resource type="GradientTexture1D" id="GradientTexture1D_y0o4r"]
+gradient = SubResource("Gradient_fdjn0")
+width = 128
+
+[sub_resource type="Curve" id="Curve_0tlk3"]
+_data = [Vector2(0, 1), 0.0, 0.0, 0, 0, Vector2(0.75, 1), 0.0, 0.0, 0, 0, Vector2(1, 0.6), 0.0, 0.0, 0, 0]
+point_count = 3
+
+[sub_resource type="CurveTexture" id="CurveTexture_at37c"]
+width = 128
+curve = SubResource("Curve_0tlk3")
+
+[sub_resource type="ParticleProcessMaterial" id="ParticleProcessMaterial_5ebpo"]
+lifetime_randomness = 0.3
+angle_max = 360.0
+direction = Vector3(0, 0.2, 1)
+spread = 58.0
+initial_velocity_min = 2.2
+initial_velocity_max = 6.0
+angular_velocity_min = -420.0
+angular_velocity_max = 420.0
+gravity = Vector3(0, -12, 0)
+damping_min = 2.0
+damping_max = 4.0
+scale_min = 0.6
+scale_max = 1.2
+scale_curve = SubResource("CurveTexture_at37c")
+color_ramp = SubResource("GradientTexture1D_y0o4r")
+anim_offset_max = 1.0
+
+[sub_resource type="QuadMesh" id="QuadMesh_i3mv1"]
+material = ExtResource("4_3lqsn")
+size = Vector2(0.24, 0.24)
+
+[sub_resource type="Gradient" id="Gradient_d6cxe"]
+colors = PackedColorArray(1, 1, 1, 1, 1, 1, 1, 1)
+
+[sub_resource type="GradientTexture1D" id="GradientTexture1D_6ns0m"]
+gradient = SubResource("Gradient_d6cxe")
+width = 128
+
+[sub_resource type="Curve" id="Curve_35obj"]
+_limits = [0.0, 2.0, 0.0, 1.0]
+_data = [Vector2(0, 0.5), 0.0, 0.0, 0, 0, Vector2(1, 1.4), 0.0, 0.0, 0, 0]
+point_count = 2
+
+[sub_resource type="CurveTexture" id="CurveTexture_v6rak"]
+width = 128
+curve = SubResource("Curve_35obj")
+
+[sub_resource type="ParticleProcessMaterial" id="ParticleProcessMaterial_cqvqj"]
+angle_max = 360.0
+direction = Vector3(0, 0.25, 1)
+spread = 55.0
+initial_velocity_min = 0.6
+initial_velocity_max = 2.0
+angular_velocity_min = -50.0
+angular_velocity_max = 50.0
+damping_min = 1.6
+damping_max = 2.6
+scale_min = 0.6
+scale_curve = SubResource("CurveTexture_v6rak")
+color_ramp = SubResource("GradientTexture1D_6ns0m")
+anim_offset_max = 1.0
+
+[sub_resource type="QuadMesh" id="QuadMesh_3yrdi"]
+material = ExtResource("5_jlucg")
+size = Vector2(0.75, 0.75)
+
+[node name="GateSplinters" type="Node3D"]
+script = ExtResource("1_p84oy")
+
+[node name="Splinters" type="GPUParticles3D" parent="."]
+cast_shadow = 0
+emitting = false
+amount = 26
+lifetime = 0.9
+one_shot = true
+explosiveness = 1.0
+randomness = 0.45
+fixed_fps = 60
+process_material = SubResource("ParticleProcessMaterial_5ebpo")
+draw_pass_1 = SubResource("QuadMesh_i3mv1")
+metadata/vfx_tint = Color(0.62, 0.4, 0.22, 1)
+metadata/vfx_tint_weight = 0.2
+
+[node name="Dust" type="GPUParticles3D" parent="."]
+cast_shadow = 0
+emitting = false
+amount = 9
+lifetime = 1.3
+one_shot = true
+explosiveness = 1.0
+randomness = 0.3
+fixed_fps = 60
+draw_order = 3
+process_material = SubResource("ParticleProcessMaterial_cqvqj")
+draw_pass_1 = SubResource("QuadMesh_3yrdi")
+metadata/vfx_tint = Color(0.62, 0.46, 0.3, 1)
+metadata/vfx_tint_weight = 0.0

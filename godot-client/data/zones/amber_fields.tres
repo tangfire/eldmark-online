@@ -1,0 +1,60 @@
+[gd_resource type="Resource" script_class="ZoneDefinition" format=3]
+
+[ext_resource type="Script" path="res://scripts/shared/world/zone_definition.gd" id="zd"]
+[ext_resource type="Script" path="res://scripts/shared/world/zone_pass.gd" id="zp"]
+[ext_resource type="Script" path="res://scripts/shared/world/travel_point.gd" id="tp"]
+[ext_resource type="Script" path="res://scripts/shared/world/zone_budget.gd" id="zb"]
+
+[sub_resource type="Resource" id="pass_0"]
+script = ExtResource("zp")
+id = &"amber_fields_pass_valcorin"
+kind = 0
+to_zone = &"valcorin"
+to_arrival = &"from_amber_fields"
+min_level = 0
+prompt_msgid = "Cross to Valcorin"
+
+[sub_resource type="Resource" id="pass_1"]
+script = ExtResource("zp")
+id = &"amber_fields_pass_morvel_marsh"
+kind = 0
+to_zone = &"morvel_marsh"
+to_arrival = &"from_amber_fields"
+min_level = 0
+prompt_msgid = "Cross to Morvel Marsh"
+
+[sub_resource type="Resource" id="budget"]
+script = ExtResource("zb")
+max_draw_calls = 1500
+max_primitives = 2000000
+max_load_s = 5.0
+max_server_rss_mb = 400
+max_hostile_npcs = 200
+max_awake_npcs = 90
+max_generated_mb = 80
+
+
+[resource]
+script = ExtResource("zd")
+id = &"amber_fields"
+name_msgid = "Amber Fields"
+type = 1
+realm = &"solmarch"
+pvp_mode = 0
+level_min = 1
+level_max = 10
+normalized = false
+playable_size_m = Vector2(1500, 1500)
+terrain_size_m = Vector2i(2048, 2048)
+arrivals = PackedStringArray("from_valcorin", "from_morvel_marsh")
+passes = Array[ExtResource("zp")]([SubResource("pass_0"), SubResource("pass_1")])
+travel_points = Array[ExtResource("tp")]([])
+dungeon_ids = Array[StringName]([])
+fortress_ids = Array[StringName]([])
+admitted_realms = Array[StringName]([])
+max_players_per_channel = 48
+max_channels = 4
+instanced = false
+day_night = true
+world_map_anchor = Vector2(0.137, 0.593)
+budget = SubResource("budget")

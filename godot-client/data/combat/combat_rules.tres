@@ -1,0 +1,71 @@
+[gd_resource type="Resource" script_class="CombatRules" format=3]
+
+[ext_resource type="Script" path="res://scripts/shared/combat/combat_rules.gd" id="1_rules"]
+[ext_resource type="Script" path="res://scripts/shared/combat/ability_definition.gd" id="2_ability"]
+[ext_resource type="Resource" path="res://data/combat/shared/consumables/potion_health.tres" id="3_potion_health"]
+[ext_resource type="Resource" path="res://data/combat/shared/consumables/potion_stamina.tres" id="4_potion_stamina"]
+[ext_resource type="Resource" path="res://data/combat/templates/squire.tres" id="5_squire"]
+[ext_resource type="Resource" path="res://data/combat/shared/status/fortified.tres" id="s_fortified"]
+[ext_resource type="Resource" path="res://data/combat/shared/status/wounded.tres" id="s_wounded"]
+[ext_resource type="Resource" path="res://data/combat/shared/status/lifesteal.tres" id="s_lifesteal"]
+[ext_resource type="Resource" path="res://data/combat/shared/status/unstoppable.tres" id="s_unstoppable"]
+[ext_resource type="Resource" path="res://data/combat/shared/status/vulnerable.tres" id="s_vulnerable"]
+[ext_resource type="Resource" path="res://data/combat/shared/status/weakened.tres" id="s_weakened"]
+[ext_resource type="Script" path="res://scripts/shared/combat/status_effect_definition.gd" id="s_script"]
+[resource]
+script = ExtResource("1_rules")
+stamina_max = 1000
+stamina_regen_per_tick = 3
+stamina_regen_delay_s = 0.6
+exhausted_regen_per_tick = 1
+exhausted_exit_threshold = 300
+hold_to_heavy_ticks = 8
+input_buffer_ticks = 8
+parry_window_ticks = 6
+parry_cooldown_ticks = 30
+swap_s = 0.4
+swap_move_scale = 0.8
+downed_move_scale = 0.15
+downed_turn_rate = 3.0
+revive_s = 3.0
+execute_s = 1.0
+consumables = Array[ExtResource("2_ability")]([ExtResource("3_potion_health"), ExtResource("4_potion_stamina")])
+statuses = Array[ExtResource("s_script")]([ExtResource("s_fortified"), ExtResource("s_wounded"), ExtResource("s_lifesteal"), ExtResource("s_unstoppable"), ExtResource("s_vulnerable"), ExtResource("s_weakened")])
+consumable_cooldown_s = 20.0
+aim_pivot_height = 1.6
+aim_shoulder_offset = 0.6
+aim_camera_v_offset = 0.1
+aim_range_m = 150.0
+aim_converge_deg = 12.0
+muzzle_height = 1.4
+health_max = 1000
+health_regen_per_s = 20
+in_combat_s = 10.0
+respawn_s = 10.0
+respawn_protection_s = 3.0
+cc_chain_window_s = 3.0
+cc_immunity_s = 2.0
+fall_damage_threshold = 15.0
+fall_damage_per_mps = 70
+parry_stagger_s = 0.6
+guard_break_stun_s = 1.0
+backstab_angle_deg = 120.0
+crit_multiplier = 1.5
+structure_slash_multiplier = 0.35
+structure_pierce_multiplier = 0.2
+structure_blunt_multiplier = 1.0
+structure_elemental_multiplier = 0.6
+structure_frost_multiplier = 0.3
+structure_radiant_multiplier = 0.2
+armor_reference = 393
+armor_reference_elemental = 347
+downed_health = 400
+downed_s = 20.0
+revived_health = 300
+interact_range_m = 2.0
+interact_keep_range_m = 2.5
+ability_block_angle_deg = 180.0
+ability_block_stamina_per_damage = 0.6
+max_projectiles_per_shooter = 8
+max_projectiles_per_zone = 64
+default_template = ExtResource("5_squire")

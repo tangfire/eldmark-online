@@ -1,0 +1,9 @@
+label	Fuerte del Vado Gris: capturado por tu reino
+label	Bajas
+label	Asistencias
+label	Muertes
+label	Daño a la puerta
+label	Tiempo en el círculo
+label	Méritos
+label	Obtenido
+label	+340 XP +22 de oro +15 méritos

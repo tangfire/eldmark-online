@@ -1,0 +1,69 @@
+[gd_resource type="Resource" script_class="ZoneDefinition" format=3]
+
+[ext_resource type="Script" path="res://scripts/shared/world/zone_definition.gd" id="zd"]
+[ext_resource type="Script" path="res://scripts/shared/world/zone_pass.gd" id="zp"]
+[ext_resource type="Script" path="res://scripts/shared/world/travel_point.gd" id="tp"]
+[ext_resource type="Script" path="res://scripts/shared/world/zone_budget.gd" id="zb"]
+
+[sub_resource type="Resource" id="pass_0"]
+script = ExtResource("zp")
+id = &"isenholm_pass_hondal"
+kind = 0
+to_zone = &"hondal"
+to_arrival = &"from_isenholm"
+min_level = 0
+prompt_msgid = "Cross to Hondal"
+
+[sub_resource type="Resource" id="pass_1"]
+script = ExtResource("zp")
+id = &"isenholm_pass_skarven"
+kind = 0
+to_zone = &"skarven"
+to_arrival = &"from_isenholm"
+min_level = 0
+prompt_msgid = "Cross to Skarven"
+
+[sub_resource type="Resource" id="travel_0"]
+script = ExtResource("tp")
+id = &"isenholm/city_gate"
+marker = &"travel_city_gate"
+name_msgid = "Isenholm City Gate"
+hub = true
+known_from_start = true
+unlock_quest = &""
+
+[sub_resource type="Resource" id="budget"]
+script = ExtResource("zb")
+max_draw_calls = 2000
+max_primitives = 2000000
+max_load_s = 5.0
+max_server_rss_mb = 400
+max_hostile_npcs = 0
+max_awake_npcs = 120
+max_generated_mb = 60
+
+
+[resource]
+script = ExtResource("zd")
+id = &"isenholm"
+name_msgid = "Isenholm"
+type = 0
+realm = &"vardheim"
+pvp_mode = 0
+level_min = 0
+level_max = 0
+normalized = false
+playable_size_m = Vector2(1000, 1000)
+terrain_size_m = Vector2i(1536, 1536)
+arrivals = PackedStringArray("from_hondal", "from_skarven")
+passes = Array[ExtResource("zp")]([SubResource("pass_0"), SubResource("pass_1")])
+travel_points = Array[ExtResource("tp")]([SubResource("travel_0")])
+dungeon_ids = Array[StringName]([])
+fortress_ids = Array[StringName]([])
+admitted_realms = Array[StringName]([])
+max_players_per_channel = 64
+max_channels = 4
+instanced = false
+day_night = true
+world_map_anchor = Vector2(0.5, 0.06)
+budget = SubResource("budget")

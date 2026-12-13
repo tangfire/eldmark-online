@@ -1,0 +1,4 @@
+label	Vado Gris
+label	Cargando la zona… 42 %
+label	Consejo
+label	Pulsa M para abrir el mapa y mantén Tab para ver el marcador.

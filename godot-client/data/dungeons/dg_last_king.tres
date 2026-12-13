@@ -1,0 +1,17 @@
+[gd_resource type="Resource" script_class="DungeonDefinition" format=3]
+
+[ext_resource type="Script" path="res://scripts/shared/world/dungeon_definition.gd" id="1_dd"]
+
+[resource]
+script = ExtResource("1_dd")
+id = &"dg_last_king"
+name_msgid = "Last King's Chamber"
+level_min = 60
+level_max = 60
+group_min = 3
+group_max = 5
+zone_id = &"dg_last_king"
+entrances = {
+&"vardheim": "wolf_march/wolf_march_dg_last_king", &"solmarch": "penitent_plains/penitent_plains_dg_last_king", &"askarra": "ossar_forges/ossar_forges_dg_last_king"
+}
+target_minutes = Vector2i(20, 40)

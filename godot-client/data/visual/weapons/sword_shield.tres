@@ -1,0 +1,25 @@
+[gd_resource type="Resource" script_class="WeaponVisualDefinition" format=3]
+
+[ext_resource type="Script" path="res://scripts/client/weapon_visual_definition.gd" id="1_visual"]
+
+[resource]
+script = ExtResource("1_visual")
+weapon_id = &"sword_shield"
+main_hand_prop = &"sword"
+off_hand_prop = &"shield"
+models = {
+&"askarra": "res://assets/models/weapons/sword_askarra.glb",
+&"base": "res://assets/models/weapons/sword_base.glb",
+&"solmarch": "res://assets/models/weapons/sword_solmarch.glb",
+&"vardheim": "res://assets/models/weapons/sword_vardheim.glb"
+}
+base_variant = &"base"
+grip_rotation_deg = Vector3(0, 0, -90)
+grip_offset = Vector3(0, 0.07, 0)
+roll_deg = 18.0
+trail_base_marker = &"TrailBase"
+trail_tip_marker = &"TrailTip"
+lod0_name = &"Sword_LOD0"
+lod1_name = &"Sword_LOD1"
+lod_distance_m = 14.0
+lod_margin_m = 1.5

@@ -1,0 +1,53 @@
+name: Pages
+
+# Publishes the website to GitHub Pages. The site (web/) is plain static HTML, CSS and JavaScript
+# (see web/README.md): no framework, no build step and no external requests, so the folder is
+# uploaded exactly as it is. The published site is https://luisbh-dev.github.io/Eldmark/
+#
+# It runs on every push to main that touches web/ (or this file) and by hand from the Actions tab.
+# The Pages source of the repository is "GitHub Actions": the deployment happens from this workflow,
+# not from a gh-pages branch.
+#
+# The environment github-pages is the one GitHub reserves for Pages: it is what allows the deploy
+# to write the site and to set the deployment URL.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "web/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to GitHub Pages
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Pages
+        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
+
+      - name: Upload the site
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
+        with:
+          path: web
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

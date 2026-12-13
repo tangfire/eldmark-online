@@ -1,0 +1,42 @@
+[gd_resource type="Resource" script_class="ZoneDefinition" format=3]
+
+[ext_resource type="Script" path="res://scripts/shared/world/zone_definition.gd" id="zd"]
+[ext_resource type="Script" path="res://scripts/shared/world/zone_pass.gd" id="zp"]
+[ext_resource type="Script" path="res://scripts/shared/world/travel_point.gd" id="tp"]
+[ext_resource type="Script" path="res://scripts/shared/world/zone_budget.gd" id="zb"]
+
+[sub_resource type="Resource" id="budget"]
+script = ExtResource("zb")
+max_draw_calls = 1500
+max_primitives = 2000000
+max_load_s = 5.0
+max_server_rss_mb = 400
+max_hostile_npcs = 40
+max_awake_npcs = 40
+max_generated_mb = 30
+
+
+[resource]
+script = ExtResource("zd")
+id = &"test_world"
+name_msgid = "Test Zone"
+type = 6
+pvp_mode = 1
+level_min = 0
+level_max = 0
+normalized = true
+playable_size_m = Vector2(0, 0)
+terrain_size_m = Vector2i(0, 0)
+gameplay_scene = "res://scenes/world/test_world.tscn"
+arrivals = PackedStringArray()
+passes = Array[ExtResource("zp")]([])
+travel_points = Array[ExtResource("tp")]([])
+dungeon_ids = Array[StringName]([])
+fortress_ids = Array[StringName]([])
+admitted_realms = Array[StringName]([&"vardheim", &"solmarch", &"askarra"])
+max_players_per_channel = 0
+max_channels = 1
+instanced = false
+day_night = false
+world_map_anchor = Vector2(0.0, 0.0)
+budget = SubResource("budget")

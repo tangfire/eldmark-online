@@ -1,0 +1,338 @@
+[gd_resource type="Resource" script_class="ZoneLayout" format=3]
+
+[ext_resource type="Script" path="res://tools/zones/layout/layout_area.gd" id="1_cf0f6"]
+[ext_resource type="Script" path="res://tools/zones/layout/layout_scatter_rule.gd" id="11_rule"]
+[ext_resource type="Script" path="res://tools/zones/layout/layout_camera.gd" id="2_6j8bn"]
+[ext_resource type="Script" path="res://tools/zones/layout/layout_noise.gd" id="3_os658"]
+[ext_resource type="Script" path="res://tools/zones/layout/layout_pass.gd" id="4_n8pfm"]
+[ext_resource type="Script" path="res://tools/zones/layout/layout_place.gd" id="5_nss77"]
+[ext_resource type="Script" path="res://tools/zones/layout/layout_poi.gd" id="6_368us"]
+[ext_resource type="Script" path="res://tools/zones/layout/layout_river.gd" id="7_1sklt"]
+[ext_resource type="Script" path="res://tools/zones/layout/layout_road.gd" id="8_fbwtv"]
+[ext_resource type="Script" path="res://tools/zones/layout/zone_layout.gd" id="9_e46s3"]
+[ext_resource type="Script" path="res://tools/zones/layout/layout_stroke.gd" id="10_xldyp"]
+
+[sub_resource type="Resource" id="Resource_qoo78"]
+script = ExtResource("1_cf0f6")
+id = &"east_wood"
+polygon = PackedVector2Array(330, -420, 560, -380, 590, -150, 430, -90, 300, -230)
+ground = 5
+density = 0.9
+scatter_rule = &"mixed_wood"
+
+[sub_resource type="Resource" id="Resource_pytdy"]
+script = ExtResource("1_cf0f6")
+id = &"south_wood"
+polygon = PackedVector2Array(-420, 520, -200, 560, -120, 470, -300, 400)
+ground = 5
+density = 0.85
+scatter_rule = &"pine_wood"
+
+[sub_resource type="Resource" id="Resource_6tn7x"]
+script = ExtResource("1_cf0f6")
+id = &"stone_field"
+polygon = PackedVector2Array(-560, -120, -420, -160, -380, 0, -520, 40)
+ground = 3
+scatter_rule = &"boulders"
+
+[sub_resource type="Resource" id="Resource_dmxf8"]
+script = ExtResource("3_os658")
+noise_seed = 11
+frequency = 0.0035
+amplitude = 22.0
+playable_weight = 0.8
+
+[sub_resource type="Resource" id="Resource_4r5a6"]
+script = ExtResource("3_os658")
+noise_seed = 23
+frequency = 0.012
+amplitude = 7.0
+playable_weight = 0.7
+
+[sub_resource type="Resource" id="Resource_bsx6p"]
+script = ExtResource("3_os658")
+noise_seed = 37
+frequency = 0.04
+octaves = 2
+amplitude = 1.2
+playable_weight = 0.8
+
+[sub_resource type="Resource" id="Resource_ta1sb"]
+script = ExtResource("4_n8pfm")
+id = &"west_gate"
+arrival_id = &"west_arrival"
+position = Vector2(-615, 415)
+facing_deg = 25.0
+
+[sub_resource type="Resource" id="Resource_wj47e"]
+script = ExtResource("4_n8pfm")
+id = &"east_gate"
+arrival_id = &"east_arrival"
+position = Vector2(610, 62)
+facing_deg = 190.0
+
+[sub_resource type="Resource" id="Resource_cqwcd"]
+script = ExtResource("5_nss77")
+id = &"hamlet_green"
+name_msgid = "Hamlet Green"
+polygon = PackedVector2Array(-275, 280, -285.50406, 312.3282, -313.00406, 332.3081, -346.99594, 332.3081, -374.49594, 312.3282, -385, 280, -374.49594, 247.67181, -346.99594, 227.6919, -313.00406, 227.6919, -285.50406, 247.67181)
+
+[sub_resource type="Resource" id="Resource_0mlsm"]
+script = ExtResource("5_nss77")
+id = &"grey_ford"
+name_msgid = "The Grey Ford"
+polygon = PackedVector2Array(210, -50, 198.54102, -14.732887, 168.54102, 7.0633926, 131.45898, 7.063389, 101.45898, -14.732887, 90, -50.000004, 101.458984, -85.26712, 131.45897, -107.063385, 168.54103, -107.063385, 198.54102, -85.26712)
+
+[sub_resource type="Resource" id="Resource_ogaom"]
+script = ExtResource("6_368us")
+id = &"hamlet"
+template = &"village"
+position = Vector2(-330, 280)
+level = 5
+hub = &"valley"
+tags = PackedStringArray()
+flatten_radius_m = 20.0
+
+[sub_resource type="Resource" id="Resource_pygnb"]
+script = ExtResource("6_368us")
+id = &"farm"
+template = &"farm"
+position = Vector2(-100, 150)
+level = 5
+hub = &"valley"
+tags = PackedStringArray()
+flatten_radius_m = 14.0
+
+[sub_resource type="Resource" id="Resource_wqew7"]
+script = ExtResource("6_368us")
+id = &"ford_camp"
+template = &"camp"
+position = Vector2(250, 110)
+level = 5
+hub = &"ford"
+tags = PackedStringArray()
+flatten_radius_m = 12.0
+
+[sub_resource type="Resource" id="Resource_ydwri"]
+script = ExtResource("6_368us")
+id = &"watchtower"
+template = &"tower"
+position = Vector2(440, -250)
+level = 5
+hub = &"heights"
+tags = PackedStringArray()
+flatten_radius_m = 14.0
+
+[sub_resource type="Resource" id="Resource_glfg8"]
+script = ExtResource("6_368us")
+id = &"old_shrine"
+template = &"shrine"
+position = Vector2(-160, -300)
+level = 5
+hub = &"heights"
+tags = PackedStringArray()
+flatten_radius_m = 10.0
+
+[sub_resource type="Resource" id="Resource_bvkwh"]
+script = ExtResource("6_368us")
+id = &"south_ruin"
+template = &"ruins"
+position = Vector2(300, 480)
+level = 5
+hub = &"ford"
+tags = PackedStringArray()
+flatten_radius_m = 16.0
+
+[sub_resource type="Resource" id="Resource_cuves"]
+script = ExtResource("7_1sklt")
+id = &"grey_water"
+points = PackedVector2Array(-640, -420, -480, -340, -300, -290, -120, -190, 60, -120, 220, -50, 380, 70, 520, 200, 640, 270)
+width_m = 16.0
+depth_m = 1.8
+ford_ranges = PackedVector2Array(1124.2268, 1184.2268, 466.73615, 526.73615)
+
+[sub_resource type="Resource" id="Resource_cch7i"]
+script = ExtResource("8_fbwtv")
+id = &"valley_road"
+points = PackedVector2Array(-620, 420, -440, 340, -250, 230, -60, 90, 110, -30, 300, 70, 480, 90, 620, 60)
+
+[sub_resource type="Resource" id="Resource_8gs1j"]
+script = ExtResource("8_fbwtv")
+id = &"north_trail"
+points = PackedVector2Array(-60, 90, -120, -120, -200, -250, -260, -420)
+kind = 1
+
+[sub_resource type="Resource" id="Resource_swte6"]
+script = ExtResource("8_fbwtv")
+id = &"south_trail"
+points = PackedVector2Array(300, 70, 330, 250, 260, 420, 300, 560)
+kind = 1
+
+[sub_resource type="Resource" id="Resource_d0egb"]
+script = ExtResource("10_xldyp")
+id = &"north_hill"
+points = PackedVector2Array(-300, -330, -120, -420, 60, -470)
+height = 14.0
+width_m = 70.0
+falloff_m = 140.0
+mode = 1
+
+[sub_resource type="Resource" id="Resource_6typg"]
+script = ExtResource("10_xldyp")
+id = &"south_rise"
+points = PackedVector2Array(120, 380, 300, 470, 480, 420)
+height = 10.0
+width_m = 60.0
+falloff_m = 120.0
+mode = 1
+
+[sub_resource type="Resource" id="Rule_mixed"]
+script = ExtResource("11_rule")
+id = &"mixed_wood"
+variants = PackedStringArray("common_tree_1.gltf", "common_tree_2.gltf", "common_tree_3.gltf", "common_tree_4.gltf", "pine_1.gltf", "pine_2.gltf")
+spacing_m = 6.0
+density = 0.85
+collider_radius_m = 0.45
+collider_height_m = 7.0
+visible_range_m = 260.0
+
+[sub_resource type="Resource" id="Rule_pine"]
+script = ExtResource("11_rule")
+id = &"pine_wood"
+variants = PackedStringArray("pine_1.gltf", "pine_2.gltf", "pine_3.gltf", "pine_4.gltf", "pine_5.gltf")
+spacing_m = 5.5
+density = 0.85
+collider_radius_m = 0.4
+collider_height_m = 8.0
+visible_range_m = 260.0
+
+[sub_resource type="Resource" id="Rule_boulders"]
+script = ExtResource("11_rule")
+id = &"boulders"
+variants = PackedStringArray("rock_medium_1.gltf", "rock_medium_2.gltf", "rock_medium_3.gltf")
+spacing_m = 14.0
+density = 0.7
+scale_min = 1.0
+scale_max = 2.2
+collider_radius_m = 1.4
+collider_height_m = 2.2
+max_slope_deg = 35.0
+visible_range_m = 200.0
+sink_m = 0.35
+
+[sub_resource type="Resource" id="Rule_meadow"]
+script = ExtResource("11_rule")
+id = &"meadow_trees"
+variants = PackedStringArray("common_tree_2.gltf", "common_tree_5.gltf", "twisted_tree_1.gltf", "rock_medium_1.gltf")
+spacing_m = 22.0
+density = 0.45
+collider_radius_m = 0.45
+collider_height_m = 7.0
+visible_range_m = 240.0
+
+[sub_resource type="Resource" id="Area_meadow"]
+script = ExtResource("1_cf0f6")
+id = &"meadow"
+polygon = PackedVector2Array(-650, -650, 650, -650, 650, 650, -650, 650)
+ground = 1
+density = 0.45
+scatter_rule = &"meadow_trees"
+
+[sub_resource type="Resource" id="Poi_ford_shrine"]
+script = ExtResource("6_368us")
+id = &"ford_shrine"
+template = &"shrine"
+position = Vector2(190, 40)
+level = 5
+hub = &"ford"
+flatten_radius_m = 10.0
+
+[sub_resource type="Resource" id="Poi_south_shrine"]
+script = ExtResource("6_368us")
+id = &"south_shrine"
+template = &"shrine"
+position = Vector2(-20, 420)
+level = 5
+hub = &"valley"
+flatten_radius_m = 10.0
+
+[sub_resource type="Resource" id="Poi_east_shrine"]
+script = ExtResource("6_368us")
+id = &"east_shrine"
+template = &"shrine"
+position = Vector2(520, -330)
+level = 5
+hub = &"heights"
+flatten_radius_m = 10.0
+
+[sub_resource type="Resource" id="Poi_west_shrine"]
+script = ExtResource("6_368us")
+id = &"west_shrine"
+template = &"shrine"
+position = Vector2(-520, -60)
+level = 5
+hub = &"valley"
+flatten_radius_m = 10.0
+
+[sub_resource type="Resource" id="Poi_northwest_shrine"]
+script = ExtResource("6_368us")
+id = &"northwest_shrine"
+template = &"shrine"
+position = Vector2(-470, -470)
+level = 5
+hub = &"valley"
+flatten_radius_m = 10.0
+
+[sub_resource type="Resource" id="Poi_southwest_shrine"]
+script = ExtResource("6_368us")
+id = &"southwest_shrine"
+template = &"shrine"
+position = Vector2(-500, 540)
+level = 5
+hub = &"valley"
+flatten_radius_m = 10.0
+
+[sub_resource type="Resource" id="Poi_southeast_shrine"]
+script = ExtResource("6_368us")
+id = &"southeast_shrine"
+template = &"shrine"
+position = Vector2(520, 540)
+level = 5
+hub = &"ford"
+flatten_radius_m = 10.0
+
+[sub_resource type="Resource" id="Poi_east_ford_shrine"]
+script = ExtResource("6_368us")
+id = &"east_ford_shrine"
+template = &"shrine"
+position = Vector2(545, 170)
+level = 5
+hub = &"ford"
+flatten_radius_m = 10.0
+
+[sub_resource type="Resource" id="Poi_north_shrine"]
+script = ExtResource("6_368us")
+id = &"north_shrine"
+template = &"shrine"
+position = Vector2(140, -230)
+level = 5
+hub = &"heights"
+flatten_radius_m = 10.0
+
+[resource]
+script = ExtResource("9_e46s3")
+zone_id = &"test_valley"
+rng_seed = 20261205
+playable_rect = Rect2(-640, -640, 1280, 1280)
+base_height = 12.0
+noise_layers = Array[ExtResource("3_os658")]([SubResource("Resource_dmxf8"), SubResource("Resource_4r5a6"), SubResource("Resource_bsx6p")])
+strokes = Array[ExtResource("10_xldyp")]([SubResource("Resource_d0egb"), SubResource("Resource_6typg")])
+rivers = Array[ExtResource("7_1sklt")]([SubResource("Resource_cuves")])
+roads = Array[ExtResource("8_fbwtv")]([SubResource("Resource_cch7i"), SubResource("Resource_8gs1j"), SubResource("Resource_swte6")])
+areas = Array[ExtResource("1_cf0f6")]([SubResource("Area_meadow"), SubResource("Resource_qoo78"), SubResource("Resource_pytdy"), SubResource("Resource_6tn7x")])
+scatter_rules = Array[ExtResource("11_rule")]([SubResource("Rule_mixed"), SubResource("Rule_pine"), SubResource("Rule_boulders"), SubResource("Rule_meadow")])
+pois = Array[ExtResource("6_368us")]([SubResource("Resource_ogaom"), SubResource("Resource_pygnb"), SubResource("Resource_wqew7"), SubResource("Resource_ydwri"), SubResource("Resource_glfg8"), SubResource("Resource_bvkwh"), SubResource("Poi_ford_shrine"), SubResource("Poi_south_shrine"), SubResource("Poi_east_shrine"), SubResource("Poi_west_shrine"), SubResource("Poi_northwest_shrine"), SubResource("Poi_southwest_shrine"), SubResource("Poi_southeast_shrine"), SubResource("Poi_east_ford_shrine"), SubResource("Poi_north_shrine")])
+passes = Array[ExtResource("4_n8pfm")]([SubResource("Resource_ta1sb"), SubResource("Resource_wj47e")])
+places = Array[ExtResource("5_nss77")]([SubResource("Resource_cqwcd"), SubResource("Resource_0mlsm")])
+hub_order = PackedStringArray("valley", "ford", "heights")
+default_arrival = &"west_arrival"

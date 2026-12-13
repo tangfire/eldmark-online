@@ -1,0 +1,17 @@
+[gd_resource type="Resource" script_class="DungeonDefinition" format=3]
+
+[ext_resource type="Script" path="res://scripts/shared/world/dungeon_definition.gd" id="1_dd"]
+
+[resource]
+script = ExtResource("1_dd")
+id = &"dg_sundering_roots"
+name_msgid = "Sundering Roots"
+level_min = 50
+level_max = 55
+group_min = 3
+group_max = 5
+zone_id = &"dg_sundering_roots"
+entrances = {
+&"vardheim": "wolf_march/wolf_march_dg_sundering_roots", &"solmarch": "penitent_plains/penitent_plains_dg_sundering_roots", &"askarra": "ossar_forges/ossar_forges_dg_sundering_roots"
+}
+target_minutes = Vector2i(20, 40)

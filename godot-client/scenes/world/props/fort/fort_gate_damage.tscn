@@ -1,0 +1,28 @@
+[gd_scene format=3]
+
+[ext_resource type="ArrayMesh" path="res://assets/models/environment/custom/fort_gate_damage_splintered.tres" id="1_0ek4h"]
+[ext_resource type="Material" path="res://assets/materials/props/gate_damage_fresh.tres" id="2_fxfc1"]
+[ext_resource type="Material" path="res://assets/materials/props/gate_damage_dark.tres" id="3_v2ipi"]
+[ext_resource type="ArrayMesh" path="res://assets/models/environment/custom/fort_gate_damage_shattered.tres" id="4_3shya"]
+[ext_resource type="ArrayMesh" path="res://assets/models/environment/custom/fort_gate_damage_rubble.tres" id="5_ftqsb"]
+[ext_resource type="Material" path="res://assets/materials/props/gate_damage_aged.tres" id="6_x58nd"]
+
+[node name="GateDamage" type="Node3D" unique_id=1018215949]
+
+[node name="Splintered" type="MeshInstance3D" parent="." unique_id=789793486]
+visible = false
+mesh = ExtResource("1_0ek4h")
+surface_material_override/0 = ExtResource("2_fxfc1")
+surface_material_override/1 = ExtResource("3_v2ipi")
+
+[node name="Shattered" type="MeshInstance3D" parent="." unique_id=742494301]
+visible = false
+mesh = ExtResource("4_3shya")
+surface_material_override/0 = ExtResource("2_fxfc1")
+surface_material_override/1 = ExtResource("3_v2ipi")
+
+[node name="Rubble" type="MeshInstance3D" parent="." unique_id=2119617485]
+visible = false
+mesh = ExtResource("5_ftqsb")
+surface_material_override/0 = ExtResource("6_x58nd")
+surface_material_override/1 = ExtResource("2_fxfc1")

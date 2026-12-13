@@ -1,0 +1,432 @@
+{
+	"appearance": {
+		"beards": [
+			{
+				"bodies": [
+					0
+				],
+				"id": "beard_full"
+			}
+		],
+		"body_count": 1,
+		"eye_color_count": 7,
+		"hair_color_count": 10,
+		"hairs": [
+			{
+				"bodies": [],
+				"id": "hair_simple_parted"
+			}
+		],
+		"heads": [
+			{
+				"bodies": [
+					0
+				],
+				"id": "head_superhero_male"
+			}
+		],
+		"marks": [],
+		"skin_tone_count": 8
+	},
+	"combat": {
+		"health_max": 1000
+	},
+	"containers": {
+		"bag": {
+			"code": 0,
+			"default_slots": 30,
+			"max_slots": 120
+		},
+		"equipment": {
+			"code": 1,
+			"open_slots": 2,
+			"slots": 7
+		},
+		"open": [
+			0,
+			1
+		]
+	},
+	"currencies": [
+		{
+			"cap": 1000000000,
+			"code": 1,
+			"id": "gold"
+		},
+		{
+			"cap": 1000000000,
+			"code": 2,
+			"id": "merits"
+		}
+	],
+	"items": [
+		{
+			"category": 1,
+			"equip_slot": 1,
+			"has_durability": false,
+			"id": "bow_vado",
+			"max_stack": 1,
+			"required_level": 1
+		},
+		{
+			"category": 3,
+			"equip_slot": 0,
+			"has_durability": false,
+			"id": "potion_health",
+			"max_stack": 15,
+			"required_level": 1
+		},
+		{
+			"category": 3,
+			"equip_slot": 0,
+			"has_durability": false,
+			"id": "potion_stamina",
+			"max_stack": 15,
+			"required_level": 1
+		},
+		{
+			"category": 1,
+			"equip_slot": 1,
+			"has_durability": false,
+			"id": "sword_shield_vado",
+			"max_stack": 1,
+			"required_level": 1
+		}
+	],
+	"level_curve": {
+		"attribute_points_per_level": 2,
+		"level_cap": 60,
+		"xp_to_next": [
+			800,
+			1820,
+			2400,
+			2950,
+			3500,
+			4050,
+			4610,
+			5180,
+			5770,
+			6370,
+			6980,
+			7600,
+			8240,
+			8890,
+			9550,
+			10230,
+			10920,
+			11620,
+			12340,
+			13060,
+			13800,
+			14560,
+			15320,
+			16090,
+			16880,
+			17680,
+			18480,
+			19300,
+			20130,
+			20970,
+			21820,
+			22680,
+			23550,
+			24440,
+			25330,
+			26230,
+			27140,
+			28060,
+			28990,
+			29930,
+			30880,
+			31840,
+			32800,
+			33780,
+			34770,
+			35760,
+			36760,
+			37780,
+			38800,
+			39830,
+			40860,
+			41910,
+			42960,
+			44020,
+			45100,
+			46170,
+			47260,
+			48360,
+			49460
+		]
+	},
+	"names": {
+		"folded": {
+			"á": "a",
+			"é": "e",
+			"í": "i",
+			"ñ": "n",
+			"ó": "o",
+			"ú": "u",
+			"ü": "u"
+		},
+		"lower_letters": "abcdefghijklmnopqrstuvwxyzáéíóúüñ",
+		"max_length": 16,
+		"min_length": 3,
+		"reserved": [
+			"GM",
+			"Admin",
+			"Administrador",
+			"Administrator",
+			"Moderador",
+			"Moderator",
+			"Mod",
+			"Sistema",
+			"System",
+			"Servidor",
+			"Server",
+			"Soporte",
+			"Support",
+			"Staff",
+			"Eldmark",
+			"Vardheim",
+			"Solmarch",
+			"Askarra",
+			"Eld",
+			"Eldrun",
+			"Huecos",
+			"Hueco",
+			"Isenholm",
+			"Valcorin",
+			"Kassar",
+			"Hondal",
+			"Skarven",
+			"Grimfell",
+			"Lirien",
+			"Morvel",
+			"Thal",
+			"Ruhn",
+			"Ossar",
+			"Aldcor",
+			"Grauholt",
+			"Velmont",
+			"Sarnath",
+			"Capitán",
+			"Guardia",
+			"Eira",
+			"Torvald",
+			"Sigrun",
+			"Hedda",
+			"Rurik",
+			"Ingrid",
+			"Gunnar",
+			"Ragna",
+			"Osvald",
+			"Freya"
+		],
+		"upper_letters": "ABCDEFGHIJKLMNOPQRSTUVWXYZÁÉÍÓÚÜÑ"
+	},
+	"protocol_version": 9,
+	"races": [
+		{
+			"allows_no_beard": false,
+			"allows_no_hair": false,
+			"beards": [
+				0
+			],
+			"bodies": [
+				0
+			],
+			"eye_colors": [
+				1,
+				3,
+				4,
+				5,
+				6
+			],
+			"hair_colors": [
+				2,
+				3,
+				4,
+				5,
+				6,
+				7,
+				8,
+				9
+			],
+			"hairs": [
+				0
+			],
+			"heads": [
+				0
+			],
+			"id": "race_vardheim",
+			"marks": [],
+			"realm": 1,
+			"skin_tones": [
+				0,
+				1,
+				2,
+				3,
+				4,
+				5,
+				6,
+				7
+			]
+		},
+		{
+			"allows_no_beard": true,
+			"allows_no_hair": true,
+			"beards": [
+				0
+			],
+			"bodies": [
+				0
+			],
+			"eye_colors": [
+				0,
+				1,
+				2,
+				3,
+				4
+			],
+			"hair_colors": [
+				0,
+				1,
+				2,
+				3,
+				6,
+				9
+			],
+			"hairs": [
+				0
+			],
+			"heads": [
+				0
+			],
+			"id": "race_solmarch",
+			"marks": [],
+			"realm": 2,
+			"skin_tones": [
+				0,
+				1,
+				2,
+				3,
+				4,
+				5,
+				6,
+				7
+			]
+		},
+		{
+			"allows_no_beard": true,
+			"allows_no_hair": false,
+			"beards": [
+				0
+			],
+			"bodies": [
+				0
+			],
+			"eye_colors": [
+				0,
+				2,
+				3,
+				5
+			],
+			"hair_colors": [
+				0,
+				1,
+				3,
+				4,
+				8,
+				9
+			],
+			"hairs": [
+				0
+			],
+			"heads": [
+				0
+			],
+			"id": "race_askarra",
+			"marks": [],
+			"realm": 3,
+			"skin_tones": [
+				0,
+				1,
+				2,
+				3,
+				4,
+				5,
+				6,
+				7
+			]
+		}
+	],
+	"reasons": {
+		"codes": {
+			"camp_refill": 2,
+			"consume": 65,
+			"craft_input": 72,
+			"craft_output": 13,
+			"gm_grant": 7,
+			"gm_remove": 66,
+			"loot": 8,
+			"mail_in": 12,
+			"mail_out": 71,
+			"market_fee": 74,
+			"migration": 129,
+			"npc_kill": 6,
+			"objective": 5,
+			"player_destroy": 64,
+			"pvp_assist": 4,
+			"pvp_kill": 3,
+			"quartermaster": 73,
+			"quest": 9,
+			"repair": 68,
+			"respec": 69,
+			"reversal": 128,
+			"starter_kit": 1,
+			"trade_in": 11,
+			"trade_out": 70,
+			"vendor_buy": 67,
+			"vendor_sell": 10
+		},
+		"op_kinds": {
+			"gameplay": 2,
+			"gm": 4,
+			"mail": 8,
+			"migration": 6,
+			"player": 1,
+			"reversal": 5,
+			"starter_kit": 3,
+			"trade": 7
+		},
+		"ranges": {
+			"internal": {
+				"max": 191,
+				"min": 128
+			},
+			"sink": {
+				"max": 127,
+				"min": 64
+			},
+			"source": {
+				"max": 63,
+				"min": 1
+			}
+		}
+	},
+	"starter_templates": [
+		{
+			"id": "marksman",
+			"weapons": [
+				"bow_vado",
+				"sword_shield_vado"
+			]
+		},
+		{
+			"id": "squire",
+			"weapons": [
+				"sword_shield_vado"
+			]
+		}
+	]
+}

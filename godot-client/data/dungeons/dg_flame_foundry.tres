@@ -1,0 +1,17 @@
+[gd_resource type="Resource" script_class="DungeonDefinition" format=3]
+
+[ext_resource type="Script" path="res://scripts/shared/world/dungeon_definition.gd" id="1_dd"]
+
+[resource]
+script = ExtResource("1_dd")
+id = &"dg_flame_foundry"
+name_msgid = "Flame Foundry"
+level_min = 41
+level_max = 45
+group_min = 3
+group_max = 5
+zone_id = &"dg_flame_foundry"
+entrances = {
+&"vardheim": "hrimvald/hrimvald_dg_flame_foundry", &"solmarch": "vaucelle_heights/vaucelle_heights_dg_flame_foundry", &"askarra": "qesh_flats/qesh_flats_dg_flame_foundry"
+}
+target_minutes = Vector2i(20, 40)

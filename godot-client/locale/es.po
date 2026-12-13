@@ -1,0 +1,2078 @@
+# Eldmark: Spanish catalog.
+#
+# The msgid is the English text and the msgstr is the Spanish text the game shows. There is no English
+# catalog: the msgid is it. Edit it by hand or with Poedit; `python -I tools/i18n/l10n_po.py --update`
+# merges the template into it and `--check` proves it is complete (docs/localization.md section 10.2).
+
+msgid ""
+msgstr ""
+"Project-Id-Version: Eldmark\n"
+"Language: es\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#. A banker cannot open the vault yet. Provisional line until the bank service exists.
+#: data/dialogues/service_provisional_bank.tres
+msgctxt "dialogue"
+msgid "The strongroom is locked and the clerk has not come. Come back later."
+msgstr "La cámara acorazada está cerrada y el escribiente no ha venido. Vuelve más tarde."
+
+#: data/dialogues/service_provisional_bank.tres
+#: data/dialogues/service_provisional_repair.tres
+#: data/dialogues/service_provisional_specialization.tres
+#: data/dialogues/service_provisional_travel.tres
+#: data/dialogues/service_provisional_vendor.tres
+#: data/dialogues/vado_gris_vardheim_quartermaster.tres
+msgctxt "dialogue_option"
+msgid "Understood."
+msgstr "Entendido."
+
+#. An armorer cannot repair equipment yet. Provisional line until the repair service exists.
+#: data/dialogues/service_provisional_repair.tres
+msgctxt "dialogue"
+msgid "The forge is cold and I cannot take your gear yet. Come back later."
+msgstr "La fragua está fría y todavía no puedo aceptar tu equipo. Vuelve más tarde."
+
+#. The Master of the Orders cannot offer a specialization yet. Provisional line until the specialization service exists. The Orders is the name of the martial orders; keep the capital letter.
+#: data/dialogues/service_provisional_specialization.tres
+msgctxt "dialogue"
+msgid "The Orders are not taking recruits yet. Come back when the time is right."
+msgstr "Las Órdenes todavía no admiten reclutas. Vuelve cuando llegue el momento."
+
+#. A caravan master cannot offer travel yet. Provisional line until travel exists.
+#: data/dialogues/service_provisional_travel.tres
+msgctxt "dialogue"
+msgid "The caravan is not ready to leave yet. Come back later."
+msgstr "La caravana todavía no está lista para partir. Vuelve más tarde."
+
+#. A merchant or quartermaster cannot open the shop yet. Provisional line until the vendor service exists; plain and apologetic.
+#: data/dialogues/service_provisional_vendor.tres
+msgctxt "dialogue"
+msgid "The wagons with my stock have not arrived yet. Come back when the road is clear."
+msgstr "Los carros con mi mercancía aún no han llegado. Vuelve cuando el camino esté despejado."
+
+#. Sigrun is the armorer of the Frost Wall camp. Gruff, proud of her work. Address the player without gender.
+#: data/dialogues/vado_gris_vardheim_armorer.tres
+msgctxt "dialogue"
+msgid "Dented plate, notched blades, cracked straps. Bring me the damage and I will mend it, or sell you something sturdier."
+msgstr "Placas abolladas, hojas melladas, correas rotas. Tráeme lo estropeado y lo arreglaré, o te venderé algo más resistente."
+
+#: data/dialogues/vado_gris_vardheim_armorer.tres
+#: data/dialogues/vado_gris_vardheim_merchant.tres
+msgctxt "dialogue_option"
+msgid "Another time."
+msgstr "En otro momento."
+
+#: data/dialogues/vado_gris_vardheim_armorer.tres
+msgctxt "dialogue_option"
+msgid "Repair my gear."
+msgstr "Repara mi equipo."
+
+#: data/dialogues/vado_gris_vardheim_armorer.tres
+msgctxt "dialogue_option"
+msgid "Show me your armor and weapons."
+msgstr "Enséñame tus armaduras y armas."
+
+#. Torvald is the provisions merchant of the Frost Wall camp. A cheerful trader, always selling. Address the player without gender.
+#: data/dialogues/vado_gris_vardheim_merchant.tres
+msgctxt "dialogue"
+msgid "Bread, salt and bandages, friend. Whatever the camp needs, I can find it for a fair price."
+msgstr "Pan, sal y vendas. Lo que necesite el campamento, lo consigo a buen precio."
+
+#: data/dialogues/vado_gris_vardheim_merchant.tres
+msgctxt "dialogue_option"
+msgid "Show me your wares."
+msgstr "Enséñame tu mercancía."
+
+#. The quartermaster speaks to someone she has already met. {player} is the character's name; do not use a gendered form.
+#: data/dialogues/vado_gris_vardheim_quartermaster.tres
+msgctxt "dialogue"
+msgid "Back again, {player}. The wall does not hold itself. What do you need?"
+msgstr "Otra vez por aquí, {player}. El Muro no se sostiene solo. ¿Qué necesitas?"
+
+#. Background on the contested ford, from the Vardheim side. The Hollow are the hostile ember-touched dead; keep the name.
+#: data/dialogues/vado_gris_vardheim_quartermaster.tres
+msgctxt "dialogue"
+msgid "The Vado Gris, where the river is narrow enough to cross and nobody has been able to keep the crossing. Solmarch holds the far bank. The Hollow walk between us after dark, and they take no side."
+msgstr "El Vado Gris, donde el río es lo bastante estrecho para cruzarlo y nadie ha logrado conservar el paso. Solmarch tiene la otra orilla. Los Huecos andan entre nosotros después del anochecer, y no toman partido."
+
+#. Points at the supply chest of the camp. 'Issue' means a ration of supplies handed out to a soldier.
+#: data/dialogues/vado_gris_vardheim_quartermaster.tres
+msgctxt "dialogue"
+msgid "The chest by the notice board holds one issue for each soldier. Take yours and do not come back asking for a second. The merchant's wagon will come when the road is safe to travel."
+msgstr "El cofre junto al tablón guarda una ración por soldado. Coge la tuya y no vuelvas a pedir otra. El carro del mercader llegará cuando el camino sea seguro."
+
+#. Sends a veteran to the fort. 'The Embers' is a Vardheim blessing; keep the capital letter.
+#: data/dialogues/vado_gris_vardheim_quartermaster.tres
+msgctxt "dialogue"
+msgid "Then cross by the bridge, in pairs, and keep your shield up. The Ford Captain does not bargain, and neither does the river. Go with the Embers, {player}."
+msgstr "Entonces cruza por el puente, de dos en dos, y mantén alzado el escudo. El Capitán del Vado no negocia, y el río tampoco. Que las Brasas te acompañen, {player}."
+
+#. The Vardheim quartermaster greets a new arrival. Brisk and tired, not unfriendly. Keep her short sentences.
+#: data/dialogues/vado_gris_vardheim_quartermaster.tres
+msgctxt "dialogue"
+msgid "You are new at the Frost Wall camp. I am Eira, the quartermaster. Everything that keeps this camp fed, shod and armed passes through my hands, so do not waste any of it."
+msgstr "Acabas de llegar al campamento del Muro de Escarcha. Soy Eira, la intendente. Todo lo que mantiene a este campamento alimentado, calzado y armado pasa por mis manos, así que no desperdicies nada."
+
+#: data/dialogues/vado_gris_vardheim_quartermaster.tres
+msgctxt "dialogue_option"
+msgid "I am ready to take the fort."
+msgstr "Voy a tomar el fuerte."
+
+#: data/dialogues/vado_gris_vardheim_quartermaster.tres
+msgctxt "dialogue_option"
+msgid "I only came to look around."
+msgstr "Solo he venido a echar un vistazo."
+
+#: data/dialogues/vado_gris_vardheim_quartermaster.tres
+msgctxt "dialogue_option"
+msgid "I will."
+msgstr "Lo haré."
+
+#: data/dialogues/vado_gris_vardheim_quartermaster.tres
+msgctxt "dialogue_option"
+msgid "Nothing, quartermaster."
+msgstr "Nada, intendente."
+
+#: data/dialogues/vado_gris_vardheim_quartermaster.tres
+msgctxt "dialogue_option"
+msgid "Show me the camp stores."
+msgstr "Enséñame las provisiones del campamento."
+
+#: data/dialogues/vado_gris_vardheim_quartermaster.tres
+msgctxt "dialogue_option"
+msgid "Tell me about the ford."
+msgstr "Háblame del vado."
+
+#: data/dialogues/vado_gris_vardheim_quartermaster.tres
+msgctxt "dialogue_option"
+msgid "Thank you."
+msgstr "Gracias."
+
+#: data/dialogues/vado_gris_vardheim_quartermaster.tres
+msgctxt "dialogue_option"
+msgid "What is this place?"
+msgstr "¿Qué es este lugar?"
+
+#: data/dialogues/vado_gris_vardheim_quartermaster.tres
+msgctxt "dialogue_option"
+msgid "Where do I get supplies?"
+msgstr "¿Dónde consigo provisiones?"
+
+#: data/dungeons/dg_flame_foundry.tres
+#: data/zones/dg_flame_foundry.tres
+msgctxt "place"
+msgid "Flame Foundry"
+msgstr "Fundición de la Llama"
+
+#: data/dungeons/dg_last_king.tres
+#: data/zones/dg_last_king.tres
+msgctxt "place"
+msgid "Last King's Chamber"
+msgstr "Cámara del Último Rey"
+
+#: data/dungeons/dg_oath_archive.tres
+#: data/zones/dg_oath_archive.tres
+msgctxt "place"
+msgid "Oath Archive"
+msgstr "Archivo del Juramento"
+
+#: data/dungeons/dg_ossuaries.tres
+#: data/zones/dg_ossuaries.tres
+msgctxt "place"
+msgid "Ossuaries of Eld"
+msgstr "Osarios de Eld"
+
+#: data/dungeons/dg_sundering_roots.tres
+#: data/zones/dg_sundering_roots.tres
+msgctxt "place"
+msgid "Sundering Roots"
+msgstr "Raíces de la Quiebra"
+
+#: data/dungeons/dg_sunken_aqueduct.tres
+#: data/zones/dg_sunken_aqueduct.tres
+msgctxt "place"
+msgid "Sunken Aqueduct"
+msgstr "Acueducto Hundido"
+
+#: data/npcs/bandits/bandit_archer.tres
+msgctxt "npc"
+msgid "Bandit Archer"
+msgstr "Arquero bandido"
+
+#: data/npcs/bandits/bandit_brute.tres
+msgctxt "npc"
+msgid "Bandit Brute"
+msgstr "Bruto bandido"
+
+#: data/npcs/bandits/bandit_chief.tres
+msgctxt "npc"
+msgid "Bandit Chief"
+msgstr "Jefe bandido"
+
+#: data/npcs/bandits/bandit_healer.tres
+msgctxt "npc"
+msgid "Bandit Healer"
+msgstr "Curandero bandido"
+
+#: data/npcs/bandits/bandit_lieutenant.tres
+msgctxt "npc"
+msgid "Bandit Lieutenant"
+msgstr "Lugarteniente bandido"
+
+#: data/npcs/bandits/bandit_swordsman.tres
+msgctxt "npc"
+msgid "Bandit Swordsman"
+msgstr "Espadachín bandido"
+
+#: data/npcs/bandits/gunnar_halfhand.tres
+msgctxt "npc"
+msgid "Gunnar Halfhand"
+msgstr "Gunnar Manomedia"
+
+#: data/npcs/bandits/gunnar_halfhand.tres
+msgctxt "npc_title"
+msgid "Deserter Captain"
+msgstr "Capitán desertor"
+
+#: data/npcs/boars/boar.tres
+msgctxt "npc"
+msgid "Boar"
+msgstr "Jabalí"
+
+#: data/npcs/boars/fencebreaker.tres
+msgctxt "npc"
+msgid "Fencebreaker"
+msgstr "Rompevallas"
+
+#: data/npcs/boars/fencebreaker.tres
+msgctxt "npc_title"
+msgid "Terror of the Meadows"
+msgstr "Terror de los prados"
+
+#: data/npcs/fauna/deer.tres
+msgctxt "npc"
+msgid "Deer"
+msgstr "Ciervo"
+
+#: data/npcs/forsworn/eldhald_guardian.tres
+msgctxt "npc"
+msgid "Eldhald Guardian"
+msgstr "Guardián de Eldhald"
+
+#: data/npcs/forsworn/forsworn_emberbinder.tres
+msgctxt "npc"
+msgid "Forsworn Emberbinder"
+msgstr "Ligabrasas desjurado"
+
+#: data/npcs/forsworn/forsworn_warden.tres
+msgctxt "npc"
+msgid "Forsworn Warden"
+msgstr "Custodio desjurado"
+
+#: data/npcs/forsworn/forsworn_zealot.tres
+msgctxt "npc"
+msgid "Forsworn Zealot"
+msgstr "Fanático desjurado"
+
+#: data/npcs/forsworn/hjalmar_forsworn.tres
+msgctxt "npc"
+msgid "Hjalmar the Forsworn"
+msgstr "Hjalmar el Desjurado"
+
+#: data/npcs/forsworn/hjalmar_forsworn.tres
+msgctxt "npc_title"
+msgid "Warlord of Hrimgard"
+msgstr "Caudillo de Hrimgard"
+
+#: data/npcs/hollow/hollow_archer.tres
+msgctxt "npc"
+msgid "Hollow Archer"
+msgstr "Arquero Hueco"
+
+#: data/npcs/hollow/hollow_ashcaller.tres
+msgctxt "npc"
+msgid "Hollow Ashcaller"
+msgstr "Invocacenizas Hueco"
+
+#: data/npcs/hollow/hollow_ruin_captain.tres
+msgctxt "npc"
+msgid "Hollow Ruin Captain"
+msgstr "Capitán Hueco de las ruinas"
+
+#: data/npcs/hollow/hollow_soldier.tres
+msgctxt "npc"
+msgid "Hollow Soldier"
+msgstr "Soldado Hueco"
+
+#: data/npcs/hollow/hollow_standard.tres
+msgctxt "npc"
+msgid "Hollow Standard-Bearer"
+msgstr "Portaestandarte Hueco"
+
+#: data/npcs/hollow/hollow_wanderer.tres
+msgctxt "npc"
+msgid "Hollow Wanderer"
+msgstr "Errante Hueco"
+
+#: data/npcs/wolves/old_fang.tres
+msgctxt "npc"
+msgid "Old Fang"
+msgstr "Colmillo Viejo"
+
+#: data/npcs/wolves/old_fang.tres
+msgctxt "npc_title"
+msgid "Greyfang"
+msgstr "Canoso"
+
+#: data/npcs/wolves/wolf.tres
+msgctxt "npc"
+msgid "Wolf"
+msgstr "Lobo"
+
+#: data/npcs/wolves/wolf_alpha.tres
+msgctxt "npc"
+msgid "Wolf Alpha"
+msgstr "Lobo alfa"
+
+#: data/npcs/wolves/wolf_alpha.tres
+msgctxt "npc_title"
+msgid "Pack Alpha"
+msgstr "Alfa de la manada"
+
+#: data/zones/amber_fields.tres
+msgctxt "place"
+msgid "Amber Fields"
+msgstr "Campos de Ambre"
+
+#: data/zones/amber_fields.tres
+#: data/zones/lirien_forest.tres
+#: data/zones/vaucelle_heights.tres
+msgctxt "place_prompt"
+msgid "Cross to Morvel Marsh"
+msgstr "Cruzar a la Ciénaga de Morvel"
+
+#: data/zones/amber_fields.tres
+#: data/zones/lirien_forest.tres
+msgctxt "place_prompt"
+msgid "Cross to Valcorin"
+msgstr "Cruzar a Valcorin"
+
+#: data/zones/ash_waste.tres
+msgctxt "place"
+msgid "Ash Waste"
+msgstr "Yermo de Ceniza"
+
+#: data/zones/ash_waste.tres
+#: data/zones/ossar_forges.tres
+msgctxt "place_prompt"
+msgid "Cross to Qesh Salt Flats"
+msgstr "Cruzar a los Salares de Qesh"
+
+#: data/zones/ash_waste.tres
+#: data/zones/kassar.tres
+msgctxt "place_prompt"
+msgid "Cross to Ruhn Canyons"
+msgstr "Cruzar a los Cañones de Ruhn"
+
+#: data/zones/ash_waste.tres
+#: data/zones/kassar.tres
+msgctxt "place_prompt"
+msgid "Cross to Thal Oasis"
+msgstr "Cruzar al Oasis de Thal"
+
+#: data/zones/ash_waste.tres
+#: data/zones/grimfell.tres
+#: data/zones/morvel_marsh.tres
+msgctxt "place_prompt"
+msgid "Enter the Sunken Aqueduct"
+msgstr "Entrar en el Acueducto Hundido"
+
+#: data/zones/dg_flame_foundry.tres
+msgctxt "place_prompt"
+msgid "Leave the Flame Foundry"
+msgstr "Salir de la Fundición de la Llama"
+
+#: data/zones/dg_last_king.tres
+msgctxt "place_prompt"
+msgid "Leave the Last King's Chamber"
+msgstr "Salir de la Cámara del Último Rey"
+
+#: data/zones/dg_oath_archive.tres
+msgctxt "place_prompt"
+msgid "Leave the Oath Archive"
+msgstr "Salir del Archivo del Juramento"
+
+#: data/zones/dg_ossuaries.tres
+msgctxt "place_prompt"
+msgid "Leave the Ossuaries of Eld"
+msgstr "Salir de los Osarios de Eld"
+
+#: data/zones/dg_sundering_roots.tres
+msgctxt "place_prompt"
+msgid "Leave the Sundering Roots"
+msgstr "Salir de las Raíces de la Quiebra"
+
+#: data/zones/dg_sunken_aqueduct.tres
+msgctxt "place_prompt"
+msgid "Leave the Sunken Aqueduct"
+msgstr "Salir del Acueducto Hundido"
+
+#: data/zones/eldrun.tres
+msgctxt "place"
+msgid "Eldrun"
+msgstr "Eldrun"
+
+#: data/zones/eldrun.tres
+#: data/zones/ossar_forges.tres
+msgctxt "place_prompt"
+msgid "Go through the Ash Gate"
+msgstr "Atravesar la Puerta de Ceniza"
+
+#: data/zones/eldrun.tres
+#: data/zones/ossar_forges.tres
+msgctxt "place_prompt"
+msgid "Go through the Canyon Gate"
+msgstr "Atravesar la Puerta del Cañón"
+
+#: data/zones/eldrun.tres
+#: data/zones/penitent_plains.tres
+msgctxt "place_prompt"
+msgid "Go through the Gate of the Penitents"
+msgstr "Atravesar la Puerta de los Penitentes"
+
+#: data/zones/eldrun.tres
+#: data/zones/penitent_plains.tres
+msgctxt "place_prompt"
+msgid "Go through the Golden Gate"
+msgstr "Atravesar la Puerta Áurea"
+
+#: data/zones/eldrun.tres
+#: data/zones/wolf_march.tres
+msgctxt "place_prompt"
+msgid "Go through the Hrafn Gate"
+msgstr "Atravesar la Puerta de Hrafn"
+
+#: data/zones/eldrun.tres
+#: data/zones/wolf_march.tres
+msgctxt "place_prompt"
+msgid "Go through the Wolf Gate"
+msgstr "Atravesar la Puerta del Lobo"
+
+#: data/zones/grimfell.tres
+msgctxt "place"
+msgid "Grimfell"
+msgstr "Grimfell"
+
+#: data/zones/grimfell.tres
+#: data/zones/isenholm.tres
+#: data/zones/vado_gris.tres
+msgctxt "place_prompt"
+msgid "Cross to Hondal"
+msgstr "Cruzar a Hondal"
+
+#: data/zones/grimfell.tres
+#: data/zones/wolf_march.tres
+msgctxt "place_prompt"
+msgid "Cross to Hrimvald Glacier"
+msgstr "Cruzar al Glaciar de Hrimvald"
+
+#: data/zones/grimfell.tres
+#: data/zones/isenholm.tres
+msgctxt "place_prompt"
+msgid "Cross to Skarven"
+msgstr "Cruzar a Skarven"
+
+#: data/zones/hondal.tres
+msgctxt "place"
+msgid "Granvik"
+msgstr "Granvik"
+
+#: data/zones/hondal.tres
+msgctxt "place"
+msgid "Hondal"
+msgstr "Hondal"
+
+#: data/zones/hondal.tres
+msgctxt "place"
+msgid "Mill Crossing"
+msgstr "Paso del Molino"
+
+#: data/zones/hondal.tres
+#: data/zones/hrimvald.tres
+#: data/zones/skarven.tres
+msgctxt "place_prompt"
+msgid "Cross to Grimfell"
+msgstr "Cruzar a Grimfell"
+
+#: data/zones/hondal.tres
+#: data/zones/skarven.tres
+msgctxt "place_prompt"
+msgid "Cross to Isenholm"
+msgstr "Cruzar a Isenholm"
+
+#: data/zones/hondal.tres
+msgctxt "place_prompt"
+msgid "Cross to Vado Gris"
+msgstr "Cruzar a Vado Gris"
+
+#: data/zones/hrimvald.tres
+msgctxt "place"
+msgid "Hrimvald Glacier"
+msgstr "Glaciar de Hrimvald"
+
+#: data/zones/hrimvald.tres
+msgctxt "place_prompt"
+msgid "Cross to Wolf March"
+msgstr "Cruzar a la Marca del Lobo"
+
+#: data/zones/hrimvald.tres
+#: data/zones/qesh_flats.tres
+#: data/zones/vaucelle_heights.tres
+msgctxt "place_prompt"
+msgid "Enter the Flame Foundry"
+msgstr "Entrar en la Fundición de la Llama"
+
+#: data/zones/hrimvald.tres
+#: data/zones/qesh_flats.tres
+#: data/zones/vaucelle_heights.tres
+msgctxt "place_prompt"
+msgid "Enter the Oath Archive"
+msgstr "Entrar en el Archivo del Juramento"
+
+#: data/zones/isenholm.tres
+msgctxt "place"
+msgid "Isenholm"
+msgstr "Isenholm"
+
+#: data/zones/isenholm.tres
+msgctxt "place"
+msgid "Isenholm City Gate"
+msgstr "Puerta de la ciudad de Isenholm"
+
+#: data/zones/kassar.tres
+msgctxt "place"
+msgid "Kassar"
+msgstr "Kassar"
+
+#: data/zones/kassar.tres
+msgctxt "place"
+msgid "Kassar Crossroads"
+msgstr "Encrucijada de Kassar"
+
+#: data/zones/lirien_forest.tres
+msgctxt "place"
+msgid "Lirien Forest"
+msgstr "Bosque de Lirien"
+
+#: data/zones/lirien_forest.tres
+#: data/zones/ruhn_canyons.tres
+#: data/zones/skarven.tres
+msgctxt "place_prompt"
+msgid "Enter the Ossuaries of Eld"
+msgstr "Entrar en los Osarios de Eld"
+
+#: data/zones/morvel_marsh.tres
+msgctxt "place"
+msgid "Morvel Marsh"
+msgstr "Ciénaga de Morvel"
+
+#: data/zones/morvel_marsh.tres
+#: data/zones/valcorin.tres
+msgctxt "place_prompt"
+msgid "Cross to Amber Fields"
+msgstr "Cruzar a los Campos de Ambre"
+
+#: data/zones/morvel_marsh.tres
+#: data/zones/valcorin.tres
+msgctxt "place_prompt"
+msgid "Cross to Lirien Forest"
+msgstr "Cruzar al Bosque de Lirien"
+
+#: data/zones/morvel_marsh.tres
+#: data/zones/penitent_plains.tres
+msgctxt "place_prompt"
+msgid "Cross to Vaucelle Heights"
+msgstr "Cruzar a los Altos de Vaucelle"
+
+#: data/zones/ossar_forges.tres
+msgctxt "place"
+msgid "Ossar Forges"
+msgstr "Forjas de Ossar"
+
+#: data/zones/ossar_forges.tres
+msgctxt "place"
+msgid "Ossar Forges Bastion"
+msgstr "Bastión de las Forjas de Ossar"
+
+#: data/zones/ossar_forges.tres
+#: data/zones/penitent_plains.tres
+#: data/zones/wolf_march.tres
+msgctxt "place_prompt"
+msgid "Enter the Last King's Chamber"
+msgstr "Entrar en la Cámara del Último Rey"
+
+#: data/zones/ossar_forges.tres
+#: data/zones/penitent_plains.tres
+#: data/zones/wolf_march.tres
+msgctxt "place_prompt"
+msgid "Enter the Sundering Roots"
+msgstr "Entrar en las Raíces de la Quiebra"
+
+#: data/zones/penitent_plains.tres
+msgctxt "place"
+msgid "Penitent Plains"
+msgstr "Llanos del Penitente"
+
+#: data/zones/penitent_plains.tres
+msgctxt "place"
+msgid "Penitent Plains Bastion"
+msgstr "Bastión de los Llanos del Penitente"
+
+#: data/zones/qesh_flats.tres
+msgctxt "place"
+msgid "Qesh Salt Flats"
+msgstr "Salares de Qesh"
+
+#: data/zones/qesh_flats.tres
+#: data/zones/ruhn_canyons.tres
+#: data/zones/thal_oasis.tres
+msgctxt "place_prompt"
+msgid "Cross to Ash Waste"
+msgstr "Cruzar al Yermo de Ceniza"
+
+#: data/zones/qesh_flats.tres
+msgctxt "place_prompt"
+msgid "Cross to Ossar Forges"
+msgstr "Cruzar a las Forjas de Ossar"
+
+#: data/zones/ruhn_canyons.tres
+msgctxt "place"
+msgid "Ruhn Canyons"
+msgstr "Cañones de Ruhn"
+
+#: data/zones/ruhn_canyons.tres
+#: data/zones/thal_oasis.tres
+msgctxt "place_prompt"
+msgid "Cross to Kassar"
+msgstr "Cruzar a Kassar"
+
+#: data/zones/skarven.tres
+msgctxt "place"
+msgid "Skarven"
+msgstr "Skarven"
+
+#: data/zones/test_valley/layout.tres
+msgctxt "place"
+msgid "Hamlet Green"
+msgstr "Prado de la Aldea"
+
+#: data/zones/test_valley/layout.tres
+msgctxt "place"
+msgid "The Grey Ford"
+msgstr "El Vado Gris"
+
+#: data/zones/test_world.tres
+#: scripts/client/ui/loading_screen.gd
+msgctxt "place"
+msgid "Test Zone"
+msgstr "Zona de pruebas"
+
+#: data/zones/thal_oasis.tres
+msgctxt "place"
+msgid "Thal Oasis"
+msgstr "Oasis de Thal"
+
+#: data/zones/vado_gris.tres
+#: scripts/client/ui/loading_screen.gd
+msgctxt "place"
+msgid "Vado Gris"
+msgstr "Vado Gris"
+
+#: data/zones/vado_gris/layout.tres
+msgctxt "place"
+msgid "Old Eld Village"
+msgstr "Aldea de la Vieja Eld"
+
+#: data/zones/vado_gris/layout.tres
+msgctxt "place"
+msgid "Solmarch Camp"
+msgstr "Campamento de Solmarch"
+
+#: data/zones/vado_gris/layout.tres
+msgctxt "place"
+msgid "Vardheim Camp"
+msgstr "Campamento de Vardheim"
+
+#: data/zones/valcorin.tres
+msgctxt "place"
+msgid "Valcorin"
+msgstr "Valcorin"
+
+#: data/zones/valcorin.tres
+msgctxt "place"
+msgid "Valcorin Crossroads"
+msgstr "Encrucijada de Valcorin"
+
+#: data/zones/vaucelle_heights.tres
+msgctxt "place"
+msgid "Vaucelle Heights"
+msgstr "Altos de Vaucelle"
+
+#: data/zones/vaucelle_heights.tres
+msgctxt "place_prompt"
+msgid "Cross to Penitent Plains"
+msgstr "Cruzar a los Llanos del Penitente"
+
+#: data/zones/wolf_march.tres
+msgctxt "place"
+msgid "Wolf March"
+msgstr "Marca del Lobo"
+
+#: data/zones/wolf_march.tres
+msgctxt "place"
+msgid "Wolf March Bastion"
+msgstr "Bastión de la Marca del Lobo"
+
+#: scenes/ui/realm_select.tscn
+msgid "Choose your realm"
+msgstr "Elige tu reino"
+
+#: scenes/ui/realm_select.tscn
+msgid "Eldmark"
+msgstr "Eldmark"
+
+#: scenes/ui/realm_select.tscn
+msgid "Enter"
+msgstr "Entrar"
+
+#: scenes/ui/realm_select.tscn
+msgid "Name"
+msgstr "Nombre"
+
+#: scenes/ui/realm_select.tscn
+msgid "Server"
+msgstr "Servidor"
+
+#: scenes/ui/realm_select.tscn
+msgid "address or address:port"
+msgstr "dirección o dirección:puerto"
+
+#: scenes/ui/realm_select.tscn
+#: scripts/client/ui/title_screen.gd
+#: scripts/client/ui/ui_root.gd
+msgctxt "button"
+msgid "Quit"
+msgstr "Salir"
+
+#: scripts/client/audio/audio_buses.gd
+msgid "Ambience volume"
+msgstr "Volumen: Ambiente"
+
+#: scripts/client/audio/audio_buses.gd
+msgid "Effects volume"
+msgstr "Volumen: Efectos"
+
+#: scripts/client/audio/audio_buses.gd
+msgid "Interface volume"
+msgstr "Volumen: Interfaz"
+
+#: scripts/client/audio/audio_buses.gd
+msgid "Master volume"
+msgstr "Volumen: General"
+
+#: scripts/client/audio/audio_buses.gd
+msgid "Music volume"
+msgstr "Volumen: Música"
+
+#: scripts/client/audio/audio_buses.gd
+msgid "Voice volume"
+msgstr "Volumen: Voces"
+
+#. TRANSLATORS: the character that separates the decimals in numbers.
+#: scripts/client/l10n/l10n.gd
+msgctxt "decimal_separator"
+msgid "."
+msgstr ","
+
+#: scripts/client/l10n/l10n.gd
+msgctxt "duration"
+msgid "{hours} h"
+msgstr "{hours} h"
+
+#: scripts/client/l10n/l10n.gd
+msgctxt "duration"
+msgid "{hours} h {minutes} min"
+msgstr "{hours} h {minutes} min"
+
+#: scripts/client/l10n/l10n.gd
+msgctxt "duration"
+msgid "{minutes} min"
+msgstr "{minutes} min"
+
+#: scripts/client/l10n/l10n.gd
+msgctxt "duration"
+msgid "{seconds} s"
+msgstr "{seconds} s"
+
+#. TRANSLATORS: a multiplier, such as x1.25.
+#: scripts/client/l10n/l10n.gd
+msgctxt "number"
+msgid "x{value}"
+msgstr "x{value}"
+
+#. TRANSLATORS: a percentage; {value} is a whole number.
+#: scripts/client/l10n/l10n.gd
+msgctxt "number"
+msgid "{value}%"
+msgstr "{value} %"
+
+#. TRANSLATORS: quotation marks around {text}.
+#: scripts/client/l10n/l10n.gd
+msgctxt "quote"
+msgid "“{text}”"
+msgstr "«{text}»"
+
+#. TRANSLATORS: the character that separates groups of thousands in numbers.
+#: scripts/client/l10n/l10n.gd
+msgctxt "thousands_separator"
+msgid ","
+msgstr "."
+
+#: scripts/client/l10n/name_rule_text.gd
+msgctxt "address_error"
+msgid "Address without a server: {address}"
+msgstr "Dirección sin servidor: {address}"
+
+#: scripts/client/l10n/name_rule_text.gd
+msgctxt "address_error"
+msgid "Enter the server address"
+msgstr "Escribe la dirección del servidor"
+
+#: scripts/client/l10n/name_rule_text.gd
+msgctxt "address_error"
+msgid "Invalid port {port}"
+msgstr "Puerto no válido {port}"
+
+#: scripts/client/l10n/name_rule_text.gd
+msgctxt "address_error"
+msgid "Malformed address: {address}"
+msgstr "Dirección mal escrita: {address}"
+
+#: scripts/client/l10n/name_rule_text.gd
+msgctxt "name_rule"
+msgid "A player with that name is already connected"
+msgstr "Ya hay un jugador conectado con ese nombre"
+
+#: scripts/client/l10n/name_rule_text.gd
+msgctxt "name_rule"
+msgid "Invalid name"
+msgstr "Nombre no válido"
+
+#: scripts/client/l10n/name_rule_text.gd
+msgctxt "name_rule"
+msgid "That name is reserved"
+msgstr "Ese nombre está reservado"
+
+#: scripts/client/l10n/name_rule_text.gd
+msgctxt "name_rule"
+msgid "The name can have {max} letter at most"
+msgid_plural "The name can have {max} letters at most"
+msgstr[0] "El nombre puede tener {max} letra como máximo"
+msgstr[1] "El nombre puede tener {max} letras como máximo"
+
+#: scripts/client/l10n/name_rule_text.gd
+msgctxt "name_rule"
+msgid "The name can only contain letters (with accents and ñ)"
+msgstr "El nombre solo puede llevar letras (con tildes y ñ)"
+
+#: scripts/client/l10n/name_rule_text.gd
+msgctxt "name_rule"
+msgid "The name cannot contain numbers"
+msgstr "El nombre no puede llevar números"
+
+#: scripts/client/l10n/name_rule_text.gd
+msgctxt "name_rule"
+msgid "The name cannot contain spaces"
+msgstr "El nombre no puede llevar espacios"
+
+#: scripts/client/l10n/name_rule_text.gd
+msgctxt "name_rule"
+msgid "The name must have at least {min} letter"
+msgid_plural "The name must have at least {min} letters"
+msgstr[0] "El nombre debe tener al menos {min} letra"
+msgstr[1] "El nombre debe tener al menos {min} letras"
+
+#: scripts/client/l10n/name_rule_text.gd
+msgctxt "name_rule"
+msgid "The name must start with a capital letter"
+msgstr "El nombre debe empezar por mayúscula"
+
+#: scripts/client/l10n/name_rule_text.gd
+msgctxt "name_rule"
+msgid "Valid name"
+msgstr "Nombre válido"
+
+#: scripts/client/l10n/name_rule_text.gd
+msgctxt "name_rule"
+msgid "{min} to {max} letters, starting with a capital letter"
+msgstr "de {min} a {max} letras, empezando por mayúscula"
+
+#: scripts/client/l10n/npc_text.gd
+msgctxt "npc_rank"
+msgid "Boss"
+msgstr "Jefe"
+
+#: scripts/client/l10n/npc_text.gd
+msgctxt "npc_rank"
+msgid "Dungeon Boss"
+msgstr "Jefe de mazmorra"
+
+#: scripts/client/l10n/npc_text.gd
+msgctxt "npc_rank"
+msgid "Elite"
+msgstr "Élite"
+
+#: scripts/client/l10n/npc_text.gd
+msgctxt "npc_rank"
+msgid "World Boss"
+msgstr "Jefe del mundo"
+
+#: scripts/client/l10n/realm_text.gd
+msgctxt "realm"
+msgid "Askarra"
+msgstr "Askarra"
+
+#: scripts/client/l10n/realm_text.gd
+msgctxt "realm"
+msgid "None"
+msgstr "Ninguno"
+
+#: scripts/client/l10n/realm_text.gd
+msgctxt "realm"
+msgid "Solmarch"
+msgstr "Solmarch"
+
+#: scripts/client/l10n/realm_text.gd
+msgctxt "realm"
+msgid "Vardheim"
+msgstr "Vardheim"
+
+#: scripts/client/l10n/server_message_text.gd
+msgctxt "server"
+msgid "Message from the server."
+msgstr "Mensaje del servidor."
+
+#: scripts/client/l10n/server_message_text.gd
+msgctxt "server"
+msgid "That is no longer an option."
+msgstr "Ya no es una opción."
+
+#: scripts/client/l10n/server_message_text.gd
+msgctxt "server"
+msgid "That service is not available yet."
+msgstr "Ese servicio todavía no está disponible."
+
+#: scripts/client/l10n/server_message_text.gd
+msgctxt "server"
+msgid "You cannot do that in combat."
+msgstr "No puedes hacer eso en combate."
+
+#: scripts/client/l10n/server_message_text.gd
+msgctxt "server"
+msgid "You walked away from the conversation."
+msgstr "Te has alejado de la conversación."
+
+#: scripts/client/l10n/status_text.gd
+msgctxt "status_description"
+msgid "Staggers and knockbacks do not move you."
+msgstr "Los tambaleos y empujones no te mueven."
+
+#: scripts/client/l10n/status_text.gd
+msgctxt "status_description"
+msgid "You deal less damage. Each stack adds to it."
+msgstr "Haces menos daño. Cada acumulación suma."
+
+#: scripts/client/l10n/status_text.gd
+msgctxt "status_description"
+msgid "You receive less healing."
+msgstr "Recibes menos curación."
+
+#: scripts/client/l10n/status_text.gd
+msgctxt "status_description"
+msgid "You take less damage."
+msgstr "Recibes menos daño."
+
+#: scripts/client/l10n/status_text.gd
+msgctxt "status_description"
+msgid "You take more damage. Each stack adds to it."
+msgstr "Recibes más daño. Cada acumulación suma."
+
+#: scripts/client/l10n/status_text.gd
+msgctxt "status_description"
+msgid "Your hits heal you for part of the damage they deal."
+msgstr "Tus golpes te curan parte del daño que hacen."
+
+#: scripts/client/l10n/status_text.gd
+msgctxt "status_title"
+msgid "Fortified"
+msgstr "Fortalecido"
+
+#: scripts/client/l10n/status_text.gd
+msgctxt "status_title"
+msgid "Grievous wounds"
+msgstr "Heridas graves"
+
+#: scripts/client/l10n/status_text.gd
+msgctxt "status_title"
+msgid "Lifesteal"
+msgstr "Robo de vida"
+
+#: scripts/client/l10n/status_text.gd
+msgctxt "status_title"
+msgid "Unstoppable"
+msgstr "Imparable"
+
+#: scripts/client/l10n/status_text.gd
+msgctxt "status_title"
+msgid "Vulnerable"
+msgstr "Vulnerable"
+
+#: scripts/client/l10n/status_text.gd
+msgctxt "status_title"
+msgid "Weakened"
+msgstr "Debilitado"
+
+#: scripts/client/map/world_map.gd
+msgctxt "map_legend"
+msgid "Party members"
+msgstr "Compañeros de grupo"
+
+#: scripts/client/nameplate.gd
+msgctxt "nameplate"
+msgid "Lv {level}"
+msgstr "Nv {level}"
+
+#: scripts/client/progress/battle_report.gd
+#: scripts/client/progress/reward_feed.gd
+msgid "+{amount} XP"
+msgstr "+{amount} XP"
+
+#: scripts/client/progress/battle_report.gd
+#: scripts/client/progress/reward_feed.gd
+msgid "+{amount} gold"
+msgstr "+{amount} de oro"
+
+#: scripts/client/progress/battle_report.gd
+#: scripts/client/progress/reward_feed.gd
+msgid "+{amount} merit"
+msgid_plural "+{amount} merits"
+msgstr[0] "+{amount} mérito"
+msgstr[1] "+{amount} méritos"
+
+#: scripts/client/progress/battle_report.gd
+msgid "{fort}: captured by your realm"
+msgstr "{fort}: capturado por tu reino"
+
+#: scripts/client/progress/battle_report.gd
+msgid "{fort}: captured by {realm}"
+msgstr "{fort}: capturado por {realm}"
+
+#: scripts/client/progress/battle_report.gd
+msgid "{fort}: free again"
+msgstr "{fort}: vuelve a quedar sin dueño"
+
+#: scripts/client/progress/battle_report.gd
+msgctxt "battle_report"
+msgid "Assists"
+msgstr "Asistencias"
+
+#: scripts/client/progress/battle_report.gd
+msgctxt "battle_report"
+msgid "Deaths"
+msgstr "Muertes"
+
+#: scripts/client/progress/battle_report.gd
+msgctxt "battle_report"
+msgid "Earned"
+msgstr "Obtenido"
+
+#: scripts/client/progress/battle_report.gd
+msgctxt "battle_report"
+msgid "Gate damage"
+msgstr "Daño a la puerta"
+
+#: scripts/client/progress/battle_report.gd
+msgctxt "battle_report"
+msgid "Kills"
+msgstr "Bajas"
+
+#: scripts/client/progress/battle_report.gd
+msgctxt "battle_report"
+msgid "Merits"
+msgstr "Méritos"
+
+#: scripts/client/progress/battle_report.gd
+msgctxt "battle_report"
+msgid "Time in the circle"
+msgstr "Tiempo en el círculo"
+
+#: scripts/client/progress/level_up_banner.gd
+msgid "Level {level}"
+msgstr "Nivel {level}"
+
+#: scripts/client/progress/reward_feed.gd
+msgid "{rewards} · {source}"
+msgstr "{rewards} · {source}"
+
+#: scripts/client/progress/reward_feed.gd
+msgid "{rewards} · {source} ×{count}"
+msgstr "{rewards} · {source} ×{count}"
+
+#: scripts/client/progress/reward_feed.gd
+msgctxt "reward_source"
+msgid "Capture"
+msgstr "Captura"
+
+#: scripts/client/progress/reward_feed.gd
+msgctxt "reward_source"
+msgid "Hollow"
+msgstr "Hueco"
+
+#: scripts/client/progress/reward_feed.gd
+msgctxt "reward_source"
+msgid "Kill"
+msgstr "Baja"
+
+#: scripts/client/progress/reward_feed.gd
+msgctxt "reward_source"
+msgid "Reward"
+msgstr "Recompensa"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "Ability slot {slot}"
+msgstr "Hueco de habilidad {slot}"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "Ash Waste"
+msgstr "Yermo de Ceniza"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "Both weapon slots"
+msgstr "Los dos huecos de arma"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "Eldrun"
+msgstr "Eldrun"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "Grimfell"
+msgstr "Grimfell"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "Hrimvald Glacier"
+msgstr "Glaciar de Hrimvald"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "Item upgrades +6 to +10"
+msgstr "Mejoras de objeto de +6 a +10"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "Level cap reached: veteranship"
+msgstr "Nivel máximo: veteranía"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "Lirien Forest"
+msgstr "Bosque de Lirien"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "Morvel Marsh"
+msgstr "Ciénaga de Morvel"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "New place: {places}"
+msgid_plural "New places: {places}"
+msgstr[0] "Lugar nuevo: {places}"
+msgstr[1] "Lugares nuevos: {places}"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "Ossar Forges"
+msgstr "Forjas de Ossar"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "Ossuaries of Eld"
+msgstr "Osarios de Eld"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "Penitent Plains"
+msgstr "Llanos del Penitente"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "Potions"
+msgstr "Pociones"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "Qesh Salt Flats"
+msgstr "Salinas de Qesh"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "Reassigning attributes is no longer free"
+msgstr "Reasignar atributos deja de ser gratis"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "Ruhn Canyons"
+msgstr "Cañones de Ruhn"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "Skarven"
+msgstr "Skarven"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "Specialization rank IV: improved ultimate"
+msgstr "Especialización rango IV: definitiva mejorada"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "Specialization rank {rank}"
+msgstr "Especialización rango {rank}"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "Specialization: choose yours (rank I)"
+msgstr "Especialización: elige la tuya (rango I)"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "Talent row 2: 4th and 5th ability of each weapon"
+msgstr "Fila de talentos 2: 4.ª y 5.ª habilidad de cada arma"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "Talent row 4: variants"
+msgstr "Fila de talentos 4: variantes"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "Talent row 5: capstones"
+msgstr "Fila de talentos 5: remates"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "Talent row {row}"
+msgstr "Fila de talentos {row}"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "The Frontier"
+msgstr "La Frontera"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "Ultimate ability (F)"
+msgstr "Habilidad definitiva (F)"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "Vado Gris"
+msgstr "Vado Gris"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "Vaucelle Heights"
+msgstr "Alturas de Vaucelle"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "Weapon mastery"
+msgstr "Maestría de armas"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "Wolf March"
+msgstr "Marca del Lobo"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "Zone 2"
+msgstr "Zona 2"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "Zone 3"
+msgstr "Zona 3"
+
+#: scripts/client/progress/unlock_text.gd
+msgid "Zone 4"
+msgstr "Zona 4"
+
+#: scripts/client/progress/xp_bar.gd
+msgid "Lv {level}"
+msgstr "Nv {level}"
+
+#: scripts/client/progress/xp_bar.gd
+msgid "Max level"
+msgstr "Nivel máximo"
+
+#: scripts/client/progress/xp_bar.gd
+msgid "{xp} / {next} XP"
+msgstr "{xp} / {next} XP"
+
+#: scripts/client/realm_select.gd
+msgid "Count from your last connection. If a realm has many more players, the server may reject it."
+msgstr "Recuento de tu última conexión. Si un reino tiene muchos más jugadores, el servidor puede rechazarlo."
+
+#: scripts/client/realm_select.gd
+msgid "Pick a realm to enter"
+msgstr "Elige un reino para entrar"
+
+#: scripts/client/realm_select.gd
+msgid "The server rejected this realm: it has too many players"
+msgstr "El servidor ha rechazado este reino: tiene demasiados jugadores"
+
+#: scripts/client/realm_select.gd
+msgid "This realm cannot enter the zone"
+msgstr "Este reino no puede entrar en la zona"
+
+#: scripts/client/realm_select.gd
+msgctxt "realm_count"
+msgid "Full"
+msgstr "Completo"
+
+#: scripts/client/realm_select.gd
+msgctxt "realm_count"
+msgid "No players"
+msgstr "Sin jugadores"
+
+#: scripts/client/realm_select.gd
+msgctxt "realm_count"
+msgid "{count} player"
+msgid_plural "{count} players"
+msgstr[0] "{count} jugador"
+msgstr[1] "{count} jugadores"
+
+#: scripts/client/realm_select.gd
+msgctxt "realm_count"
+msgid "{players} · full"
+msgstr "{players} · completo"
+
+#: scripts/client/realm_select.gd
+msgctxt "realm_count"
+msgid "{players} · recommended"
+msgstr "{players} · recomendado"
+
+#: scripts/client/ui/client_settings.gd
+msgid "Antialiasing"
+msgstr "Suavizado de bordes"
+
+#: scripts/client/ui/client_settings.gd
+msgid "Borderless fullscreen"
+msgstr "Pantalla completa sin bordes"
+
+#: scripts/client/ui/client_settings.gd
+msgid "Controls help line (F1)"
+msgstr "Línea de ayuda de controles (F1)"
+
+#: scripts/client/ui/client_settings.gd
+msgid "Damage numbers"
+msgstr "Números de daño"
+
+#: scripts/client/ui/client_settings.gd
+msgid "Default shoulder"
+msgstr "Hombro por defecto"
+
+#: scripts/client/ui/client_settings.gd
+msgid "Exclusive fullscreen"
+msgstr "Pantalla completa exclusiva"
+
+#: scripts/client/ui/client_settings.gd
+msgid "FPS limit"
+msgstr "Límite de FPS"
+
+#: scripts/client/ui/client_settings.gd
+msgid "Field of view"
+msgstr "Campo de visión"
+
+#: scripts/client/ui/client_settings.gd
+msgid "Game hints"
+msgstr "Pistas del juego"
+
+#: scripts/client/ui/client_settings.gd
+msgid "Grass distance"
+msgstr "Distancia de la hierba"
+
+#: scripts/client/ui/client_settings.gd
+msgid "Invert vertical axis"
+msgstr "Invertir el eje vertical"
+
+#: scripts/client/ui/client_settings.gd
+msgid "Language"
+msgstr "Idioma"
+
+#: scripts/client/ui/client_settings.gd
+msgid "Light effects"
+msgstr "Efectos de luz"
+
+#: scripts/client/ui/client_settings.gd
+msgid "Mouse sensitivity"
+msgstr "Sensibilidad del ratón"
+
+#: scripts/client/ui/client_settings.gd
+msgid "Nameplates"
+msgstr "Placas de nombre"
+
+#: scripts/client/ui/client_settings.gd
+msgid "Render scale"
+msgstr "Escala de render"
+
+#: scripts/client/ui/client_settings.gd
+msgid "Shadows"
+msgstr "Sombras"
+
+#: scripts/client/ui/client_settings.gd
+msgid "Vertical sync"
+msgstr "Sincronía vertical"
+
+#: scripts/client/ui/client_settings.gd
+msgid "Window mode"
+msgstr "Modo de ventana"
+
+#: scripts/client/ui/client_settings.gd
+msgid "Window resolution"
+msgstr "Resolución de la ventana"
+
+#: scripts/client/ui/client_settings.gd
+msgid "Windowed"
+msgstr "Ventana"
+
+#: scripts/client/ui/client_settings.gd
+msgctxt "answer"
+msgid "No"
+msgstr "No"
+
+#: scripts/client/ui/client_settings.gd
+msgctxt "answer"
+msgid "Yes"
+msgstr "Sí"
+
+#: scripts/client/ui/client_settings.gd
+msgctxt "antialiasing"
+msgid "FXAA"
+msgstr "FXAA"
+
+#: scripts/client/ui/client_settings.gd
+msgctxt "antialiasing"
+msgid "MSAA 2x"
+msgstr "MSAA 2x"
+
+#: scripts/client/ui/client_settings.gd
+msgctxt "antialiasing"
+msgid "MSAA 4x"
+msgstr "MSAA 4x"
+
+#: scripts/client/ui/client_settings.gd
+msgctxt "antialiasing"
+msgid "None"
+msgstr "Ninguno"
+
+#: scripts/client/ui/client_settings.gd
+msgctxt "fps_limit"
+msgid "No limit"
+msgstr "Sin límite"
+
+#: scripts/client/ui/client_settings.gd
+msgctxt "fps_limit"
+msgid "{fps} FPS"
+msgstr "{fps} FPS"
+
+#: scripts/client/ui/client_settings.gd
+msgctxt "grass_distance"
+msgid "Off"
+msgstr "Desactivada"
+
+#. TRANSLATORS: "Automatic" language option. Until the final review of the translation, it means Spanish.
+#: scripts/client/ui/client_settings.gd
+msgctxt "language"
+msgid "Automatic (Spanish)"
+msgstr "Automático (español)"
+
+#. TRANSLATORS: language option. The English text is still incomplete in some screens.
+#: scripts/client/ui/client_settings.gd
+msgctxt "language"
+msgid "English (incomplete)"
+msgstr "English (incompleto)"
+
+#: scripts/client/ui/client_settings.gd
+msgctxt "number"
+msgid "{value} m"
+msgstr "{value} m"
+
+#: scripts/client/ui/client_settings.gd
+msgctxt "number"
+msgid "{value}°"
+msgstr "{value}°"
+
+#: scripts/client/ui/client_settings.gd
+msgctxt "resolution"
+msgid "{width} x {height}"
+msgstr "{width} x {height}"
+
+#: scripts/client/ui/client_settings.gd
+msgctxt "settings_tab"
+msgid "Audio"
+msgstr "Audio"
+
+#: scripts/client/ui/client_settings.gd
+msgctxt "settings_tab"
+msgid "Camera"
+msgstr "Cámara"
+
+#: scripts/client/ui/client_settings.gd
+msgctxt "settings_tab"
+msgid "Graphics"
+msgstr "Gráficos"
+
+#: scripts/client/ui/client_settings.gd
+msgctxt "settings_tab"
+msgid "Interface"
+msgstr "Interfaz"
+
+#: scripts/client/ui/client_settings.gd
+msgctxt "shadows"
+msgid "High"
+msgstr "Altas"
+
+#: scripts/client/ui/client_settings.gd
+msgctxt "shadows"
+msgid "Low"
+msgstr "Bajas"
+
+#: scripts/client/ui/client_settings.gd
+msgctxt "shadows"
+msgid "Medium"
+msgstr "Medias"
+
+#: scripts/client/ui/client_settings.gd
+msgctxt "shadows"
+msgid "Off"
+msgstr "Desactivadas"
+
+#: scripts/client/ui/client_settings.gd
+msgctxt "shoulder"
+msgid "Left"
+msgstr "Izquierdo"
+
+#: scripts/client/ui/client_settings.gd
+msgctxt "shoulder"
+msgid "Right"
+msgstr "Derecho"
+
+#: scripts/client/ui/client_settings.gd
+msgctxt "vsync"
+msgid "Adaptive"
+msgstr "Adaptativa"
+
+#: scripts/client/ui/client_settings.gd
+msgctxt "vsync"
+msgid "Off"
+msgstr "Desactivada"
+
+#: scripts/client/ui/client_settings.gd
+msgctxt "vsync"
+msgid "On"
+msgstr "Activada"
+
+#: scripts/client/ui/connection_notice.gd
+msgctxt "connection"
+msgid "Back"
+msgstr "Volver"
+
+#: scripts/client/ui/connection_notice.gd
+msgctxt "connection"
+msgid "Back to character selection"
+msgstr "Volver a la selección de personaje"
+
+#: scripts/client/ui/connection_notice.gd
+msgctxt "connection"
+msgid "Connection lost"
+msgstr "Conexión perdida"
+
+#: scripts/client/ui/connection_notice.gd
+msgctxt "connection"
+msgid "Leave now"
+msgstr "Salir ya"
+
+#: scripts/client/ui/connection_notice.gd
+msgctxt "connection"
+msgid "Leaving the zone"
+msgstr "Saliendo de la zona"
+
+#: scripts/client/ui/connection_notice.gd
+msgctxt "connection"
+msgid "Retry"
+msgstr "Reintentar"
+
+#: scripts/client/ui/connection_notice.gd
+msgctxt "connection"
+msgid "The server ended your session."
+msgstr "El servidor ha cerrado tu sesión."
+
+#: scripts/client/ui/connection_notice.gd
+msgctxt "connection"
+msgid "The server is closing"
+msgstr "El servidor se está cerrando"
+
+#: scripts/client/ui/connection_notice.gd
+msgctxt "connection"
+msgid "The server is shutting down. Try again in a few minutes."
+msgstr "El servidor se está apagando. Inténtalo de nuevo dentro de unos minutos."
+
+#: scripts/client/ui/connection_notice.gd
+msgctxt "connection"
+msgid "You are in combat: your character stays in the zone for {seconds} second before it disappears."
+msgid_plural "You are in combat: your character stays in the zone for {seconds} seconds before it disappears."
+msgstr[0] "Estás en combate: tu personaje se queda {seconds} segundo en la zona antes de desaparecer."
+msgstr[1] "Estás en combate: tu personaje se queda {seconds} segundos en la zona antes de desaparecer."
+
+#: scripts/client/ui/connection_notice.gd
+msgctxt "connection"
+msgid "You lost contact with the server. You can try to connect again or go back."
+msgstr "Has perdido el contacto con el servidor. Puedes intentar conectar de nuevo o volver."
+
+#: scripts/client/ui/connection_notice.gd
+msgctxt "connection"
+msgid "You were disconnected"
+msgstr "Te han desconectado"
+
+#: scripts/client/ui/game_menu.gd
+msgid "Game menu"
+msgstr "Menú"
+
+#: scripts/client/ui/game_menu.gd
+msgctxt "leave"
+msgid "In combat: your character stays {seconds} s in the zone after you leave"
+msgstr "En combate: tu personaje se queda {seconds} s en la zona tras salir"
+
+#: scripts/client/ui/game_menu.gd
+msgctxt "menu"
+msgid "Continue"
+msgstr "Continuar"
+
+#: scripts/client/ui/game_menu.gd
+msgctxt "menu"
+msgid "Disconnect"
+msgstr "Desconectar"
+
+#: scripts/client/ui/game_menu.gd
+msgctxt "menu"
+msgid "Quit the game"
+msgstr "Salir del juego"
+
+#: scripts/client/ui/game_menu.gd
+msgctxt "menu"
+msgid "Settings"
+msgstr "Ajustes"
+
+#. TRANSLATORS: game menu button that takes a stuck character to a safe point.
+#: scripts/client/ui/game_menu.gd
+msgctxt "menu"
+msgid "Stuck"
+msgstr "Atascado"
+
+#: scripts/client/ui/game_menu.gd
+msgctxt "ping"
+msgid "Ping: not connected"
+msgstr "Ping: sin conexión"
+
+#: scripts/client/ui/game_menu.gd
+msgctxt "ping"
+msgid "Ping: {ms} ms"
+msgstr "Ping: {ms} ms"
+
+#: scripts/client/ui/game_menu.gd
+msgctxt "stuck"
+msgid "Asking the server…"
+msgstr "Preguntando al servidor…"
+
+#: scripts/client/ui/game_menu.gd
+msgctxt "stuck"
+msgid "Available again in {time}"
+msgstr "Disponible de nuevo en {time}"
+
+#: scripts/client/ui/game_menu.gd
+msgctxt "stuck"
+msgid "Channeling: {seconds} s left. Damage interrupts it."
+msgstr "Canalizando: quedan {seconds} s. Si recibes daño, se interrumpe."
+
+#: scripts/client/ui/game_menu.gd
+msgctxt "stuck"
+msgid "Interrupted. You can try again."
+msgstr "Interrumpido. Puedes intentarlo de nuevo."
+
+#: scripts/client/ui/game_menu.gd
+msgctxt "stuck"
+msgid "Not available in combat"
+msgstr "No disponible en combate"
+
+#: scripts/client/ui/game_menu.gd
+msgctxt "stuck"
+msgid "Not available while dead"
+msgstr "No disponible estando muerto"
+
+#: scripts/client/ui/game_menu.gd
+msgctxt "stuck"
+msgid "Takes you to a safe point of your realm after {seconds} s without combat"
+msgstr "Te lleva a un punto seguro de tu reino tras {seconds} s sin combatir"
+
+#: scripts/client/ui/interaction_prompt.gd
+msgctxt "interact_prompt"
+msgid "{verb} · {target}"
+msgstr "{verb} · {target}"
+
+#: scripts/client/ui/loading_screen.gd
+msgctxt "game_title"
+msgid "Eldmark"
+msgstr "Eldmark"
+
+#: scripts/client/ui/loading_screen.gd
+msgctxt "loading"
+msgid "Connecting to {address}…"
+msgstr "Conectando con {address}…"
+
+#: scripts/client/ui/loading_screen.gd
+msgctxt "loading"
+msgid "Connecting…"
+msgstr "Conectando…"
+
+#: scripts/client/ui/loading_screen.gd
+msgctxt "loading"
+msgid "Entering the zone…"
+msgstr "Entrando en la zona…"
+
+#: scripts/client/ui/loading_screen.gd
+msgctxt "loading"
+msgid "Loading the zone… {percent}"
+msgstr "Cargando la zona… {percent}"
+
+#: scripts/client/ui/loading_screen.gd
+msgctxt "loading_tip"
+msgid "A mark on the ground warns of an enemy attack: step out of it before it fills."
+msgstr "Una marca en el suelo avisa de un ataque enemigo: sal de ella antes de que se llene."
+
+#: scripts/client/ui/loading_screen.gd
+msgctxt "loading_tip"
+msgid "Hold {free_cursor} to free the cursor without opening a window."
+msgstr "Mantén {free_cursor} para soltar el cursor sin abrir ninguna ventana."
+
+#: scripts/client/ui/loading_screen.gd
+msgctxt "loading_tip"
+msgid "If you get stuck, press {toggle_cursor} and choose Stuck: it takes you to a safe point of your realm."
+msgstr "Si te quedas atrapado, pulsa {toggle_cursor} y elige Atascado: te lleva a un punto seguro de tu reino."
+
+#: scripts/client/ui/loading_screen.gd
+msgctxt "loading_tip"
+msgid "Press {open_map} to open the map and hold {scoreboard} to see the scoreboard."
+msgstr "Pulsa {open_map} para abrir el mapa y mantén {scoreboard} para ver el marcador."
+
+#: scripts/client/ui/loading_screen.gd
+msgctxt "loading_tip"
+msgid "Tip"
+msgstr "Consejo"
+
+#: scripts/client/ui/loading_screen.gd
+msgctxt "loading_tip"
+msgid "When the captain of a fort falls, its capture circle is active. Stay inside it to take the fort."
+msgstr "Cuando cae el capitán de un fuerte, su círculo de captura se activa. Quédate dentro para tomarlo."
+
+#: scripts/client/ui/loading_screen.gd
+msgctxt "loading_tip"
+msgid "{open_settings} opens the settings and {toggle_help} shows or hides the controls line."
+msgstr "{open_settings} abre los ajustes y {toggle_help} muestra u oculta la línea de controles."
+
+#: scripts/client/ui/loading_screen.gd
+msgctxt "loading_tip"
+msgid "{primary_attack} attacks, {block} blocks and {dodge} dodges. Every action costs stamina."
+msgstr "{primary_attack} ataca, {block} bloquea y {dodge} esquiva. Cada acción gasta resistencia."
+
+#: scripts/client/ui/settings_menu.gd
+msgid "All settings except the language will return to their default values."
+msgstr "Todos los ajustes, salvo el idioma, volverán a sus valores por defecto."
+
+#. TRANSLATORS: button that resets the settings of every tab, and the confirm button of its dialog.
+#: scripts/client/ui/settings_menu.gd
+msgid "Restore all"
+msgstr "Restaurar todo"
+
+#: scripts/client/ui/settings_menu.gd
+msgid "Restore all settings"
+msgstr "Restaurar todos los ajustes"
+
+#. TRANSLATORS: button that resets only the settings of the open tab.
+#: scripts/client/ui/settings_menu.gd
+msgid "Restore tab"
+msgstr "Restaurar pestaña"
+
+#: scripts/client/ui/settings_menu.gd
+#: scripts/client/ui/ui_confirm_dialog.gd
+#: scripts/client/ui/ui_root.gd
+msgctxt "button"
+msgid "Cancel"
+msgstr "Cancelar"
+
+#: scripts/client/ui/settings_menu.gd
+msgctxt "button"
+msgid "Close"
+msgstr "Cerrar"
+
+#: scripts/client/ui/settings_menu.gd
+msgctxt "window_title"
+msgid "Settings"
+msgstr "Ajustes"
+
+#: scripts/client/ui/title_screen.gd
+msgid "Checking the server…"
+msgstr "Comprobando el servidor…"
+
+#: scripts/client/ui/title_screen.gd
+msgid "Create account"
+msgstr "Crear cuenta"
+
+#: scripts/client/ui/title_screen.gd
+msgid "Enter your email and we will send you a link to choose a new password."
+msgstr "Escribe tu correo y te enviaremos un enlace para elegir otra contraseña."
+
+#: scripts/client/ui/title_screen.gd
+msgid "Forgot your password?"
+msgstr "¿Has olvidado la contraseña?"
+
+#: scripts/client/ui/title_screen.gd
+msgid "If an account exists, we have sent you a link"
+msgstr "Si existe una cuenta, te hemos enviado un enlace"
+
+#: scripts/client/ui/title_screen.gd
+msgid "Log in"
+msgstr "Entrar"
+
+#: scripts/client/ui/title_screen.gd
+msgid "No connection to the server"
+msgstr "Sin conexión con el servidor"
+
+#: scripts/client/ui/title_screen.gd
+msgid "Online · %s"
+msgstr "En línea · %s"
+
+#: scripts/client/ui/title_screen.gd
+msgid "Remember email"
+msgstr "Recordar correo"
+
+#: scripts/client/ui/title_screen.gd
+msgid "Send link"
+msgstr "Enviar enlace"
+
+#: scripts/client/ui/title_screen.gd
+msgid "Under maintenance"
+msgstr "En mantenimiento"
+
+#: scripts/client/ui/title_screen.gd
+msgid "Under maintenance until %s"
+msgstr "En mantenimiento hasta las %s"
+
+#: scripts/client/ui/title_screen.gd
+msgid "email@example.com"
+msgstr "correo@ejemplo.com"
+
+#: scripts/client/ui/title_screen.gd
+msgid "password"
+msgstr "contraseña"
+
+#: scripts/client/ui/title_screen.gd
+msgctxt "button"
+msgid "Back"
+msgstr "Volver"
+
+#: scripts/client/ui/title_screen.gd
+msgctxt "button"
+msgid "Settings"
+msgstr "Ajustes"
+
+#: scripts/client/ui/title_screen.gd
+msgctxt "field"
+msgid "Email"
+msgstr "Correo"
+
+#: scripts/client/ui/title_screen.gd
+msgctxt "field"
+msgid "Password"
+msgstr "Contraseña"
+
+#: scripts/client/ui/ui_confirm_dialog.gd
+msgctxt "button"
+msgid "OK"
+msgstr "Aceptar"
+
+#: scripts/client/ui/ui_root.gd
+msgctxt "quit_dialog"
+msgid "Close Eldmark and return to the desktop?"
+msgstr "¿Cerrar Eldmark y volver al escritorio?"
+
+#: scripts/client/ui/ui_root.gd
+msgctxt "quit_dialog"
+msgid "Quit the game"
+msgstr "Salir del juego"
+
+#: scripts/client/ui/unstuck_bar.gd
+msgctxt "stuck"
+msgid "Stuck: {seconds} s"
+msgstr "Atascado: {seconds} s"
+
+#: scripts/client/unstuck_channel.gd
+msgctxt "stuck"
+msgid "Stuck is already running."
+msgstr "Atascado ya está en marcha."
+
+#: scripts/client/unstuck_channel.gd
+msgctxt "stuck"
+msgid "Stuck will be available again in {time}."
+msgstr "Atascado estará disponible de nuevo en {time}."
+
+#: scripts/client/unstuck_channel.gd
+msgctxt "stuck"
+msgid "You cannot use Stuck in combat."
+msgstr "No puedes usar Atascado en combate."
+
+#: scripts/client/world/dialogue_texts.gd
+msgctxt "dialogue_hint"
+msgid "Press 1-6 or click to answer. Esc to leave."
+msgstr "Pulsa 1-6 o haz clic para responder. Esc para salir."
+
+#: scripts/client/world/dialogue_texts.gd
+msgctxt "npc"
+msgid "Armorer Sigrun"
+msgstr "Armera Sigrun"
+
+#: scripts/client/world/dialogue_texts.gd
+msgctxt "npc"
+msgid "Merchant Torvald"
+msgstr "Mercader Torvald"
+
+#: scripts/client/world/dialogue_texts.gd
+msgctxt "npc"
+msgid "Quartermaster Eira"
+msgstr "Intendente Eira"
+
+#: scripts/client/world/dialogue_texts.gd
+msgctxt "npc"
+msgid "Sergeant"
+msgstr "Sargento"
+
+#: scripts/client/world/interaction_texts.gd
+msgctxt "interact_notice"
+msgid "Interrupted."
+msgstr "Interrumpido."
+
+#: scripts/client/world/interaction_texts.gd
+msgctxt "interact_notice"
+msgid "It is already in use."
+msgstr "Ya lo está usando alguien."
+
+#: scripts/client/world/interaction_texts.gd
+msgctxt "interact_notice"
+msgid "There is nothing left."
+msgstr "No queda nada."
+
+#: scripts/client/world/interaction_texts.gd
+msgctxt "interact_notice"
+msgid "You are too far away."
+msgstr "Estás demasiado lejos."
+
+#: scripts/client/world/interaction_texts.gd
+msgctxt "interact_notice"
+msgid "You cannot do that in combat."
+msgstr "No puedes hacer eso en combate."
+
+#: scripts/client/world/interaction_texts.gd
+msgctxt "interact_notice"
+msgid "You cannot do that now."
+msgstr "No puedes hacer eso ahora."
+
+#: scripts/client/world/interaction_texts.gd
+msgctxt "interact_notice"
+msgid "You cannot reach it from here."
+msgstr "No llegas desde aquí."
+
+#: scripts/client/world/interaction_texts.gd
+msgctxt "interact_notice"
+msgid "You do not meet the requirements."
+msgstr "No cumples los requisitos."
+
+#: scripts/client/world/interaction_texts.gd
+msgctxt "interact_notice"
+msgid "You have already taken your share."
+msgstr "Ya has cogido tu parte."
+
+#: scripts/client/world/interaction_texts.gd
+msgctxt "interact_notice"
+msgid "Your bag is full."
+msgstr "Tienes la bolsa llena."
+
+#: scripts/client/world/interaction_texts.gd
+msgctxt "interact_object"
+msgid "Carved stone"
+msgstr "Piedra grabada"
+
+#: scripts/client/world/interaction_texts.gd
+msgctxt "interact_object"
+msgid "Dawnwall camp notices"
+msgstr "Avisos del campamento de la Muralla del Alba"
+
+#: scripts/client/world/interaction_texts.gd
+msgctxt "interact_object"
+msgid "Frostwall camp notices"
+msgstr "Avisos del campamento del Muro de Escarcha"
+
+#: scripts/client/world/interaction_texts.gd
+msgctxt "interact_object"
+msgid "Supply chest"
+msgstr "Cofre de suministros"
+
+#: scripts/client/world/interaction_texts.gd
+msgctxt "interact_object"
+msgid "Wooden door"
+msgstr "Puerta de madera"
+
+#: scripts/client/world/interaction_texts.gd
+msgctxt "interact_text"
+msgid "Muster at dawn by the fire. No company crosses the river without orders from the sergeant. The wounded go to the tents; the supply chest is for everyone, one issue each."
+msgstr "Formación al alba junto al fuego. Ninguna compañía cruza el río sin órdenes del sargento. Los heridos, a las tiendas; el cofre de suministros es para todos, una entrega por cabeza."
+
+#: scripts/client/world/interaction_texts.gd
+msgctxt "interact_text"
+msgid "The ford is contested. Keep to the road, cross the bridge in pairs and report any sign of the Hollow to the sergeant. One issue from the supply chest for each soldier."
+msgstr "El vado está en disputa. Id por el camino, cruzad el puente de dos en dos y avisad al sargento de cualquier rastro de los Huecos. Cada soldado tiene derecho a una entrega del cofre de suministros."
+
+#: scripts/client/world/interaction_texts.gd
+msgctxt "interact_text"
+msgid "Whoever opens the door should close it behind them."
+msgstr "Quien abra la puerta, que la cierre al pasar."
+
+#: scripts/client/world/interaction_texts.gd
+msgctxt "interact_verb"
+msgid "Close"
+msgstr "Cerrar"
+
+#: scripts/client/world/interaction_texts.gd
+msgctxt "interact_verb"
+msgid "Open"
+msgstr "Abrir"
+
+#: scripts/client/world/interaction_texts.gd
+msgctxt "interact_verb"
+msgid "Pick up"
+msgstr "Recoger"
+
+#: scripts/client/world/interaction_texts.gd
+msgctxt "interact_verb"
+msgid "Read"
+msgstr "Leer"
+
+#: scripts/client/world/interaction_texts.gd
+msgctxt "interact_verb"
+msgid "Talk"
+msgstr "Hablar"
+
+#: scripts/client/world/interaction_texts.gd
+msgctxt "interact_verb"
+msgid "Travel"
+msgstr "Viajar"
+
+#: scripts/client/world/interaction_texts.gd
+msgctxt "interact_verb"
+msgid "Use"
+msgstr "Usar"

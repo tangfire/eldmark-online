@@ -1,0 +1,49 @@
+[gd_resource type="Resource" script_class="WorldDefinition" format=3]
+
+[ext_resource type="Script" path="res://scripts/shared/world/dungeon_definition.gd" id="dd_script"]
+[ext_resource type="Script" path="res://scripts/shared/world/zone_definition.gd" id="zd_script"]
+[ext_resource type="Script" path="res://scripts/shared/world/world_definition.gd" id="w"]
+[ext_resource type="Resource" path="res://data/zones/isenholm.tres" id="z_isenholm"]
+[ext_resource type="Resource" path="res://data/zones/hondal.tres" id="z_hondal"]
+[ext_resource type="Resource" path="res://data/zones/skarven.tres" id="z_skarven"]
+[ext_resource type="Resource" path="res://data/zones/grimfell.tres" id="z_grimfell"]
+[ext_resource type="Resource" path="res://data/zones/hrimvald.tres" id="z_hrimvald"]
+[ext_resource type="Resource" path="res://data/zones/wolf_march.tres" id="z_wolf_march"]
+[ext_resource type="Resource" path="res://data/zones/valcorin.tres" id="z_valcorin"]
+[ext_resource type="Resource" path="res://data/zones/amber_fields.tres" id="z_amber_fields"]
+[ext_resource type="Resource" path="res://data/zones/lirien_forest.tres" id="z_lirien_forest"]
+[ext_resource type="Resource" path="res://data/zones/morvel_marsh.tres" id="z_morvel_marsh"]
+[ext_resource type="Resource" path="res://data/zones/vaucelle_heights.tres" id="z_vaucelle_heights"]
+[ext_resource type="Resource" path="res://data/zones/penitent_plains.tres" id="z_penitent_plains"]
+[ext_resource type="Resource" path="res://data/zones/kassar.tres" id="z_kassar"]
+[ext_resource type="Resource" path="res://data/zones/thal_oasis.tres" id="z_thal_oasis"]
+[ext_resource type="Resource" path="res://data/zones/ruhn_canyons.tres" id="z_ruhn_canyons"]
+[ext_resource type="Resource" path="res://data/zones/ash_waste.tres" id="z_ash_waste"]
+[ext_resource type="Resource" path="res://data/zones/qesh_flats.tres" id="z_qesh_flats"]
+[ext_resource type="Resource" path="res://data/zones/ossar_forges.tres" id="z_ossar_forges"]
+[ext_resource type="Resource" path="res://data/zones/eldrun.tres" id="z_eldrun"]
+[ext_resource type="Resource" path="res://data/zones/vado_gris.tres" id="z_vado_gris"]
+[ext_resource type="Resource" path="res://data/zones/test_world.tres" id="z_test_world"]
+[ext_resource type="Resource" path="res://data/zones/dg_ossuaries.tres" id="z_dg_ossuaries"]
+[ext_resource type="Resource" path="res://data/zones/dg_sunken_aqueduct.tres" id="z_dg_sunken_aqueduct"]
+[ext_resource type="Resource" path="res://data/zones/dg_oath_archive.tres" id="z_dg_oath_archive"]
+[ext_resource type="Resource" path="res://data/zones/dg_flame_foundry.tres" id="z_dg_flame_foundry"]
+[ext_resource type="Resource" path="res://data/zones/dg_sundering_roots.tres" id="z_dg_sundering_roots"]
+[ext_resource type="Resource" path="res://data/zones/dg_last_king.tres" id="z_dg_last_king"]
+[ext_resource type="Resource" path="res://data/dungeons/dg_ossuaries.tres" id="d_dg_ossuaries"]
+[ext_resource type="Resource" path="res://data/dungeons/dg_sunken_aqueduct.tres" id="d_dg_sunken_aqueduct"]
+[ext_resource type="Resource" path="res://data/dungeons/dg_oath_archive.tres" id="d_dg_oath_archive"]
+[ext_resource type="Resource" path="res://data/dungeons/dg_flame_foundry.tres" id="d_dg_flame_foundry"]
+[ext_resource type="Resource" path="res://data/dungeons/dg_sundering_roots.tres" id="d_dg_sundering_roots"]
+[ext_resource type="Resource" path="res://data/dungeons/dg_last_king.tres" id="d_dg_last_king"]
+
+[resource]
+script = ExtResource("w")
+level_cap = 60
+zones = Array[ExtResource("zd_script")]([ExtResource("z_isenholm"), ExtResource("z_hondal"), ExtResource("z_skarven"), ExtResource("z_grimfell"), ExtResource("z_hrimvald"), ExtResource("z_wolf_march"), ExtResource("z_valcorin"), ExtResource("z_amber_fields"), ExtResource("z_lirien_forest"), ExtResource("z_morvel_marsh"), ExtResource("z_vaucelle_heights"), ExtResource("z_penitent_plains"), ExtResource("z_kassar"), ExtResource("z_thal_oasis"), ExtResource("z_ruhn_canyons"), ExtResource("z_ash_waste"), ExtResource("z_qesh_flats"), ExtResource("z_ossar_forges"), ExtResource("z_eldrun"), ExtResource("z_vado_gris"), ExtResource("z_test_world"), ExtResource("z_dg_ossuaries"), ExtResource("z_dg_sunken_aqueduct"), ExtResource("z_dg_oath_archive"), ExtResource("z_dg_flame_foundry"), ExtResource("z_dg_sundering_roots"), ExtResource("z_dg_last_king")])
+dungeons = Array[ExtResource("dd_script")]([ExtResource("d_dg_ossuaries"), ExtResource("d_dg_sunken_aqueduct"), ExtResource("d_dg_oath_archive"), ExtResource("d_dg_flame_foundry"), ExtResource("d_dg_sundering_roots"), ExtResource("d_dg_last_king")])
+realm_entry = {&"vardheim": &"hondal", &"solmarch": &"amber_fields", &"askarra": &"thal_oasis"}
+realm_capital = {&"vardheim": &"isenholm", &"solmarch": &"valcorin", &"askarra": &"kassar"}
+realm_border = {&"vardheim": &"wolf_march", &"solmarch": &"penitent_plains", &"askarra": &"ossar_forges"}
+warzone = &"eldrun"
+travel_costs = {"same_zone": 1.0, "adjacent": 2.0, "far": 3.0, "toward_hub": 0.5, "return_cooldown_s": 1200}

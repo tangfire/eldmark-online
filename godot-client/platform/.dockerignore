@@ -1,0 +1,8 @@
+# Context of deploy/Dockerfile (platform/): no secrets, backups or local binaries.
+deploy/secrets
+deploy/backups
+deploy/*.env
+**/*.pem
+**/*.key
+eldmark-platform
+eldmark-platform.exe

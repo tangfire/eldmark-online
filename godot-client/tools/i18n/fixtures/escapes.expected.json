@@ -1,0 +1,19 @@
+[
+	"plain text",
+	"tab\u0009here and new\u000aline",
+	"quote \u0022 and backslash \u005c and apostrophe '",
+	"single \u0022quotes\u0022 inside",
+	"literal bmp é Ñ € «»",
+	"literal astral 😀 end",
+	"bmp é ñ € «» end",
+	"astral 😀 end",
+	"pair 😀 end",
+	"upper hex é é end",
+	"raw é kept \u005cu00e9 stays",
+	"raw \u005cn \u005ct \u005c\u0022 stays",
+	"triple\u000a\u0009quoted with \u0009 tab and \u0022quotes\u0022 ",
+	"bell \u0007 back \u0008 form \u000c vertical \u000b return \u000d end",
+	"Eldmark: {name} has %d items and 100%% of %s",
+	"[b]bold[/b] and [color=#fff]color[/color]",
+	"ñandú, canción, ¿qué? ¡hola!"
+]

@@ -1,0 +1,50 @@
+# Dependabot version updates (weekly). Security alerts and security updates are switched on in the
+# repository settings (backlog TEC-66).
+version: 2
+updates:
+  # The actions used by .github/workflows/*.yml are pinned by commit SHA; Dependabot keeps the SHAs
+  # (and the version comments next to them) up to date.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "CI"
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # The platform service in Go.
+  - package-ecosystem: gomod
+    directory: /platform
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "Platform"
+    groups:
+      go-dependencies:
+        patterns: ["*"]
+    # The toolchain the workflows install (setup-go reads the `go` directive of platform/go.mod) is held
+    # at 1.26 as well, for the same reason as the builder image below.
+    ignore:
+      - dependency-name: "golang"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+
+  # Base images of the platform container.
+  - package-ecosystem: docker
+    directory: /platform/deploy
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "Platform"
+    # golang 1.27 is held back: govulncheck v1.1.4 (the version pinned in codeql.yml) panics while analysing
+    # with Go 1.27 (x/tools v0.29.0, "unexpected expr: *ast.KeyValueExpr"), so the govulncheck job fails.
+    # Newer x/vuln releases exist (up to v1.10.0): bump the pin and drop this hold once one is verified with
+    # Go 1.27. Patch releases of 1.26 still come.
+    ignore:
+      - dependency-name: "golang"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      # PostgreSQL is a major upgrade of the database itself (16 to 19 needs dump/restore or pg_upgrade
+      # and a plan for the data), not a base-image bump. Minor and patch releases of 16 still come.
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]

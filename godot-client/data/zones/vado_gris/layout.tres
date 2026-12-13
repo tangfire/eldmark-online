@@ -1,0 +1,201 @@
+[gd_resource type="Resource" script_class="ZoneLayout" format=3]
+
+[ext_resource type="Script" path="res://tools/zones/layout/layout_area.gd" id="1_nghsd"]
+[ext_resource type="Script" path="res://tools/zones/layout/layout_camera.gd" id="2_4i0ic"]
+[ext_resource type="Script" path="res://tools/zones/layout/layout_noise.gd" id="3_bann5"]
+[ext_resource type="Script" path="res://tools/zones/layout/layout_pass.gd" id="4_7nm58"]
+[ext_resource type="Script" path="res://tools/zones/layout/layout_place.gd" id="5_am48y"]
+[ext_resource type="Script" path="res://tools/zones/layout/layout_poi.gd" id="6_wgv47"]
+[ext_resource type="Script" path="res://tools/zones/layout/layout_river.gd" id="7_fk7mb"]
+[ext_resource type="Script" path="res://tools/zones/layout/layout_road.gd" id="8_7fsqu"]
+[ext_resource type="Script" path="res://tools/zones/layout/zone_layout.gd" id="9_3u5a2"]
+[ext_resource type="Script" path="res://tools/zones/layout/layout_stroke.gd" id="10_hih8i"]
+
+[sub_resource type="Resource" id="Resource_dh6hq"]
+script = ExtResource("2_4i0ic")
+id = &"vista_desde_puerta_vardheim"
+position = Vector3(-6, 15, -140)
+target = Vector3(0, 2, -10)
+fov = 62.0
+
+[sub_resource type="Resource" id="Resource_ngp3o"]
+script = ExtResource("2_4i0ic")
+id = &"vista_desde_puerta_solmarch"
+position = Vector3(6, 15, 140)
+target = Vector3(0, 2, 10)
+fov = 62.0
+
+[sub_resource type="Resource" id="Resource_nmp4e"]
+script = ExtResource("2_4i0ic")
+id = &"fuerte_de_cerca"
+position = Vector3(-40, 17, -36)
+target = Vector3(-2, -1, 2)
+fov = 55.0
+
+[sub_resource type="Resource" id="Resource_furba"]
+script = ExtResource("2_4i0ic")
+id = &"puente_norte"
+position = Vector3(17, 3, -86)
+target = Vector3(-1, 1.5, -60)
+
+[sub_resource type="Resource" id="Resource_cnlb1"]
+script = ExtResource("2_4i0ic")
+id = &"vado"
+position = Vector3(-104, 5.5, -30)
+target = Vector3(-58, 0.5, 2)
+
+[sub_resource type="Resource" id="Resource_7c2fa"]
+script = ExtResource("2_4i0ic")
+id = &"ruinas_aldea"
+position = Vector3(-138, 3.2, 9)
+target = Vector3(-108, 1.2, -8)
+
+[sub_resource type="Resource" id="Resource_rf6aj"]
+script = ExtResource("2_4i0ic")
+id = &"muralla_vardheim"
+position = Vector3(36, 4, -106)
+target = Vector3(0, 9, -150)
+fov = 62.0
+
+[sub_resource type="Resource" id="Resource_32rqx"]
+script = ExtResource("2_4i0ic")
+id = &"campamento_solmarch"
+position = Vector3(28, 3, 112)
+target = Vector3(-2, 2, 136)
+fov = 62.0
+
+[sub_resource type="Resource" id="Resource_4c1kg"]
+script = ExtResource("2_4i0ic")
+id = &"vista_aerea"
+position = Vector3(150, 120, 150)
+target = Vector3(-10, -6, 0)
+fov = 55.0
+
+[sub_resource type="Resource" id="Resource_mbk0h"]
+script = ExtResource("2_4i0ic")
+id = &"puerta_del_fuerte"
+position = Vector3(-34, 3, -7)
+target = Vector3(-19, 2.2, 0)
+
+[sub_resource type="Resource" id="Resource_4kwlx"]
+script = ExtResource("4_7nm58")
+id = &"vado_pass_vardheim"
+arrival_id = &"vardheim_camp"
+position = Vector2(0, -148)
+facing_deg = 90.0
+
+[sub_resource type="Resource" id="Resource_wqrv0"]
+script = ExtResource("4_7nm58")
+id = &"vado_pass_solmarch"
+position = Vector2(0, 148)
+facing_deg = -90.0
+
+[sub_resource type="Resource" id="Resource_ethdq"]
+script = ExtResource("5_am48y")
+id = &"vardheim_camp"
+name_msgid = "Vardheim Camp"
+polygon = PackedVector2Array(24, -128, 20.784609, -116, 11.999999, -107.21539, -1.0490733e-06, -104, -12.000002, -107.21539, -20.784609, -116, -24, -128, -20.784609, -140, -11.999998, -148.7846, 2.8619712e-07, -152, 11.999998, -148.7846, 20.784607, -140)
+
+[sub_resource type="Resource" id="Resource_vi7ai"]
+script = ExtResource("5_am48y")
+id = &"solmarch_camp"
+name_msgid = "Solmarch Camp"
+polygon = PackedVector2Array(24, 128, 20.784609, 140, 11.999999, 148.7846, -1.0490733e-06, 152, -12.000002, 148.7846, -20.784609, 140, -24, 128, -20.784609, 116, -11.999998, 107.21539, 2.8619712e-07, 104, 11.999998, 107.21539, 20.784607, 116)
+
+[sub_resource type="Resource" id="Resource_8x478"]
+script = ExtResource("5_am48y")
+id = &"old_village"
+name_msgid = "Old Eld Village"
+polygon = PackedVector2Array(-82, 0, -84.94744, 11, -93, 19.052559, -104, 22, -115, 19.052559, -123.05256, 11.000001, -126, -1.9233012e-06, -123.05256, -10.999999, -115, -19.052559, -104, -22, -93, -19.052559, -84.94744, -11.000004)
+
+[sub_resource type="Resource" id="Resource_j5if7"]
+script = ExtResource("6_wgv47")
+id = &"vado_fort"
+template = &"fortress"
+rotation_deg = 90.0
+tags = PackedStringArray()
+flatten_radius_m = 24.0
+
+[sub_resource type="Resource" id="Resource_rsygv"]
+script = ExtResource("6_wgv47")
+id = &"camp_vardheim"
+template = &"camp"
+position = Vector2(0, -128)
+tags = PackedStringArray()
+flatten_radius_m = 22.0
+
+[sub_resource type="Resource" id="Resource_pk0v4"]
+script = ExtResource("6_wgv47")
+id = &"camp_solmarch"
+template = &"camp"
+position = Vector2(0, 128)
+rotation_deg = 180.0
+tags = PackedStringArray()
+flatten_radius_m = 22.0
+
+[sub_resource type="Resource" id="Resource_lsli4"]
+script = ExtResource("6_wgv47")
+id = &"old_village"
+template = &"ruins"
+position = Vector2(-104, 0)
+tags = PackedStringArray()
+flatten_radius_m = 20.0
+
+[sub_resource type="Resource" id="Resource_au46a"]
+script = ExtResource("6_wgv47")
+id = &"chapel"
+template = &"ruins"
+position = Vector2(82, 0)
+tags = PackedStringArray()
+flatten_radius_m = 12.0
+
+[sub_resource type="Resource" id="Resource_y1vui"]
+script = ExtResource("7_fk7mb")
+id = &"vado_river"
+points = PackedVector2Array(262, -59.382626, 254, -61.22305, 246, -63.1206, 238, -64.93576, 230, -66.53505, 222, -67.80089, 214, -68.64019, 206, -68.99125, 198, -68.82824, 190, -68.16316, 182, -67.044914, 174, -65.55572, 166, -63.805073, 158, -61.921703, 150, -60.04409, 142, -58.310295, 134, -56.847797, 126, -55.764137, 118, -55.138992, 110, -55.018333, 102, -55.411026, 94, -56.2882, 86, -57.585358, 78, -59.20712, 70, -61.03424, 62, -62.872955, 54, -64.1384, 46, -64.4469, 38, -63.878418, 30, -62.88918, 22, -62.11754, 14, -62, 6, -62, 0, -62, -7.473274, -61.54795, -14.837571, -60.19839, -21.985502, -57.97101, -28.812838, -54.898273, -35.220013, -51.025, -41.113605, -46.407665, -46.407665, -41.113605, -51.025, -35.220013, -54.898273, -28.812838, -57.97101, -21.985502, -60.19839, -14.837571, -61.54795, -7.473274, -62, 9.970486e-15, -61.54795, 7.473274, -60.19839, 14.837571, -57.97101, 21.985502, -54.898273, 28.812838, -51.025, 35.220013, -46.407665, 41.113605, -41.113605, 46.407665, -35.220013, 51.025, -28.812838, 54.898273, -21.985502, 57.97101, -14.837571, 60.19839, -7.473274, 61.54795, 0, 62, 6, 62, 14, 62, 22, 62.11754, 30, 62.88918, 38, 63.878418, 46, 64.4469, 54, 64.1384, 62, 62.872955, 70, 61.03424, 78, 59.20712, 86, 57.585358, 94, 56.2882, 102, 55.411026, 110, 55.018333, 118, 55.138992, 126, 55.764137, 134, 56.847797, 142, 58.310295, 150, 60.04409, 158, 61.921703, 166, 63.805073, 174, 65.55572, 182, 67.044914, 190, 68.16316, 198, 68.82824, 206, 68.99125, 214, 68.64019, 222, 67.80089, 230, 66.53505, 238, 64.93576, 246, 63.1206, 254, 61.22305, 262, 59.382626)
+ford_ranges = PackedVector2Array()
+ford_depth_m = 0.32
+
+[sub_resource type="Resource" id="Resource_rqnc0"]
+script = ExtResource("8_7fsqu")
+id = &"north_road"
+points = PackedVector2Array(0, -150, 0, -116, 0, -76, 0, -48, -12, -35, -26, -26, -29, -10, -24, 0)
+
+[sub_resource type="Resource" id="Resource_u780l"]
+script = ExtResource("8_7fsqu")
+id = &"north_road_south"
+points = PackedVector2Array(0, 150, 0, 116, 0, 76, 0, 48, -12, 35, -26, 26, -29, 10, -24, 0)
+
+[sub_resource type="Resource" id="Resource_gtdm1"]
+script = ExtResource("8_7fsqu")
+id = &"ford_branch"
+points = PackedVector2Array(0, -116, -36, -100, -70, -74, -92, -40, -90, -10, -82, 0)
+kind = 1
+
+[sub_resource type="Resource" id="Resource_2uvmx"]
+script = ExtResource("8_7fsqu")
+id = &"ford_branch_south"
+points = PackedVector2Array(0, 116, -36, 100, -70, 74, -92, 40, -90, 10, -82, 0)
+kind = 1
+
+[sub_resource type="Resource" id="Resource_q8qgq"]
+script = ExtResource("8_7fsqu")
+id = &"village_street"
+points = PackedVector2Array(-136, 0, -112, 0, -82, 0, -62, 0, -24, 0)
+kind = 1
+
+[resource]
+script = ExtResource("9_3u5a2")
+zone_id = &"vado_gris"
+rng_seed = 20261028
+terrain_size_m = 512
+playable_rect = Rect2(-150, -150, 300, 300)
+rivers = Array[ExtResource("7_fk7mb")]([SubResource("Resource_y1vui")])
+roads = Array[ExtResource("8_7fsqu")]([SubResource("Resource_rqnc0"), SubResource("Resource_u780l"), SubResource("Resource_gtdm1"), SubResource("Resource_2uvmx"), SubResource("Resource_q8qgq")])
+pois = Array[ExtResource("6_wgv47")]([SubResource("Resource_j5if7"), SubResource("Resource_rsygv"), SubResource("Resource_pk0v4"), SubResource("Resource_lsli4"), SubResource("Resource_au46a")])
+passes = Array[ExtResource("4_7nm58")]([SubResource("Resource_4kwlx"), SubResource("Resource_wqrv0")])
+places = Array[ExtResource("5_am48y")]([SubResource("Resource_ethdq"), SubResource("Resource_vi7ai"), SubResource("Resource_8x478")])
+extra_cameras = Array[ExtResource("2_4i0ic")]([SubResource("Resource_dh6hq"), SubResource("Resource_ngp3o"), SubResource("Resource_nmp4e"), SubResource("Resource_furba"), SubResource("Resource_cnlb1"), SubResource("Resource_7c2fa"), SubResource("Resource_rf6aj"), SubResource("Resource_32rqx"), SubResource("Resource_4c1kg"), SubResource("Resource_mbk0h")])
+auto_cameras = false
+hub_order = PackedStringArray()
+default_arrival = &"vardheim_camp"

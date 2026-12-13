@@ -1,0 +1,48 @@
+[gd_resource type="Resource" script_class="ZoneMapDefinition" format=3]
+
+[ext_resource type="Script" path="res://scripts/client/map/map_landmark.gd" id="1_kuxb0"]
+[ext_resource type="Script" path="res://scripts/client/map/zone_map_definition.gd" id="2_jnya1"]
+
+[sub_resource type="Resource" id="lugar0"]
+script = ExtResource("1_kuxb0")
+kind = &"fort"
+label = "Fuerte del Vado Gris"
+position = Vector3(0, 10.2, 0)
+fortress_id = &"vado_gris_fort"
+
+[sub_resource type="Resource" id="lugar1"]
+script = ExtResource("1_kuxb0")
+kind = &"camp"
+label = "Campamento de Vardheim"
+position = Vector3(0, 6.25, -138)
+realm = 1
+
+[sub_resource type="Resource" id="lugar2"]
+script = ExtResource("1_kuxb0")
+kind = &"camp"
+label = "Campamento de Solmarch"
+position = Vector3(0, 6.25, 138)
+realm = 2
+
+[sub_resource type="Resource" id="lugar3"]
+script = ExtResource("1_kuxb0")
+kind = &"pass"
+label = "Puerta del Muro de Escarcha"
+position = Vector3(0, 6.2, -152)
+realm = 1
+
+[sub_resource type="Resource" id="lugar4"]
+script = ExtResource("1_kuxb0")
+kind = &"pass"
+label = "Puerta de la Muralla del Alba"
+position = Vector3(0, 6.2, 152)
+realm = 2
+
+[resource]
+script = ExtResource("2_jnya1")
+zone_id = &"vado_gris"
+image_path = "res://assets/maps/vado_gris.png"
+world_origin = Vector2(-200, -200)
+world_size = Vector2(400, 400)
+image_size = Vector2i(2048, 2048)
+landmarks = Array[ExtResource("1_kuxb0")]([SubResource("lugar0"), SubResource("lugar1"), SubResource("lugar2"), SubResource("lugar3"), SubResource("lugar4")])

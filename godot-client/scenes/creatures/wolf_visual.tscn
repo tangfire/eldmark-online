@@ -1,0 +1,11 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scripts/client/creature_visual.gd" id="1_visual"]
+[ext_resource type="PackedScene" path="res://assets/models/creatures/wolf/wolf.glb" id="2_model"]
+
+[node name="WolfVisual" type="Node3D"]
+script = ExtResource("1_visual")
+family = &"wolf"
+
+[node name="Model" parent="." instance=ExtResource("2_model")]
+transform = Transform3D(-1, 0, 0, 0, 1, 0, 0, 0, -1, 0, 0, 0)

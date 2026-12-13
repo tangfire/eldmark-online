@@ -1,0 +1,4 @@
+label	Conexión perdida
+label	Has perdido el contacto con el servidor. Puedes intentar conectar de nuevo o volver.
+button	Reintentar
+button	Volver

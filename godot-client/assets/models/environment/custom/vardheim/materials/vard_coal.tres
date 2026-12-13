@@ -1,0 +1,9 @@
+[gd_resource type="StandardMaterial3D" format=3]
+
+[resource]
+resource_name = "vard_coal"
+albedo_color = Color(0.1, 0.04, 0.025, 1)
+roughness = 0.9
+emission_enabled = true
+emission = Color(1, 0.42, 0.1, 1)
+emission_energy_multiplier = 2.5

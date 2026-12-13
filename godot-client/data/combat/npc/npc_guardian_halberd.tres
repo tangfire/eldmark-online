@@ -1,0 +1,30 @@
+[gd_resource type="Resource" script_class="AttackDefinition" format=3]
+
+[ext_resource type="Script" path="res://scripts/shared/combat/attack_definition.gd" id="1_attack"]
+[ext_resource type="Resource" path="res://data/combat/npc/shapes/npc_shape_guardian.tres" id="2_shape"]
+
+[resource]
+script = ExtResource("1_attack")
+id = &"npc_guardian_halberd"
+heavy = false
+windup_s = 0.5
+active_s = 0.12
+recovery_s = 0.7
+combo_window_s = 0.0
+cancel_to_dodge_from_s = 0.9
+stamina_cost = 0
+lunge_speed = 1.0
+turn_rate = 5.0
+move_speed_scale = 0.2
+shape = ExtResource("2_shape")
+base_damage = 260
+damage_type = 0
+hyper_armor = false
+unblockable = false
+stagger_s = 0.0
+knockback_speed = 0.0
+charge_min_s = 0.0
+charge_max_s = 0.0
+charge_damage_scale = 1.0
+charge_move_scale = 0.4
+charge_turn_rate = 4.0

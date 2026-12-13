@@ -1,0 +1,29 @@
+[gd_resource type="Resource" script_class="AttackDefinition" format=3]
+
+[ext_resource type="Script" path="res://scripts/shared/combat/attack_definition.gd" id="1_attack"]
+[ext_resource type="Resource" path="res://data/combat/sword_shield/shapes/sword_hit_shape.tres" id="2_shape"]
+
+[resource]
+script = ExtResource("1_attack")
+id = &"sword_heavy"
+heavy = true
+windup_s = 0.4
+active_s = 0.12
+recovery_s = 0.55
+combo_window_s = 0.0
+cancel_to_dodge_from_s = 0.7
+stamina_cost = 150
+lunge_speed = 2.5
+turn_rate = 6.0
+move_speed_scale = 0.2
+shape = ExtResource("2_shape")
+base_damage = 180
+damage_type = 0
+hyper_armor = true
+stagger_s = 0.5
+knockback_speed = 4.0
+charge_min_s = 0.35
+charge_max_s = 1.2
+charge_damage_scale = 1.7
+charge_move_scale = 0.4
+charge_turn_rate = 4.0

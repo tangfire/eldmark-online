@@ -1,0 +1,17 @@
+[gd_resource type="Resource" script_class="DungeonDefinition" format=3]
+
+[ext_resource type="Script" path="res://scripts/shared/world/dungeon_definition.gd" id="1_dd"]
+
+[resource]
+script = ExtResource("1_dd")
+id = &"dg_sunken_aqueduct"
+name_msgid = "Sunken Aqueduct"
+level_min = 24
+level_max = 29
+group_min = 3
+group_max = 5
+zone_id = &"dg_sunken_aqueduct"
+entrances = {
+&"vardheim": "grimfell/grimfell_dg_sunken_aqueduct", &"solmarch": "morvel_marsh/morvel_marsh_dg_sunken_aqueduct", &"askarra": "ash_waste/ash_waste_dg_sunken_aqueduct"
+}
+target_minutes = Vector2i(20, 40)

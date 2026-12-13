@@ -1,0 +1,12 @@
+label	Eldmark
+label	En línea · Eld
+label	Correo
+placeholder	correo@ejemplo.com
+label	Contraseña
+placeholder	contraseña
+button	Recordar correo
+button	Crear cuenta
+button	Entrar
+button	¿Has olvidado la contraseña?
+button	Ajustes
+button	Salir

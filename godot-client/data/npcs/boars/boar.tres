@@ -1,0 +1,29 @@
+[gd_resource type="Resource" script_class="NpcDefinition" format=3]
+
+[ext_resource type="Script" path="res://scripts/shared/ai/npc_definition.gd" id="1_npcdef"]
+
+[resource]
+script = ExtResource("1_npcdef")
+id = &"boar"
+display_name = "Boar"
+max_health = 1000
+weapon_id = &"npc_hollow"
+perception_radius = 14.0
+perception_cone_deg = 160.0
+awareness_radius = 5.0
+lose_radius = 26.0
+alert_radius = 12.0
+leash_radius = 30.0
+family = &"boars"
+rank = 1
+archetype = 1
+aggression = 1
+level_min = 2
+level_max = 7
+health_factor = 1.2
+gold_factor = 0.5
+resistances = Dictionary[StringName, float]({&"fire": 0.2})
+group_size = Vector2i(1, 2)
+respawn_base_s = 90.0
+respawn_min_s = 30.0
+visual_id = &"boar"

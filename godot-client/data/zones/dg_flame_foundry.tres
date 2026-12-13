@@ -1,0 +1,68 @@
+[gd_resource type="Resource" script_class="ZoneDefinition" format=3]
+
+[ext_resource type="Script" path="res://scripts/shared/world/zone_definition.gd" id="zd"]
+[ext_resource type="Script" path="res://scripts/shared/world/zone_pass.gd" id="zp"]
+[ext_resource type="Script" path="res://scripts/shared/world/travel_point.gd" id="tp"]
+[ext_resource type="Script" path="res://scripts/shared/world/zone_budget.gd" id="zb"]
+
+[sub_resource type="Resource" id="pass_0"]
+script = ExtResource("zp")
+id = &"dg_flame_foundry_exit_vardheim"
+kind = 4
+to_zone = &"hrimvald"
+to_arrival = &"from_dg_flame_foundry"
+min_level = 0
+prompt_msgid = "Leave the Flame Foundry"
+
+[sub_resource type="Resource" id="pass_1"]
+script = ExtResource("zp")
+id = &"dg_flame_foundry_exit_solmarch"
+kind = 4
+to_zone = &"vaucelle_heights"
+to_arrival = &"from_dg_flame_foundry"
+min_level = 0
+prompt_msgid = "Leave the Flame Foundry"
+
+[sub_resource type="Resource" id="pass_2"]
+script = ExtResource("zp")
+id = &"dg_flame_foundry_exit_askarra"
+kind = 4
+to_zone = &"qesh_flats"
+to_arrival = &"from_dg_flame_foundry"
+min_level = 0
+prompt_msgid = "Leave the Flame Foundry"
+
+[sub_resource type="Resource" id="budget"]
+script = ExtResource("zb")
+max_draw_calls = 1200
+max_primitives = 1500000
+max_load_s = 3.0
+max_server_rss_mb = 150
+max_hostile_npcs = 80
+max_awake_npcs = 25
+max_generated_mb = 30
+
+
+[resource]
+script = ExtResource("zd")
+id = &"dg_flame_foundry"
+name_msgid = "Flame Foundry"
+type = 3
+pvp_mode = 0
+level_min = 41
+level_max = 45
+normalized = false
+playable_size_m = Vector2(0, 0)
+terrain_size_m = Vector2i(0, 0)
+arrivals = PackedStringArray("from_vardheim", "from_solmarch", "from_askarra")
+passes = Array[ExtResource("zp")]([SubResource("pass_0"), SubResource("pass_1"), SubResource("pass_2")])
+travel_points = Array[ExtResource("tp")]([])
+dungeon_ids = Array[StringName]([])
+fortress_ids = Array[StringName]([])
+admitted_realms = Array[StringName]([&"vardheim", &"solmarch", &"askarra"])
+max_players_per_channel = 5
+max_channels = 1
+instanced = true
+day_night = false
+world_map_anchor = Vector2(0.0, 0.0)
+budget = SubResource("budget")

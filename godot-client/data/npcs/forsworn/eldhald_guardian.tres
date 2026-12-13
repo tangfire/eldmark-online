@@ -1,0 +1,29 @@
+[gd_resource type="Resource" script_class="NpcDefinition" format=3]
+
+[ext_resource type="Script" path="res://scripts/shared/ai/npc_definition.gd" id="1_npcdef"]
+
+[resource]
+script = ExtResource("1_npcdef")
+id = &"eldhald_guardian"
+display_name = "Eldhald Guardian"
+max_health = 1000
+weapon_id = &"npc_guardian"
+perception_radius = 18.0
+perception_cone_deg = 140.0
+awareness_radius = 4.0
+lose_radius = 28.0
+alert_radius = 15.0
+leash_radius = 34.0
+block_chance = 0.4
+family = &"forsworn"
+rank = 3
+archetype = 0
+aggression = 0
+level_min = 6
+level_max = 9
+gold_factor = 1.6667
+resistances = Dictionary[StringName, float]({&"piercing": -0.25, &"blunt": 0.2})
+group_size = Vector2i(1, 1)
+respawn_base_s = 300.0
+respawn_min_s = 120.0
+visual_id = &"hollow"

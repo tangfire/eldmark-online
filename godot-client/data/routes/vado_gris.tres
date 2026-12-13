@@ -1,0 +1,20 @@
+[gd_resource type="Resource" script_class="ApproachRoutes" format=3]
+
+[ext_resource type="Script" path="res://scripts/shared/war/approach_routes.gd" id="1_hhflu"]
+
+[resource]
+script = ExtResource("1_hhflu")
+zone_id = &"vado_gris"
+gate_point = Vector2(-20, 0)
+circle_point = Vector2(-8.5, 0)
+circle_radius = 5.0
+enclosure_size = Vector2(40, 40)
+points = Dictionary[String, PackedVector2Array]({
+"bridge/solmarch": PackedVector2Array(-2.5, 132, 0, 116, 0, 78, 0, 62, 0, 47, -12, 35, -26, 26, -29, 10, -25, 2),
+"bridge/vardheim": PackedVector2Array(-2.5, -132, 0, -116, 0, -78, 0, -62, 0, -47, -12, -35, -26, -26, -29, -10, -25, -2),
+"ford/solmarch": PackedVector2Array(-2.5, 132, -8, 114, -36, 100, -70, 74, -92, 40, -90, 10, -80, 0, -62, 0, -44, 0, -25, 0),
+"ford/vardheim": PackedVector2Array(-2.5, -132, -8, -114, -36, -100, -70, -74, -92, -40, -90, -10, -80, 0, -62, 0, -44, 0, -25, 0)
+})
+walkway_height = 13.55
+walkway_path = PackedVector2Array(7, -18.77, -18.77, -18.77, -18.77, 18.77, 7, 18.77)
+walkway_ramps = Array[PackedVector2Array]([PackedVector2Array(-12, -9, 7, -8, 7, -18.77), PackedVector2Array(-12, 9, 7, 8, 7, 18.77)])

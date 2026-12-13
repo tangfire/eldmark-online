@@ -1,0 +1,135 @@
+[gd_resource type="Resource" script_class="DialogueDefinition" format=3]
+
+[ext_resource type="Script" path="res://scripts/shared/dialogue/dialogue_definition.gd" id="1_def"]
+[ext_resource type="Script" path="res://scripts/shared/dialogue/dialogue_node.gd" id="2_node"]
+[ext_resource type="Script" path="res://scripts/shared/dialogue/dialogue_option.gd" id="3_opt"]
+[ext_resource type="Script" path="res://scripts/shared/dialogue/dialogue_condition.gd" id="4_cond"]
+[ext_resource type="Script" path="res://scripts/shared/dialogue/dialogue_action.gd" id="5_act"]
+
+[sub_resource type="Resource" id="act_21"]
+script = ExtResource("5_act")
+kind = 2
+ref = &"quartermaster_vardheim"
+
+[sub_resource type="Resource" id="opt_22"]
+script = ExtResource("3_opt")
+text = "Show me the camp stores."
+actions = Array[ExtResource("5_act")]([SubResource("act_21")])
+
+[sub_resource type="Resource" id="cond_1"]
+script = ExtResource("4_cond")
+kind = 5
+ref = &"met_eira"
+amount = 0
+
+[sub_resource type="Resource" id="act_2"]
+script = ExtResource("5_act")
+kind = 7
+ref = &"met_eira"
+
+[sub_resource type="Resource" id="opt_3"]
+script = ExtResource("3_opt")
+text = "What is this place?"
+next_node = &"the_ford"
+actions = Array[ExtResource("5_act")]([SubResource("act_2")])
+
+[sub_resource type="Resource" id="act_4"]
+script = ExtResource("5_act")
+kind = 7
+ref = &"met_eira"
+
+[sub_resource type="Resource" id="opt_5"]
+script = ExtResource("3_opt")
+text = "I only came to look around."
+actions = Array[ExtResource("5_act")]([SubResource("act_4")])
+
+[sub_resource type="Resource" id="node_6"]
+script = ExtResource("2_node")
+node_id = &"first_meeting"
+text = "You are new at the Frost Wall camp. I am Eira, the quartermaster. Everything that keeps this camp fed, shod and armed passes through my hands, so do not waste any of it."
+translator_note = "The Vardheim quartermaster greets a new arrival. Brisk and tired, not unfriendly. Keep her short sentences."
+conditions = Array[ExtResource("4_cond")]([SubResource("cond_1")])
+options = Array[ExtResource("3_opt")]([SubResource("opt_3"), SubResource("opt_5")])
+
+[sub_resource type="Resource" id="opt_7"]
+script = ExtResource("3_opt")
+text = "Tell me about the ford."
+next_node = &"the_ford"
+
+[sub_resource type="Resource" id="opt_8"]
+script = ExtResource("3_opt")
+text = "Where do I get supplies?"
+next_node = &"supplies"
+
+[sub_resource type="Resource" id="cond_9"]
+script = ExtResource("4_cond")
+kind = 1
+ref = &""
+amount = 10
+
+[sub_resource type="Resource" id="opt_10"]
+script = ExtResource("3_opt")
+text = "I am ready to take the fort."
+next_node = &"ready"
+conditions = Array[ExtResource("4_cond")]([SubResource("cond_9")])
+
+[sub_resource type="Resource" id="opt_11"]
+script = ExtResource("3_opt")
+text = "Nothing, quartermaster."
+
+[sub_resource type="Resource" id="node_12"]
+script = ExtResource("2_node")
+node_id = &"welcome_back"
+text = "Back again, {player}. The wall does not hold itself. What do you need?"
+translator_note = "The quartermaster speaks to someone she has already met. {player} is the character's name; do not use a gendered form."
+options = Array[ExtResource("3_opt")]([SubResource("opt_7"), SubResource("opt_8"), SubResource("opt_22"), SubResource("opt_10"), SubResource("opt_11")])
+
+[sub_resource type="Resource" id="opt_13"]
+script = ExtResource("3_opt")
+text = "Where do I get supplies?"
+next_node = &"supplies"
+
+[sub_resource type="Resource" id="opt_14"]
+script = ExtResource("3_opt")
+text = "Thank you."
+
+[sub_resource type="Resource" id="node_15"]
+script = ExtResource("2_node")
+node_id = &"the_ford"
+text = "The Vado Gris, where the river is narrow enough to cross and nobody has been able to keep the crossing. Solmarch holds the far bank. The Hollow walk between us after dark, and they take no side."
+translator_note = "Background on the contested ford, from the Vardheim side. The Hollow are the hostile ember-touched dead; keep the name."
+options = Array[ExtResource("3_opt")]([SubResource("opt_13"), SubResource("opt_14")])
+
+[sub_resource type="Resource" id="opt_16"]
+script = ExtResource("3_opt")
+text = "Understood."
+
+[sub_resource type="Resource" id="opt_17"]
+script = ExtResource("3_opt")
+text = "Tell me about the ford."
+next_node = &"the_ford"
+
+[sub_resource type="Resource" id="node_18"]
+script = ExtResource("2_node")
+node_id = &"supplies"
+text = "The chest by the notice board holds one issue for each soldier. Take yours and do not come back asking for a second. The merchant's wagon will come when the road is safe to travel."
+translator_note = "Points at the supply chest of the camp. 'Issue' means a ration of supplies handed out to a soldier."
+options = Array[ExtResource("3_opt")]([SubResource("opt_16"), SubResource("opt_17")])
+
+[sub_resource type="Resource" id="opt_19"]
+script = ExtResource("3_opt")
+text = "I will."
+
+[sub_resource type="Resource" id="node_20"]
+script = ExtResource("2_node")
+node_id = &"ready"
+text = "Then cross by the bridge, in pairs, and keep your shield up. The Ford Captain does not bargain, and neither does the river. Go with the Embers, {player}."
+translator_note = "Sends a veteran to the fort. 'The Embers' is a Vardheim blessing; keep the capital letter."
+options = Array[ExtResource("3_opt")]([SubResource("opt_19")])
+
+[resource]
+script = ExtResource("1_def")
+id = &"vado_gris_vardheim_quartermaster"
+speaker_tag = &"vado_gris_vardheim_quartermaster"
+entries = Array[StringName]([&"first_meeting", &"welcome_back"])
+nodes = Array[ExtResource("2_node")]([SubResource("node_6"), SubResource("node_12"), SubResource("node_15"), SubResource("node_18"), SubResource("node_20")])

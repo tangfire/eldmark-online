@@ -1,0 +1,9 @@
+label	Eldmark
+label	En línea · Eld
+label	Escribe tu correo y te enviaremos un enlace para elegir otra contraseña.
+label	Correo
+placeholder	correo@ejemplo.com
+button	Volver
+button	Enviar enlace
+button	Ajustes
+button	Salir

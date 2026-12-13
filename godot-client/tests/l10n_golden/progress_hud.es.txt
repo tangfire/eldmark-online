@@ -1,0 +1,6 @@
+label	Nv 7
+label	180 / 400 XP
+label	+40 XP +2 de oro · Hueco
+label	+10 XP +1 mérito · Baja
+label	+300 XP +20 de oro · Captura
+label	Nivel 8

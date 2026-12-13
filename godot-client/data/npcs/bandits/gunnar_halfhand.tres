@@ -1,0 +1,28 @@
+[gd_resource type="Resource" script_class="NpcDefinition" format=3]
+
+[ext_resource type="Script" path="res://scripts/shared/ai/npc_definition.gd" id="1_npcdef"]
+
+[resource]
+script = ExtResource("1_npcdef")
+id = &"gunnar_halfhand"
+display_name = "Gunnar Halfhand"
+max_health = 1000
+weapon_id = &"npc_guard"
+perception_radius = 18.0
+perception_cone_deg = 140.0
+awareness_radius = 4.0
+lose_radius = 28.0
+alert_radius = 15.0
+leash_radius = 34.0
+block_chance = 0.2
+family = &"bandits"
+rank = 4
+archetype = 0
+aggression = 0
+level_min = 5
+level_max = 7
+group_size = Vector2i(1, 1)
+respawn_base_s = 0.0
+respawn_min_s = 0.0
+visual_id = &"bandit_lieutenant"
+title = "Deserter Captain"

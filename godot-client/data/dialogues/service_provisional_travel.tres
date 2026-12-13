@@ -1,0 +1,29 @@
+[gd_resource type="Resource" script_class="DialogueDefinition" format=3]
+
+[ext_resource type="Script" path="res://scripts/shared/dialogue/dialogue_definition.gd" id="1_def"]
+[ext_resource type="Script" path="res://scripts/shared/dialogue/dialogue_node.gd" id="2_node"]
+[ext_resource type="Script" path="res://scripts/shared/dialogue/dialogue_option.gd" id="3_opt"]
+[ext_resource type="Script" path="res://scripts/shared/dialogue/dialogue_action.gd" id="5_act"]
+
+[sub_resource type="Resource" id="act_1"]
+script = ExtResource("5_act")
+kind = 9
+
+[sub_resource type="Resource" id="opt_2"]
+script = ExtResource("3_opt")
+text = "Understood."
+actions = Array[ExtResource("5_act")]([SubResource("act_1")])
+
+[sub_resource type="Resource" id="node_3"]
+script = ExtResource("2_node")
+node_id = &"notice"
+text = "The caravan is not ready to leave yet. Come back later."
+translator_note = "A caravan master cannot offer travel yet. Provisional line until travel exists."
+options = Array[ExtResource("3_opt")]([SubResource("opt_2")])
+
+[resource]
+script = ExtResource("1_def")
+id = &"service_provisional_travel"
+speaker_tag = &"@npc"
+entries = Array[StringName]([&"notice"])
+nodes = Array[ExtResource("2_node")]([SubResource("node_3")])

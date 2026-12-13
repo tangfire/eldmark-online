@@ -1,0 +1,93 @@
+[gd_scene format=3]
+
+[ext_resource type="Environment" path="res://assets/environments/vado_gris_frontier.tres" id="1_env"]
+[ext_resource type="PackedScene" path="res://scenes/world/pieces/longhouse.tscn" id="2_longhouse"]
+[ext_resource type="PackedScene" path="res://scenes/world/pieces/runestone.tscn" id="3_runestone"]
+[ext_resource type="PackedScene" path="res://scenes/world/pieces/granvik_pillar.tscn" id="4_pillar"]
+[ext_resource type="PackedScene" path="res://scenes/world/pieces/palisade_gate.tscn" id="5_gate"]
+[ext_resource type="PackedScene" path="res://scenes/world/pieces/palisade_section.tscn" id="6_section"]
+[ext_resource type="Script" path="res://tools/quality/village_house_sample.gd" id="7_house"]
+[ext_resource type="PackedScene" path="res://assets/models/environment/village/prop_crate.gltf" id="9_crate"]
+[ext_resource type="PackedScene" path="res://assets/models/environment/village/prop_wooden_fence_single.gltf" id="10_fence"]
+
+[sub_resource type="StandardMaterial3D" id="Ground"]
+albedo_color = Color(0.34, 0.38, 0.3, 1)
+roughness = 1.0
+
+[sub_resource type="PlaneMesh" id="GroundMesh"]
+material = SubResource("Ground")
+size = Vector2(140, 80)
+
+[sub_resource type="CapsuleMesh" id="ScaleMesh"]
+radius = 0.3
+height = 1.8
+
+[sub_resource type="StandardMaterial3D" id="ScaleMat"]
+albedo_color = Color(0.8, 0.25, 0.2, 1)
+
+[node name="VardheimGallery" type="Node3D"]
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = ExtResource("1_env")
+
+[node name="Sun" type="DirectionalLight3D" parent="."]
+transform = Transform3D(-4.371139e-08, 0.46947157, -0.88294756, 0, 0.88294756, 0.46947157, 1, 2.0521254e-08, -3.8594862e-08, 0, 0, 0)
+light_color = Color(1, 0.9019608, 0.76862746, 1)
+light_energy = 2.6
+light_angular_distance = 1.5
+shadow_enabled = true
+shadow_blur = 1.4
+directional_shadow_max_distance = 120.0
+
+[node name="ShadeFill" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0, -0.5070201, 0.86193424, 0, 0.86193424, 0.5070201, -1, 0, 0, 0, 0, 0)
+light_color = Color(0.8392157, 0.8784314, 0.9607843, 1)
+light_energy = 0.18
+light_specular = 0.0
+
+[node name="Ground" type="MeshInstance3D" parent="."]
+mesh = SubResource("GroundMesh")
+
+[node name="Longhouse" parent="." instance=ExtResource("2_longhouse")]
+transform = Transform3D(0, 0, 1, 0, 1, 0, -1, 0, 0, -24, 0, 0)
+
+[node name="Runestone" parent="." instance=ExtResource("3_runestone")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -10, 0, 0)
+
+[node name="GranvikPillar" parent="." instance=ExtResource("4_pillar")]
+
+[node name="PalisadeGate" parent="." instance=ExtResource("5_gate")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 14, 0, 0)
+
+[node name="PalisadeSection" parent="." instance=ExtResource("6_section")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 28, 0, 0)
+
+[node name="VillageHouse" type="Node3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -35, 0, 6)
+script = ExtResource("7_house")
+
+[node name="HouseFigure" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -32, 0.9, 9)
+mesh = SubResource("ScaleMesh")
+material_override = SubResource("ScaleMat")
+
+[node name="LonghouseFigure" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -22.4, 0.9, 9.5)
+mesh = SubResource("ScaleMesh")
+material_override = SubResource("ScaleMat")
+
+[node name="GateFigure" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 16.5, 0.9, 1.6)
+mesh = SubResource("ScaleMesh")
+material_override = SubResource("ScaleMat")
+
+[node name="VillageCrate" parent="." instance=ExtResource("9_crate")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -40, 0, 8)
+
+[node name="VillageFence" parent="." instance=ExtResource("10_fence")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -30, 0, 10)
+
+[node name="ScaleFigure" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -7.5, 0.9, 3)
+mesh = SubResource("ScaleMesh")
+material_override = SubResource("ScaleMat")

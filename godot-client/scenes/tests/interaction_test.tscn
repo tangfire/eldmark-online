@@ -1,0 +1,81 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scripts/world/zone_root.gd" id="1_root"]
+[ext_resource type="Script" path="res://scripts/world/interactable_node.gd" id="2_node"]
+[ext_resource type="Environment" path="res://assets/environments/vado_gris_frontier.tres" id="3_env"]
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_floor"]
+albedo_color = Color(0.42, 0.44, 0.36, 1)
+roughness = 0.95
+
+[sub_resource type="BoxMesh" id="BoxMesh_floor"]
+material = SubResource("StandardMaterial3D_floor")
+size = Vector3(80, 1, 80)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_floor"]
+size = Vector3(80, 1, 80)
+
+[node name="InteractionTest" type="Node3D"]
+script = ExtResource("1_root")
+zone_id = &"interaction_test"
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = ExtResource("3_env")
+
+[node name="Sun" type="DirectionalLight3D" parent="."]
+transform = Transform3D(-0.819152, 0, 0.573576, 0.439385, 0.642788, 0.627507, -0.368688, 0.766044, -0.526541, 0, 10, 0)
+shadow_enabled = true
+directional_shadow_max_distance = 40.0
+
+[node name="Floor" type="StaticBody3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.5, 0)
+collision_mask = 0
+
+[node name="Collision" type="CollisionShape3D" parent="Floor"]
+shape = SubResource("BoxShape3D_floor")
+
+[node name="Mesh" type="MeshInstance3D" parent="Floor"]
+mesh = SubResource("BoxMesh_floor")
+
+[node name="SpawnVardheim" type="Marker3D" parent="." groups=["spawn_points"]]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 9)
+metadata/realm = "vardheim"
+
+[node name="SpawnSolmarch" type="Marker3D" parent="." groups=["spawn_points"]]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3, 0, 9)
+metadata/realm = "solmarch"
+
+[node name="Interactables" type="Node3D" parent="."]
+
+[node name="Door" type="Node3D" parent="Interactables"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -3)
+script = ExtResource("2_node")
+object_id = &"test_door"
+type = 2
+focus_height = 1.2
+
+[node name="Chest" type="Node3D" parent="Interactables"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 5, 0, 1)
+script = ExtResource("2_node")
+object_id = &"test_chest"
+type = 4
+channel_seconds = 1.5
+personal = true
+focus_height = 0.4
+content_item = &"potion_health"
+content_count = 2
+
+[node name="Inscription" type="Node3D" parent="Interactables"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -5, 0, 1)
+script = ExtResource("2_node")
+object_id = &"test_inscription"
+type = 5
+focus_height = 1.3
+
+[node name="Sergeant" type="Node3D" parent="Interactables"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -3, 0, -4)
+script = ExtResource("2_node")
+object_id = &"test_sergeant"
+type = 0
+focus_height = 1.3
+dialogue_id = &"test_sergeant"

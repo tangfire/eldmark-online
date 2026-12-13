@@ -1,0 +1,87 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scripts/client/tools/character_preview.gd" id="1_preview"]
+
+[sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_sky"]
+sky_horizon_color = Color(0.66, 0.7, 0.75, 1)
+ground_horizon_color = Color(0.66, 0.7, 0.75, 1)
+
+[sub_resource type="Sky" id="Sky_main"]
+sky_material = SubResource("ProceduralSkyMaterial_sky")
+
+[sub_resource type="Environment" id="Environment_main"]
+background_mode = 2
+sky = SubResource("Sky_main")
+ambient_light_source = 3
+tonemap_mode = 2
+ssao_enabled = true
+
+[sub_resource type="Shader" id="Shader_checker"]
+code = "shader_type spatial;
+// 1 m checkered floor in world coordinates: it shows whether the feet slide.
+uniform vec3 color_a : source_color = vec3(0.56, 0.56, 0.52);
+uniform vec3 color_b : source_color = vec3(0.36, 0.38, 0.34);
+uniform float cell_size = 1.0;
+varying vec3 world_position;
+
+void vertex() {
+	world_position = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+}
+
+void fragment() {
+	vec2 cell = floor(world_position.xz / cell_size);
+	float checker = mod(cell.x + cell.y, 2.0);
+	ALBEDO = mix(color_a, color_b, checker);
+	ROUGHNESS = 0.9;
+}
+"
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_checker"]
+shader = SubResource("Shader_checker")
+
+[sub_resource type="BoxMesh" id="BoxMesh_floor"]
+material = SubResource("ShaderMaterial_checker")
+size = Vector3(200, 1, 200)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_floor"]
+size = Vector3(200, 1, 200)
+
+[sub_resource type="LabelSettings" id="LabelSettings_overlay"]
+font_size = 34
+outline_size = 8
+outline_color = Color(0, 0, 0, 1)
+
+[node name="CharacterPreview" type="Node3D"]
+script = ExtResource("1_preview")
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Environment_main")
+
+[node name="Sun" type="DirectionalLight3D" parent="."]
+transform = Transform3D(-0.819152, 0, 0.573576, 0.439385, 0.642788, 0.627507, -0.368688, 0.766044, -0.526541, 0, 10, 0)
+shadow_enabled = true
+directional_shadow_max_distance = 40.0
+
+[node name="Floor" type="StaticBody3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.5, -40)
+collision_mask = 0
+
+[node name="Collision" type="CollisionShape3D" parent="Floor"]
+shape = SubResource("BoxShape3D_floor")
+
+[node name="Mesh" type="MeshInstance3D" parent="Floor"]
+mesh = SubResource("BoxMesh_floor")
+
+[node name="Camera3D" type="Camera3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3.6, 1.9, 3.2)
+fov = 50.0
+physics_interpolation_mode = 2
+
+[node name="Overlay" type="CanvasLayer" parent="."]
+
+[node name="Label" type="Label" parent="Overlay"]
+offset_left = 24.0
+offset_top = 16.0
+offset_right = 1400.0
+offset_bottom = 200.0
+label_settings = SubResource("LabelSettings_overlay")

@@ -1,0 +1,30 @@
+[gd_resource type="Resource" script_class="NpcDefinition" format=3]
+
+[ext_resource type="Script" path="res://scripts/shared/ai/npc_definition.gd" id="1_npcdef"]
+
+[resource]
+script = ExtResource("1_npcdef")
+id = &"wolf_alpha"
+display_name = "Wolf Alpha"
+max_health = 1000
+weapon_id = &"npc_hollow"
+perception_radius = 20.0
+perception_cone_deg = 220.0
+awareness_radius = 6.0
+lose_radius = 30.0
+alert_radius = 30.0
+leash_radius = 36.0
+family = &"wolves"
+rank = 2
+archetype = 5
+aggression = 0
+level_min = 2
+level_max = 7
+health_factor = 1.1
+gold_factor = 0.5
+resistances = Dictionary[StringName, float]({&"fire": 0.2})
+group_size = Vector2i(1, 1)
+respawn_base_s = 180.0
+respawn_min_s = 60.0
+visual_id = &"wolf_alpha"
+title = "Pack Alpha"

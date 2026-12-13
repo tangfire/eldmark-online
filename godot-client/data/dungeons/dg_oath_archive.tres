@@ -1,0 +1,17 @@
+[gd_resource type="Resource" script_class="DungeonDefinition" format=3]
+
+[ext_resource type="Script" path="res://scripts/shared/world/dungeon_definition.gd" id="1_dd"]
+
+[resource]
+script = ExtResource("1_dd")
+id = &"dg_oath_archive"
+name_msgid = "Oath Archive"
+level_min = 35
+level_max = 39
+group_min = 3
+group_max = 5
+zone_id = &"dg_oath_archive"
+entrances = {
+&"vardheim": "hrimvald/hrimvald_dg_oath_archive", &"solmarch": "vaucelle_heights/vaucelle_heights_dg_oath_archive", &"askarra": "qesh_flats/qesh_flats_dg_oath_archive"
+}
+target_minutes = Vector2i(20, 40)

@@ -1,0 +1,9 @@
+label	Menú
+button	✕
+button	Continuar
+button	Ajustes
+button	Atascado
+label	Canalizando: quedan 7 s. Si recibes daño, se interrumpe.
+button	Desconectar
+button	Salir del juego
+label	Ping: 0 ms

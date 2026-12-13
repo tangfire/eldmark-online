@@ -1,0 +1,96 @@
+[gd_resource type="Resource" script_class="ZoneDefinition" format=3]
+
+[ext_resource type="Script" path="res://scripts/shared/world/zone_definition.gd" id="zd"]
+[ext_resource type="Script" path="res://scripts/shared/world/zone_pass.gd" id="zp"]
+[ext_resource type="Script" path="res://scripts/shared/world/travel_point.gd" id="tp"]
+[ext_resource type="Script" path="res://scripts/shared/world/zone_budget.gd" id="zb"]
+
+[sub_resource type="Resource" id="pass_0"]
+script = ExtResource("zp")
+id = &"ossar_forges_pass_qesh_flats"
+kind = 0
+to_zone = &"qesh_flats"
+to_arrival = &"from_ossar_forges"
+min_level = 0
+prompt_msgid = "Cross to Qesh Salt Flats"
+
+[sub_resource type="Resource" id="pass_1"]
+script = ExtResource("zp")
+id = &"ossar_forges_ash_gate"
+kind = 2
+to_zone = &"eldrun"
+to_arrival = &"from_ash_gate"
+min_level = 20
+prompt_msgid = "Go through the Ash Gate"
+
+[sub_resource type="Resource" id="pass_2"]
+script = ExtResource("zp")
+id = &"ossar_forges_canyon_gate"
+kind = 2
+to_zone = &"eldrun"
+to_arrival = &"from_canyon_gate"
+min_level = 20
+prompt_msgid = "Go through the Canyon Gate"
+
+[sub_resource type="Resource" id="pass_3"]
+script = ExtResource("zp")
+id = &"ossar_forges_dg_sundering_roots"
+kind = 3
+to_zone = &"dg_sundering_roots"
+to_arrival = &"from_askarra"
+min_level = 0
+prompt_msgid = "Enter the Sundering Roots"
+
+[sub_resource type="Resource" id="pass_4"]
+script = ExtResource("zp")
+id = &"ossar_forges_dg_last_king"
+kind = 3
+to_zone = &"dg_last_king"
+to_arrival = &"from_askarra"
+min_level = 0
+prompt_msgid = "Enter the Last King's Chamber"
+
+[sub_resource type="Resource" id="travel_0"]
+script = ExtResource("tp")
+id = &"ossar_forges/bastion"
+marker = &"travel_bastion"
+name_msgid = "Ossar Forges Bastion"
+hub = true
+known_from_start = false
+unlock_quest = &"call_to_the_front"
+
+[sub_resource type="Resource" id="budget"]
+script = ExtResource("zb")
+max_draw_calls = 1800
+max_primitives = 2000000
+max_load_s = 5.0
+max_server_rss_mb = 512
+max_hostile_npcs = 320
+max_awake_npcs = 110
+max_generated_mb = 130
+
+
+[resource]
+script = ExtResource("zd")
+id = &"ossar_forges"
+name_msgid = "Ossar Forges"
+type = 2
+realm = &"askarra"
+pvp_mode = 0
+level_min = 45
+level_max = 60
+normalized = false
+playable_size_m = Vector2(3000, 1500)
+terrain_size_m = Vector2i(3584, 2048)
+arrivals = PackedStringArray("from_qesh_flats", "from_eldrun_ash_gate", "from_eldrun_canyon_gate", "from_dg_sundering_roots", "from_dg_last_king")
+passes = Array[ExtResource("zp")]([SubResource("pass_0"), SubResource("pass_1"), SubResource("pass_2"), SubResource("pass_3"), SubResource("pass_4")])
+travel_points = Array[ExtResource("tp")]([SubResource("travel_0")])
+dungeon_ids = Array[StringName]([&"dg_sundering_roots", &"dg_last_king"])
+fortress_ids = Array[StringName]([])
+admitted_realms = Array[StringName]([])
+max_players_per_channel = 64
+max_channels = 4
+instanced = false
+day_night = true
+world_map_anchor = Vector2(0.596, 0.555)
+budget = SubResource("budget")

@@ -1,0 +1,9 @@
+[gd_resource type="Resource" script_class="WeaponVisualDefinition" format=3]
+
+[ext_resource type="Script" path="res://scripts/client/weapon_visual_definition.gd" id="1_visual"]
+
+[resource]
+script = ExtResource("1_visual")
+weapon_id = &"bow"
+main_hand_prop = &""
+off_hand_prop = &"bow"

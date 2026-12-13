@@ -1,0 +1,17 @@
+[gd_resource type="Resource" script_class="DungeonDefinition" format=3]
+
+[ext_resource type="Script" path="res://scripts/shared/world/dungeon_definition.gd" id="1_dd"]
+
+[resource]
+script = ExtResource("1_dd")
+id = &"dg_ossuaries"
+name_msgid = "Ossuaries of Eld"
+level_min = 15
+level_max = 19
+group_min = 3
+group_max = 5
+zone_id = &"dg_ossuaries"
+entrances = {
+&"vardheim": "skarven/skarven_dg_ossuaries", &"solmarch": "lirien_forest/lirien_forest_dg_ossuaries", &"askarra": "ruhn_canyons/ruhn_canyons_dg_ossuaries"
+}
+target_minutes = Vector2i(20, 40)

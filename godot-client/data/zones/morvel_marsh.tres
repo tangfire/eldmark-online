@@ -1,0 +1,78 @@
+[gd_resource type="Resource" script_class="ZoneDefinition" format=3]
+
+[ext_resource type="Script" path="res://scripts/shared/world/zone_definition.gd" id="zd"]
+[ext_resource type="Script" path="res://scripts/shared/world/zone_pass.gd" id="zp"]
+[ext_resource type="Script" path="res://scripts/shared/world/travel_point.gd" id="tp"]
+[ext_resource type="Script" path="res://scripts/shared/world/zone_budget.gd" id="zb"]
+
+[sub_resource type="Resource" id="pass_0"]
+script = ExtResource("zp")
+id = &"morvel_marsh_pass_amber_fields"
+kind = 0
+to_zone = &"amber_fields"
+to_arrival = &"from_morvel_marsh"
+min_level = 0
+prompt_msgid = "Cross to Amber Fields"
+
+[sub_resource type="Resource" id="pass_1"]
+script = ExtResource("zp")
+id = &"morvel_marsh_pass_lirien_forest"
+kind = 0
+to_zone = &"lirien_forest"
+to_arrival = &"from_morvel_marsh"
+min_level = 0
+prompt_msgid = "Cross to Lirien Forest"
+
+[sub_resource type="Resource" id="pass_2"]
+script = ExtResource("zp")
+id = &"morvel_marsh_pass_vaucelle_heights"
+kind = 0
+to_zone = &"vaucelle_heights"
+to_arrival = &"from_morvel_marsh"
+min_level = 0
+prompt_msgid = "Cross to Vaucelle Heights"
+
+[sub_resource type="Resource" id="pass_3"]
+script = ExtResource("zp")
+id = &"morvel_marsh_dg_sunken_aqueduct"
+kind = 3
+to_zone = &"dg_sunken_aqueduct"
+to_arrival = &"from_solmarch"
+min_level = 0
+prompt_msgid = "Enter the Sunken Aqueduct"
+
+[sub_resource type="Resource" id="budget"]
+script = ExtResource("zb")
+max_draw_calls = 1500
+max_primitives = 2000000
+max_load_s = 5.0
+max_server_rss_mb = 512
+max_hostile_npcs = 300
+max_awake_npcs = 110
+max_generated_mb = 120
+
+
+[resource]
+script = ExtResource("zd")
+id = &"morvel_marsh"
+name_msgid = "Morvel Marsh"
+type = 1
+realm = &"solmarch"
+pvp_mode = 0
+level_min = 20
+level_max = 32
+normalized = false
+playable_size_m = Vector2(2000, 2000)
+terrain_size_m = Vector2i(2560, 2560)
+arrivals = PackedStringArray("from_amber_fields", "from_lirien_forest", "from_vaucelle_heights", "from_dg_sunken_aqueduct")
+passes = Array[ExtResource("zp")]([SubResource("pass_0"), SubResource("pass_1"), SubResource("pass_2"), SubResource("pass_3")])
+travel_points = Array[ExtResource("tp")]([])
+dungeon_ids = Array[StringName]([&"dg_sunken_aqueduct"])
+fortress_ids = Array[StringName]([])
+admitted_realms = Array[StringName]([])
+max_players_per_channel = 48
+max_channels = 4
+instanced = false
+day_night = true
+world_map_anchor = Vector2(0.265, 0.635)
+budget = SubResource("budget")

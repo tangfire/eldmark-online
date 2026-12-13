@@ -1,0 +1,12 @@
+label	Eldmark
+label	Elige tu reino
+button	Vardheim
+button	Solmarch
+button	Askarra
+label	Servidor
+placeholder	dirección o dirección:puerto
+label	Nombre
+placeholder	de 3 a 16 letras, empezando por mayúscula
+label	Elige un reino para entrar
+button	Salir
+button	Entrar

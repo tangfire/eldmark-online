@@ -1,0 +1,5 @@
+label	Menú
+button	✕
+button	Continuar
+button	Ajustes
+button	Salir del juego

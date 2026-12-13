@@ -1,0 +1,16 @@
+label	Eldmark
+label	Elige tu reino
+button	Vardheim
+tooltip	El servidor ha rechazado este reino: tiene demasiados jugadores
+button	Solmarch
+button	Askarra
+label	30 jugadores · completo
+label	4 jugadores · recomendado
+label	7 jugadores
+label	Recuento de tu última conexión. Si un reino tiene muchos más jugadores, el servidor puede rechazarlo.
+label	Servidor
+placeholder	dirección o dirección:puerto
+label	Nombre
+placeholder	de 3 a 16 letras, empezando por mayúscula
+button	Salir
+button	Entrar

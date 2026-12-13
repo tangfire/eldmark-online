@@ -1,0 +1,95 @@
+[gd_resource type="Resource" script_class="ZoneDefinition" format=3]
+
+[ext_resource type="Script" path="res://scripts/shared/world/zone_definition.gd" id="zd"]
+[ext_resource type="Script" path="res://scripts/shared/world/zone_pass.gd" id="zp"]
+[ext_resource type="Script" path="res://scripts/shared/world/travel_point.gd" id="tp"]
+[ext_resource type="Script" path="res://scripts/shared/world/zone_budget.gd" id="zb"]
+
+[sub_resource type="Resource" id="pass_0"]
+script = ExtResource("zp")
+id = &"eldrun_wolf_gate"
+kind = 2
+to_zone = &"wolf_march"
+to_arrival = &"from_eldrun_wolf_gate"
+min_level = 20
+prompt_msgid = "Go through the Wolf Gate"
+
+[sub_resource type="Resource" id="pass_1"]
+script = ExtResource("zp")
+id = &"eldrun_hrafn_gate"
+kind = 2
+to_zone = &"wolf_march"
+to_arrival = &"from_eldrun_hrafn_gate"
+min_level = 20
+prompt_msgid = "Go through the Hrafn Gate"
+
+[sub_resource type="Resource" id="pass_2"]
+script = ExtResource("zp")
+id = &"eldrun_golden_gate"
+kind = 2
+to_zone = &"penitent_plains"
+to_arrival = &"from_eldrun_golden_gate"
+min_level = 20
+prompt_msgid = "Go through the Golden Gate"
+
+[sub_resource type="Resource" id="pass_3"]
+script = ExtResource("zp")
+id = &"eldrun_penitents_gate"
+kind = 2
+to_zone = &"penitent_plains"
+to_arrival = &"from_eldrun_penitents_gate"
+min_level = 20
+prompt_msgid = "Go through the Gate of the Penitents"
+
+[sub_resource type="Resource" id="pass_4"]
+script = ExtResource("zp")
+id = &"eldrun_ash_gate"
+kind = 2
+to_zone = &"ossar_forges"
+to_arrival = &"from_eldrun_ash_gate"
+min_level = 20
+prompt_msgid = "Go through the Ash Gate"
+
+[sub_resource type="Resource" id="pass_5"]
+script = ExtResource("zp")
+id = &"eldrun_canyon_gate"
+kind = 2
+to_zone = &"ossar_forges"
+to_arrival = &"from_eldrun_canyon_gate"
+min_level = 20
+prompt_msgid = "Go through the Canyon Gate"
+
+[sub_resource type="Resource" id="budget"]
+script = ExtResource("zb")
+max_draw_calls = 2000
+max_primitives = 2000000
+max_load_s = 8.0
+max_server_rss_mb = 1536
+max_hostile_npcs = 150
+max_awake_npcs = 150
+max_generated_mb = 350
+
+
+[resource]
+script = ExtResource("zd")
+id = &"eldrun"
+name_msgid = "Eldrun"
+type = 4
+pvp_mode = 1
+level_min = 0
+level_max = 0
+normalized = true
+playable_size_m = Vector2(3000, 3000)
+terrain_size_m = Vector2i(4096, 4096)
+arrivals = PackedStringArray("from_wolf_gate", "from_hrafn_gate", "from_golden_gate", "from_penitents_gate", "from_ash_gate", "from_canyon_gate")
+passes = Array[ExtResource("zp")]([SubResource("pass_0"), SubResource("pass_1"), SubResource("pass_2"), SubResource("pass_3"), SubResource("pass_4"), SubResource("pass_5")])
+travel_points = Array[ExtResource("tp")]([])
+dungeon_ids = Array[StringName]([])
+fortress_ids = Array[StringName]([])
+admitted_realms = Array[StringName]([&"vardheim", &"solmarch", &"askarra"])
+max_players_per_channel = 0
+max_channels = 1
+instanced = false
+day_night = false
+world_map_anchor = Vector2(0.5, 0.5)
+budget = SubResource("budget")

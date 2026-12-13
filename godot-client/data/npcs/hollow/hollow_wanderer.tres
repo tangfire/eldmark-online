@@ -1,0 +1,28 @@
+[gd_resource type="Resource" script_class="NpcDefinition" format=3]
+
+[ext_resource type="Script" path="res://scripts/shared/ai/npc_definition.gd" id="1_npcdef"]
+
+[resource]
+script = ExtResource("1_npcdef")
+id = &"hollow_wanderer"
+display_name = "Hollow Wanderer"
+max_health = 1000
+weapon_id = &"npc_hollow"
+perception_radius = 16.0
+perception_cone_deg = 140.0
+awareness_radius = 4.0
+lose_radius = 28.0
+alert_radius = 15.0
+leash_radius = 30.0
+family = &"hollow"
+rank = 1
+archetype = 0
+aggression = 0
+level_min = 3
+level_max = 8
+gold_factor = 0.5
+resistances = Dictionary[StringName, float]({&"piercing": -0.25, &"blunt": 0.2})
+group_size = Vector2i(2, 3)
+respawn_base_s = 120.0
+respawn_min_s = 40.0
+visual_id = &"hollow"

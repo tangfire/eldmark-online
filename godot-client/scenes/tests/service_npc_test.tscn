@@ -1,0 +1,156 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scripts/world/zone_root.gd" id="1_root"]
+[ext_resource type="Script" path="res://scripts/world/service_npc_marker.gd" id="2_node"]
+[ext_resource type="Environment" path="res://assets/environments/vado_gris_frontier.tres" id="3_env"]
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_floor"]
+albedo_color = Color(0.42, 0.44, 0.36, 1)
+roughness = 0.95
+
+[sub_resource type="BoxMesh" id="BoxMesh_floor"]
+material = SubResource("StandardMaterial3D_floor")
+size = Vector3(80, 1, 80)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_floor"]
+size = Vector3(80, 1, 80)
+
+[node name="ServiceNpcTest" type="Node3D"]
+script = ExtResource("1_root")
+zone_id = &"service_npc_test"
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = ExtResource("3_env")
+
+[node name="Sun" type="DirectionalLight3D" parent="."]
+transform = Transform3D(-0.819152, 0, 0.573576, 0.439385, 0.642788, 0.627507, -0.368688, 0.766044, -0.526541, 0, 10, 0)
+shadow_enabled = true
+directional_shadow_max_distance = 40.0
+
+[node name="Floor" type="StaticBody3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.5, 0)
+collision_mask = 0
+
+[node name="Collision" type="CollisionShape3D" parent="Floor"]
+shape = SubResource("BoxShape3D_floor")
+
+[node name="Mesh" type="MeshInstance3D" parent="Floor"]
+mesh = SubResource("BoxMesh_floor")
+
+[node name="SpawnVardheim" type="Marker3D" parent="." groups=["spawn_points"]]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 9)
+metadata/realm = "vardheim"
+
+[node name="SpawnSolmarch" type="Marker3D" parent="." groups=["spawn_points"]]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3, 0, 9)
+metadata/realm = "solmarch"
+
+[node name="Interactables" type="Node3D" parent="."]
+
+[node name="Merchant" type="Node3D" parent="Interactables"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -10.0, 0, -4)
+script = ExtResource("2_node")
+object_id = &"test_merchant"
+focus_height = 1.3
+dialogue_id = &"test_merchant"
+realm = &"vardheim"
+npc_tag = &"test_merchant"
+npc_name = "Torvald"
+role = 13
+capital = &"test_capital"
+
+[node name="Armorer" type="Node3D" parent="Interactables"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -7.5, 0, -4)
+script = ExtResource("2_node")
+object_id = &"test_armorer"
+focus_height = 1.3
+dialogue_id = &"test_armorer"
+realm = &"vardheim"
+npc_tag = &"test_armorer"
+npc_name = "Sigrun"
+role = 2
+capital = &"test_capital"
+
+[node name="Banker" type="Node3D" parent="Interactables"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -5.0, 0, -4)
+script = ExtResource("2_node")
+object_id = &"test_banker"
+focus_height = 1.3
+dialogue_id = &"test_banker"
+realm = &"vardheim"
+npc_tag = &"test_banker"
+npc_name = "Ingrid"
+role = 4
+capital = &"test_capital"
+
+[node name="Master" type="Node3D" parent="Interactables"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.5, 0, -4)
+script = ExtResource("2_node")
+object_id = &"test_master"
+focus_height = 1.3
+dialogue_id = &"test_master"
+realm = &"vardheim"
+npc_tag = &"test_master"
+npc_name = "Hedda"
+role = 5
+capital = &"test_capital"
+
+[node name="Caravan" type="Node3D" parent="Interactables"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.0, 0, -4)
+script = ExtResource("2_node")
+object_id = &"test_caravan"
+focus_height = 1.3
+dialogue_id = &"test_caravan"
+realm = &"vardheim"
+npc_tag = &"test_caravan"
+npc_name = "Gunnar"
+role = 7
+capital = &"test_capital"
+
+[node name="MentorVanguard" type="Node3D" parent="Interactables"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 2.5, 0, -4)
+script = ExtResource("2_node")
+object_id = &"test_mentor_vanguard"
+focus_height = 1.3
+dialogue_id = &"test_mentor_vanguard"
+realm = &"vardheim"
+npc_tag = &"test_mentor_vanguard"
+npc_name = "Rurik"
+role = 6
+capital = &"test_capital"
+
+[node name="MentorLinebreaker" type="Node3D" parent="Interactables"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 5.0, 0, -4)
+script = ExtResource("2_node")
+object_id = &"test_mentor_linebreaker"
+focus_height = 1.3
+dialogue_id = &"test_mentor_linebreaker"
+realm = &"vardheim"
+npc_tag = &"test_mentor_linebreaker"
+npc_name = "Ragna"
+role = 6
+capital = &"test_capital"
+
+[node name="MentorHunter" type="Node3D" parent="Interactables"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 7.5, 0, -4)
+script = ExtResource("2_node")
+object_id = &"test_mentor_hunter"
+focus_height = 1.3
+dialogue_id = &"test_mentor_hunter"
+realm = &"vardheim"
+npc_tag = &"test_mentor_hunter"
+npc_name = "Osvald"
+role = 6
+capital = &"test_capital"
+
+[node name="MentorHealer" type="Node3D" parent="Interactables"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 10.0, 0, -4)
+script = ExtResource("2_node")
+object_id = &"test_mentor_healer"
+focus_height = 1.3
+dialogue_id = &"test_mentor_healer"
+realm = &"vardheim"
+npc_tag = &"test_mentor_healer"
+npc_name = "Freya"
+role = 6
+capital = &"test_capital"

@@ -1,0 +1,78 @@
+[gd_resource type="Resource" script_class="ZoneDefinition" format=3]
+
+[ext_resource type="Script" path="res://scripts/shared/world/zone_definition.gd" id="zd"]
+[ext_resource type="Script" path="res://scripts/shared/world/zone_pass.gd" id="zp"]
+[ext_resource type="Script" path="res://scripts/shared/world/travel_point.gd" id="tp"]
+[ext_resource type="Script" path="res://scripts/shared/world/zone_budget.gd" id="zb"]
+
+[sub_resource type="Resource" id="pass_0"]
+script = ExtResource("zp")
+id = &"hrimvald_pass_grimfell"
+kind = 0
+to_zone = &"grimfell"
+to_arrival = &"from_hrimvald"
+min_level = 0
+prompt_msgid = "Cross to Grimfell"
+
+[sub_resource type="Resource" id="pass_1"]
+script = ExtResource("zp")
+id = &"hrimvald_pass_wolf_march"
+kind = 0
+to_zone = &"wolf_march"
+to_arrival = &"from_hrimvald"
+min_level = 0
+prompt_msgid = "Cross to Wolf March"
+
+[sub_resource type="Resource" id="pass_2"]
+script = ExtResource("zp")
+id = &"hrimvald_dg_oath_archive"
+kind = 3
+to_zone = &"dg_oath_archive"
+to_arrival = &"from_vardheim"
+min_level = 0
+prompt_msgid = "Enter the Oath Archive"
+
+[sub_resource type="Resource" id="pass_3"]
+script = ExtResource("zp")
+id = &"hrimvald_dg_flame_foundry"
+kind = 3
+to_zone = &"dg_flame_foundry"
+to_arrival = &"from_vardheim"
+min_level = 0
+prompt_msgid = "Enter the Flame Foundry"
+
+[sub_resource type="Resource" id="budget"]
+script = ExtResource("zb")
+max_draw_calls = 1500
+max_primitives = 2000000
+max_load_s = 5.0
+max_server_rss_mb = 512
+max_hostile_npcs = 300
+max_awake_npcs = 110
+max_generated_mb = 120
+
+
+[resource]
+script = ExtResource("zd")
+id = &"hrimvald"
+name_msgid = "Hrimvald Glacier"
+type = 1
+realm = &"vardheim"
+pvp_mode = 0
+level_min = 32
+level_max = 45
+normalized = false
+playable_size_m = Vector2(2000, 2000)
+terrain_size_m = Vector2i(2560, 2560)
+arrivals = PackedStringArray("from_grimfell", "from_wolf_march", "from_dg_oath_archive", "from_dg_flame_foundry")
+passes = Array[ExtResource("zp")]([SubResource("pass_0"), SubResource("pass_1"), SubResource("pass_2"), SubResource("pass_3")])
+travel_points = Array[ExtResource("tp")]([])
+dungeon_ids = Array[StringName]([&"dg_oath_archive", &"dg_flame_foundry"])
+fortress_ids = Array[StringName]([])
+admitted_realms = Array[StringName]([])
+max_players_per_channel = 48
+max_channels = 4
+instanced = false
+day_night = true
+world_map_anchor = Vector2(0.5, 0.31)
+budget = SubResource("budget")
