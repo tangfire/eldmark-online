@@ -826,12 +826,12 @@ func test_hello_roundtrip_and_layout() -> void:
 	# Long texts are truncated to their maximum without splitting characters.
 	var long_hello := NetMessages.Hello.new()
 	long_hello.display_name = "ñ".repeat(40)
-	long_hello.ticket.resize(300)
+	long_hello.ticket.resize(500)
 	var long_decoded: NetMessages.Hello = NetMessages.Hello.decode(long_hello.encode())
 	if assert_not_null(long_decoded, "decode of a HELLO with long texts"):
 		assert_eq(long_decoded.display_name, "ñ".repeat(24), "48 B are 24 characters of 2 B")
 		assert_eq(long_decoded.ticket.size(), NetProtocol.MAX_TICKET_BYTES,
-				"ticket truncated to 256")
+				"ticket truncated to MAX_TICKET_BYTES")
 	long_hello.display_name = "ñ".repeat(23) + "€"
 	assert_eq(NetMessages.Hello.decode(long_hello.encode()).display_name, "ñ".repeat(23),
 			"the 3 B character that does not fit is dropped whole")
@@ -1866,7 +1866,7 @@ func test_malformed_messages_return_null() -> void:
 
 
 func test_malformed_lengths_and_counters_return_null() -> void:
-	# HELLO: name_len > 48, ticket_len > 256 and lengths that do not add up.
+	# HELLO: name_len > 48, ticket_len > MAX_TICKET_BYTES and lengths that do not add up.
 	var hello_bytes: PackedByteArray = _sample_hello().encode()
 	var name_len: int = hello_bytes.decode_u8(20)
 	var bad_name: PackedByteArray = hello_bytes.duplicate()
@@ -1877,10 +1877,11 @@ func test_malformed_lengths_and_counters_return_null() -> void:
 	var bad_ticket: PackedByteArray = hello_bytes.duplicate()
 	bad_ticket.encode_u16(21 + name_len, 6)
 	assert_null(NetMessages.Hello.decode(bad_ticket), "ticket_len that does not add up")
+	var over_cap: int = NetProtocol.MAX_TICKET_BYTES + 1
 	var huge_ticket := NetMessages.Hello.new().encode()
-	huge_ticket.resize(23 + 257)
-	huge_ticket.encode_u16(21, 257)
-	assert_null(NetMessages.Hello.decode(huge_ticket), "ticket_len > 256")
+	huge_ticket.resize(23 + over_cap)
+	huge_ticket.encode_u16(21, over_cap)
+	assert_null(NetMessages.Hello.decode(huge_ticket), "ticket_len > MAX_TICKET_BYTES")
 	var no_magic: PackedByteArray = hello_bytes.duplicate()
 	no_magic.encode_u32(0, 0x12345678)
 	assert_null(NetMessages.Hello.decode(no_magic), "wrong magic")

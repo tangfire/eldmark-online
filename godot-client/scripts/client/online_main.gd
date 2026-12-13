@@ -450,10 +450,17 @@ func _begin_session() -> void:
 			" [bot, semilla %d]" % config.bot_seed if _is_bot() else ""])
 	_show_connecting()
 	_start_client()
+	# Graphical E2E driver (m3): injects input, observes the wire, reports.
+	if config != null and not config.e2e_role.is_empty() 			and get_node_or_null("E2EDriver") == null:
+		var driver := E2EDriver.new()
+		driver.name = "E2EDriver"
+		add_child(driver)
+		driver.begin(config, self)
 
 
 func _create_session_nodes() -> void:
-	_transport = NetTransport.new()
+	# Go Zone path: UDP transport speaking the Go protocol (Nakama ticket in hand).
+	_transport = GoZoneTransport.new() if config != null and config.use_go_zone 			else NetTransport.new()
 	_transport.name = "NetTransport"
 	add_child(_transport)
 	_controller = LocalPlayerController.new()

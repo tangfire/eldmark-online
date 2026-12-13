@@ -421,6 +421,9 @@ func start(config: ClientConfig, transport: NetTransport,
 	_config = config
 	_transport = transport
 	_controller = controller
+	# The Go Zone does not replicate prev_buttons/last_input_tick (pure input
+	# history): the prediction keeps them from its own ring.
+	_prediction.preserve_input_history = transport is GoZoneTransport
 	_controller.auto_step = false
 	_sim_hash = _compute_sim_hash()
 	_cheater = _make_cheater(config)

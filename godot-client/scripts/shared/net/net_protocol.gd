@@ -70,7 +70,9 @@ const VALID_BUTTONS: int = (1 << 13) - 1
 const MAX_NAME_BYTES: int = 48
 const MIN_NAME_CHARS: int = 3
 const MAX_NAME_CHARS: int = 24
-const MAX_TICKET_BYTES: int = 256
+## 384: the Go Zone's HMAC tickets (Nakama join_zone) are ~280-300 B, longer
+## than the original platform's 52 B ticket.
+const MAX_TICKET_BYTES: int = 384
 const MAX_ZONE_ID_BYTES: int = 32
 ## Maximum bytes of the (ASCII) id of a structure's definition in its ENTITY_SPAWN.
 const MAX_DEFINITION_ID_BYTES: int = 32

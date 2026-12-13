@@ -41,6 +41,15 @@ func _ready() -> void:
 			BotSwarm.config = config
 			_change_scene(SWARM_SCENE)
 		ClientConfig.Mode.ONLINE, ClientConfig.Mode.BOT, ClientConfig.Mode.LOCAL:
+			# --nakama: device login + join_zone before the realtime scene; the
+			# zone endpoint and ticket arrive from the Go Zone control plane.
+			if config.use_go_zone and config.auto_enter:
+				var join_error: String = await NakamaFlow.join(config, self)
+				if not join_error.is_empty():
+					push_error("[Eldmark] %s" % join_error)
+					FrontMain.config = config
+					_change_scene(FRONT_MAIN_SCENE)
+					return
 			# --local: OnlineMain first reuses or launches the local server (LocalServerLauncher,
 			# docs/networking.md 1.4) and points the client at its port.
 			OnlineMain.config = config

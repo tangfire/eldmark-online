@@ -136,6 +136,27 @@ var warnings: PackedStringArray = PackedStringArray()
 ## modes); in [constant Mode.TITLE] it is never empty (without the option, the
 ## [constant PLATFORM_URL_SETTING] setting).
 var platform_url: String = ""
+
+## Nakama HTTP address ([code]host:port[/code]) of the Go Zone control plane;
+## empty keeps the original platform flow. With it the client authenticates a
+## device, calls the [code]join_zone[/code] RPC and connects the realtime
+## socket to the Go Dedicated Zone ([GoZoneTransport]).
+var nakama_address: String = ""
+## Device id for Nakama device authentication (a stable random id when empty).
+var device_id: String = ""
+## After a successful Nakama join_zone, enter the world without UI clicks.
+var auto_enter: bool = false
+## true when realtime goes to the Go Dedicated Zone instead of ENet (set by --nakama).
+var use_go_zone: bool = false
+## E2E driver role ("attacker" or "observer") for the Go Zone graphical
+## acceptance run; empty = no driver (normal play).
+var e2e_role: String = ""
+## Absolute path of the JSON report the E2E driver writes.
+var e2e_report: String = ""
+## Absolute directory for the E2E driver screenshots (empty = no screenshots).
+var e2e_shots: String = ""
+## Display name of the peer the observer watches ("" = any remote player).
+var e2e_peer_name: String = ""
 ## Email the bot logs in with ([code]--login=<email>[/code]).
 var login: String = ""
 ## File with the bot's password ([code]--password-file=<path>[/code]): never on the command line.
@@ -239,6 +260,20 @@ static func from_args(args: PackedStringArray, exported: bool = false) -> Client
 		config.mode = Mode.ONLINE
 	elif config.title or not config.platform_url.is_empty() or exported:
 		config.mode = Mode.TITLE
+	# Nakama + Go Zone control plane: the zone address arrives from join_zone,
+	# so no --connect is required.
+	config.nakama_address = _string_option(args, "--nakama=")
+	config.device_id = _string_option(args, "--device-id=")
+	config.e2e_role = _string_option(args, "--e2e=").to_lower()
+	config.e2e_report = _string_option(args, "--e2e-report=")
+	config.e2e_shots = _string_option(args, "--e2e-shots=")
+	config.e2e_peer_name = _string_option(args, "--e2e-peer-name=")
+	if not config.nakama_address.is_empty():
+		config.use_go_zone = true
+		config.auto_enter = true
+		config.mode = Mode.ONLINE
+	if args.has("--auto-enter"):
+		config.auto_enter = true
 	if config.mode == Mode.TITLE and config.platform_url.is_empty():
 		config.platform_url = default_platform_url()
 	return config

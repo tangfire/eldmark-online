@@ -1,0 +1,346 @@
+class_name GoProtocol
+extends RefCounted
+## GDScript codec for the Eldmark Online Go Zone protocol DRAFT v1.
+##
+## Byte-for-byte port of tickfire/protocol (github.com/tangfire/tickfire): 26-byte
+## little-endian header, AUTH/WELCOME/REJECT/INPUT_BATCH/SNAPSHOT/EVENT/EVENT_ACK/
+## READY/LEAVE/PING/PONG. The GoZoneTransport uses it to talk to the Go Dedicated
+## Zone and translates to/from the original NetMessages formats for NetClient.
+## Any layout change must be mirrored in the Go package and covered by both test
+## suites (golden vectors live in each repo).
+
+const MAGIC: int = 0x5A45
+const VERSION: int = 1
+const HEADER_SIZE: int = 26
+const MAX_DATAGRAM: int = 1200
+const INPUT_RECORD_SIZE: int = 12
+
+# Message types.
+const MSG_AUTH: int = 0x01
+const MSG_WELCOME: int = 0x02
+const MSG_REJECT: int = 0x03
+const MSG_INPUT_BATCH: int = 0x10
+const MSG_SNAPSHOT: int = 0x11
+const MSG_EVENT: int = 0x12
+const MSG_EVENT_ACK: int = 0x13
+const MSG_READY: int = 0x20
+const MSG_LEAVE: int = 0x21
+const MSG_PING: int = 0x30
+const MSG_PONG: int = 0x31
+
+# Reject codes (protocol.go).
+const REJECT_BAD_TICKET: int = 1
+const REJECT_EXPIRED: int = 2
+const REJECT_REPLAY: int = 3
+const REJECT_WRONG_ZONE: int = 4
+const REJECT_VERSION: int = 5
+const REJECT_DUPLICATE: int = 6
+const REJECT_FULL: int = 7
+const REJECT_PROTOCOL_ERR: int = 8
+const REJECT_RATE_LIMIT: int = 9
+
+# Snapshot own-state flags.
+const STATE_GROUNDED: int = 1 << 0
+const STATE_SPRINT: int = 1 << 1
+const STATE_DEAD: int = 1 << 2
+
+# Entity record flags (wire flags of our records: bit0 dead, bit1 player).
+const ENT_FLAG_DEAD: int = 1 << 0
+const ENT_FLAG_PLAYER: int = 1 << 1
+
+# Event kinds.
+const EVENT_HIT: int = 1
+const EVENT_DEATH: int = 2
+const EVENT_KILL: int = 3
+const EVENT_RESPAWN: int = 4
+const EVENT_SPAWN: int = 0x20
+const EVENT_DESPAWN: int = 0x21
+
+# Despawn reasons.
+const DESPAWN_LEAVE: int = 0
+const DESPAWN_KICK: int = 1
+
+const SIM_VERSION: int = 1
+
+
+## Writes the fixed header for `msg_type` into `out` and returns the new size.
+static func write_header(out: PackedByteArray, msg_type: int, session_id: int,
+		sequence: int, ack: int) -> int:
+	var base: int = out.size()
+	out.resize(base + HEADER_SIZE)
+	out.encode_u16(base + 0, MAGIC)
+	out.encode_u8(base + 2, VERSION)
+	out.encode_u8(base + 3, msg_type)
+	out.encode_u16(base + 4, 0) # flags
+	out.encode_u64(base + 6, session_id)
+	out.encode_u32(base + 14, sequence)
+	out.encode_u32(base + 18, ack)
+	out.encode_u32(base + 22, 0) # ackBits
+	return base + HEADER_SIZE
+
+
+## Parses and validates the fixed header. Returns {} on any error.
+static func read_header(b: PackedByteArray) -> Dictionary:
+	if b.size() < HEADER_SIZE or b.size() > MAX_DATAGRAM:
+		return {}
+	if b.decode_u16(0) != MAGIC:
+		return {}
+	if b.decode_u8(2) != VERSION:
+		return {}
+	return {
+		"type": b.decode_u8(3),
+		"flags": b.decode_u16(4),
+		"session_id": b.decode_u64(6),
+		"sequence": b.decode_u32(14),
+		"ack": b.decode_u32(18),
+	}
+
+
+# PackedByteArray.encode_* writes into EXISTING bytes: these helpers append.
+static func _app_u8(out: PackedByteArray, v: int) -> void:
+	var at: int = out.size()
+	out.resize(at + 1)
+	out.encode_u8(at, v)
+
+
+static func _app_u16(out: PackedByteArray, v: int) -> void:
+	var at: int = out.size()
+	out.resize(at + 2)
+	out.encode_u16(at, v)
+
+
+static func _app_s16(out: PackedByteArray, v: int) -> void:
+	var at: int = out.size()
+	out.resize(at + 2)
+	out.encode_s16(at, v)
+
+
+static func _app_u32(out: PackedByteArray, v: int) -> void:
+	var at: int = out.size()
+	out.resize(at + 4)
+	out.encode_u32(at, v)
+
+
+static func _app_u64(out: PackedByteArray, v: int) -> void:
+	var at: int = out.size()
+	out.resize(at + 8)
+	out.encode_u64(at, v)
+
+
+## CLIENT_AUTH payload: u16 ticketLen, ticket, u64 clientNonce.
+static func encode_auth(ticket: PackedByteArray, nonce: int) -> PackedByteArray:
+	var out := PackedByteArray()
+	write_header(out, MSG_AUTH, 0, 0, 0)
+	_app_u16(out, ticket.size())
+	out.append_array(ticket)
+	_app_u64(out, nonce)
+	return out
+
+
+## SERVER_WELCOME payload -> Dictionary (server_tick, sim_version, net_id, spawn, zone, name).
+static func decode_welcome(b: PackedByteArray) -> Dictionary:
+	var off: int = HEADER_SIZE
+	if b.size() < off + 4 + 4 + 4 + 16:
+		return {}
+	var out := {
+		"server_tick": b.decode_u32(off), "sim_version": b.decode_u32(off + 4),
+		"net_id": b.decode_u32(off + 8),
+		"spawn_x": b.decode_float(off + 12), "spawn_y": b.decode_float(off + 16),
+		"spawn_z": b.decode_float(off + 20), "yaw": b.decode_float(off + 24),
+	}
+	off += 28
+	if b.size() < off + 2:
+		return {}
+	var zone_len: int = b.decode_u16(off)
+	off += 2
+	if b.size() < off + zone_len + 2:
+		return {}
+	out["zone_id"] = b.slice(off, off + zone_len).get_string_from_utf8()
+	off += zone_len
+	var name_len: int = b.decode_u16(off)
+	off += 2
+	if b.size() < off + name_len:
+		return {}
+	out["name"] = b.slice(off, off + name_len).get_string_from_utf8()
+	return out
+
+
+## SERVER_REJECT payload -> {code, reason}.
+static func decode_reject(b: PackedByteArray) -> Dictionary:
+	var off: int = HEADER_SIZE
+	if b.size() < off + 1 + 2:
+		return {}
+	var code: int = b.decode_u8(off)
+	var len: int = b.decode_u16(off + 1)
+	off += 3
+	if b.size() < off + len:
+		return {}
+	return {"code": code, "reason": b.slice(off, off + len).get_string_from_utf8()}
+
+
+## INPUT_BATCH: ackSnapshotTick u32, viewOffsetQ i16, count u8, count x PlayerInput (12 B).
+static func encode_input_batch(ack_snapshot_tick: int, view_offset_q: int,
+		inputs: Array) -> PackedByteArray:
+	var out := PackedByteArray()
+	write_header(out, MSG_INPUT_BATCH, 0, 0, 0)
+	_app_u32(out, ack_snapshot_tick)
+	_app_s16(out, view_offset_q)
+	_app_u8(out, inputs.size())
+	for input: Dictionary in inputs:
+		_app_u32(out, input["tick"])
+		var at: int = out.size()
+		out.resize(at + 1)
+		out.encode_s8(at, int(input["move_x"]))
+		at = out.size()
+		out.resize(at + 1)
+		out.encode_s8(at, int(input["move_y"]))
+		_app_u16(out, int(input["yaw"]))
+		_app_s16(out, int(input["pitch"]))
+		_app_u16(out, int(input["buttons"]))
+	return out
+
+
+
+## Rewrites seq/session/ack of an encoded datagram (called by the transport).
+static func stamp_header(b: PackedByteArray, session_id: int, sequence: int, ack: int) -> void:
+	b.encode_u64(6, session_id)
+	b.encode_u32(14, sequence)
+	b.encode_u32(18, ack)
+
+
+## SNAPSHOT -> Dictionary:
+## {server_tick, input_ack_tick, input_margin, substitutions, own: {...}, entities: [...]}
+static func decode_snapshot(b: PackedByteArray) -> Dictionary:
+	var off: int = HEADER_SIZE
+	if b.size() < off + 4 + 4 + 1 + 2 + 1:
+		return {}
+	var out := {
+		"server_tick": b.decode_u32(off), "input_ack_tick": b.decode_u32(off + 4),
+		"input_margin": int(b.decode_s8(off + 8)), "substitutions": b.decode_u16(off + 9),
+	}
+	off += 11
+	var flags: int = b.decode_u8(off)
+	off += 1
+	var own := {}
+	# OwnState: x,y,z,vx,vy,vz f32(24) yaw u16 pitch s16 flags u8 action u8
+	# actionTick u32 combo u8 health u16 maxHealth u16 coyote u8 jump u8 respawn u32
+	if b.size() < off + 24 + 2 + 2 + 1 + 1 + 4 + 1 + 2 + 2 + 1 + 1 + 4:
+		return {}
+	own["x"] = b.decode_float(off)
+	own["y"] = b.decode_float(off + 4)
+	own["z"] = b.decode_float(off + 8)
+	own["vx"] = b.decode_float(off + 12)
+	own["vy"] = b.decode_float(off + 16)
+	own["vz"] = b.decode_float(off + 20)
+	own["yaw"] = b.decode_u16(off + 24)
+	own["pitch"] = int(b.decode_s16(off + 26))
+	own["flags"] = b.decode_u8(off + 28)
+	own["action"] = b.decode_u8(off + 29)
+	own["action_tick"] = b.decode_u32(off + 30)
+	own["combo_step"] = b.decode_u8(off + 34)
+	own["health"] = b.decode_u16(off + 35)
+	own["max_health"] = b.decode_u16(off + 37)
+	own["coyote"] = b.decode_u8(off + 39)
+	own["jump_buffer"] = b.decode_u8(off + 40)
+	own["respawn_tick"] = b.decode_u32(off + 41)
+	off += 45
+	out["flags"] = flags
+	out["own"] = own
+	var count: int = b.decode_u8(off)
+	off += 1
+	if b.size() != off + count * 20:
+		return {}
+	var entities: Array = []
+	for i in count:
+		entities.append({
+			"net_id": b.decode_u16(off), "x": b.decode_float(off + 2),
+			"y": b.decode_float(off + 6), "z": b.decode_float(off + 10),
+			"yaw": b.decode_u16(off + 14), "health": b.decode_u16(off + 16),
+			"flags": b.decode_u8(off + 18), "action": b.decode_u8(off + 19),
+		})
+		off += 20
+	out["entities"] = entities
+	return out
+
+
+## EVENT -> Dictionary {seq, tick, kind, ...fields per kind}.
+static func decode_event(b: PackedByteArray) -> Dictionary:
+	var off: int = HEADER_SIZE
+	if b.size() < off + 4 + 4 + 1:
+		return {}
+	var out := {"seq": b.decode_u32(off), "tick": b.decode_u32(off + 4),
+		"kind": b.decode_u8(off + 8)}
+	off += 9
+	match out["kind"]:
+		EVENT_HIT:
+			if b.size() < off + 2 + 2 + 2 + 1 + 1 + 4:
+				return {}
+			out["attacker"] = b.decode_u16(off)
+			out["target"] = b.decode_u16(off + 2)
+			out["amount"] = b.decode_u16(off + 4)
+			out["damage_type"] = b.decode_u8(off + 6)
+			out["hit_flags"] = b.decode_u8(off + 7)
+			out["attack_id"] = b.decode_u32(off + 8)
+		EVENT_DEATH, EVENT_KILL:
+			if b.size() < off + 4:
+				return {}
+			out["target"] = b.decode_u16(off)
+			out["killer"] = b.decode_u16(off + 2)
+		EVENT_RESPAWN:
+			if b.size() < off + 2:
+				return {}
+			out["target"] = b.decode_u16(off)
+		EVENT_SPAWN:
+			if b.size() < off + 2 + 2:
+				return {}
+			out["target"] = b.decode_u16(off)
+			var name_len: int = b.decode_u16(off + 2)
+			off += 4
+			if b.size() < off + name_len + 16 + 2:
+				return {}
+			out["name"] = b.slice(off, off + name_len).get_string_from_utf8()
+			off += name_len
+			out["x"] = b.decode_float(off)
+			out["y"] = b.decode_float(off + 4)
+			out["z"] = b.decode_float(off + 8)
+			out["yaw"] = b.decode_float(off + 12)
+			out["max_health"] = b.decode_u16(off + 16)
+		EVENT_DESPAWN:
+			if b.size() < off + 3:
+				return {}
+			out["target"] = b.decode_u16(off)
+			out["reason"] = b.decode_u8(off + 2)
+		_:
+			return {}
+	return out
+
+
+## EVENT_ACK payload.
+static func encode_event_ack(seq: int) -> PackedByteArray:
+	var out := PackedByteArray()
+	write_header(out, MSG_EVENT_ACK, 0, 0, 0)
+	_app_u32(out, seq)
+	return out
+
+
+## Empty-payload message (READY / LEAVE).
+static func encode_empty(msg_type: int) -> PackedByteArray:
+	var out := PackedByteArray()
+	write_header(out, msg_type, 0, 0, 0)
+	return out
+
+
+## PING payload: u64 clientTime.
+static func encode_ping(client_time: int) -> PackedByteArray:
+	var out := PackedByteArray()
+	write_header(out, MSG_PING, 0, 0, 0)
+	_app_u64(out, client_time)
+	return out
+
+
+## PONG payload -> {client_time, server_tick}.
+static func decode_pong(b: PackedByteArray) -> Dictionary:
+	var off: int = HEADER_SIZE
+	if b.size() < off + 12:
+		return {}
+	return {"client_time": b.decode_u64(off), "server_tick": b.decode_u32(off + 8)}

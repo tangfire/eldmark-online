@@ -158,6 +158,15 @@ func step() -> PlayerInput:
 	return input
 
 
+## When true (Go Zone path), the input-history fields of the server state
+## (prev_buttons, last_input_tick and the held-button levels of combat_flags)
+## are taken from the predicted ring instead of the wire: the Go zone does not
+## replicate them, and they only depend on the inputs this client already sent.
+var preserve_input_history: bool = false
+
+## Bits 3-5 of CombatState.combat_flags: DODGE/BLOCK/PRIMARY held last tick.
+const _HELD_FLAGS_MASK: int = (1 << 3) | (1 << 4) | (1 << 5)
+
 ## Compares the own state the server sends for [param server_tick] with the predicted one and, if
 ## they differ, restores it and replays the inputs up to the last predicted tick. [param teleported]
 ## indicates that the teleport counter changed: then it is never smoothed. Returns a
@@ -175,6 +184,13 @@ func on_server_state(server_tick: int, state: PlayerState, teleported: bool) -> 
 		return Result.MATCH
 
 	var before: Vector3 = _character.global_position
+	if preserve_input_history:
+		var ring_state: PlayerState = _states[_slot(server_tick)]
+		if ring_state != null and _state_ticks[_slot(server_tick)] == server_tick:
+			state.prev_buttons = ring_state.prev_buttons
+			state.last_input_tick = ring_state.last_input_tick
+			state.combat.primary_held = ring_state.combat.primary_held
+			state.combat.combat_flags = (state.combat.combat_flags & ~_HELD_FLAGS_MASK) 					| (ring_state.combat.combat_flags & _HELD_FLAGS_MASK)
 	_character.set_state(state)
 	_states[_slot(server_tick)] = state.duplicate_state()
 	_replay_from(server_tick)
