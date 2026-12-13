@@ -92,3 +92,24 @@ func TestNonceCacheRejectsReplay(t *testing.T) {
 		t.Fatalf("expired nonce reuse: %v", err)
 	}
 }
+
+// TestGoldenVectorFromNakama pins the exact ticket the Nakama control plane
+// signs (nakama-server/zone_rpc_test.go holds the same vector). If either
+// side changes the claim encoding, one of the two suites fails.
+func TestGoldenVectorFromNakama(t *testing.T) {
+	const golden = "eyJ1aWQiOiJ1c2VyLTEiLCJjaWQiOiJjaGFyLTEiLCJuYW1lIjoiQW5hIiwiem9uZSI6InZhZG9fZ3JpcyIsImlhdCI6MTcwMDAwMDAwMCwiZXhwIjoxNzAwMDAwMDMwLCJuIjoiZ29sZGVuLW5vbmNlLTAwMDEiLCJwdiI6MX0.iDb3yBU2rNN3VaDp0mrtTwUVShLwMDg0clI6vnvYTuA"
+	key := []byte("golden-ticket-key-0123456789")
+	now := time.Unix(1700000010, 0)
+	c, err := Verify(golden, key, now, "vado_gris")
+	if err != nil {
+		t.Fatalf("golden ticket rejected: %v", err)
+	}
+	if c.UserID != "user-1" || c.CharacterID != "char-1" || c.CharacterName != "Ana" ||
+		c.Nonce != "golden-nonce-0001" || c.Protocol != 1 {
+		t.Fatalf("claims mismatch: %+v", c)
+	}
+	// Wrong key must still fail.
+	if _, err := Verify(golden, []byte("other"), now, "vado_gris"); err != ErrSignature {
+		t.Fatalf("wrong key err = %v", err)
+	}
+}
