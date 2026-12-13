@@ -16,9 +16,32 @@
 - `go-zone-server/`：已实现并通过测试的 Go Dedicated Zone —— 固定 60Hz Tick、UDP 协议、
   移动、近战三段连段、命中伤害、死亡/重生、HMAC 票据验签/防重放；含双客户端真实 UDP
   端到端测试。运行方式见 go-zone-server/README.md。
-- `nakama-server/`：Nakama Go 模板已克隆；登录/Zone 分配/票据签发 RPC 尚未实现（下一阶段）。
+- `nakama-server/`：Nakama Go 模板 + `join_zone` RPC（登录后返回 Go Zone endpoint 与
+  30 秒 HMAC 票据）。已通过真实链路冒烟：device 登录 → RPC 签票 → Go Zone 验票 → WELCOME。
+  端口按工作区约定：HTTP 8450 / realtime 8449 / console 8451。
 - Godot 客户端的 GoZoneTransport 接入尚未实现。
 - 上游基线完整保留于根目录 eldmark-original/（只读）。
+
+## 启动（控制面 + Zone）
+
+```bash
+# 1. Nakama（需要 Docker；ZONE_TICKET_KEY 必填，须与 Go Zone 一致）
+cd nakama-server
+ZONE_TICKET_KEY='dev-zone-ticket-key' docker compose up -d --build
+
+# 2. Go Zone
+cd ../go-zone-server
+ZONE_TICKET_KEY='dev-zone-ticket-key' go run ./cmd/go-zone
+
+# 3. 取票并验证（Nakama server key 默认 defaultkey）
+# curl -s -X POST 'http://127.0.0.1:8450/v2/account/authenticate/device?create=true' \
+#   -H 'Authorization: Basic ZGVmYXVsdGtleTo=' -H 'Content-Type: application/json' \
+#   -d '{"id":"dev-device"}'   # 取 token
+# curl -s -X POST 'http://127.0.0.1:8450/v2/rpc/join_zone' \
+#   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+#   -d '"{\"character_id\":\"char-1\",\"character_name\":\"Ana\"}"'   # 取 ticket
+go run ./cmd/ticket-verify -key "$ZONE_TICKET_KEY" -connect 127.0.0.1:24700 "$TICKET"
+```
 
 
 
