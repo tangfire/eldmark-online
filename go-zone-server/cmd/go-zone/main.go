@@ -17,6 +17,7 @@ import (
 
 	"github.com/tangfire/eldmark-online/go-zone-server/internal/auth"
 	"github.com/tangfire/eldmark-online/go-zone-server/internal/game"
+	"github.com/tangfire/eldmark-online/go-zone-server/internal/impair"
 	"github.com/tangfire/tickfire/transport"
 	"github.com/tangfire/tickfire/zone"
 )
@@ -30,6 +31,10 @@ func main() {
 		metrics    = flag.String("metrics", "127.0.0.1:24701", "HTTP metrics listen address (empty to disable)")
 		maxPlayers = flag.Int("max-players", 32, "maximum concurrent sessions")
 		dummy      = flag.Bool("dummy", true, "spawn a training dummy")
+		impairRTT  = flag.Duration("impair-rtt", 0, "inject this round-trip delay (e.g. 100ms)")
+		impairLoss = flag.Float64("impair-loss", 0, "drop probability per packet per direction [0,1)")
+		impairDup  = flag.Float64("impair-dup", 0, "duplicate probability per packet per direction [0,1)")
+		impairSeed = flag.Int64("impair-seed", 1, "impairment RNG seed")
 	)
 	flag.Parse()
 
@@ -45,11 +50,18 @@ func main() {
 		log.Error("listen failed", "addr", *addr, "err", err)
 		os.Exit(1)
 	}
+	var wire transport.Transport = tx
+	impairCfg := impair.Config{RTT: *impairRTT, Loss: *impairLoss, Dup: *impairDup, Seed: *impairSeed}
+	if impairCfg.Enabled() {
+		wire = impair.Wrap(tx, impairCfg)
+		log.Info("impairment inyectada", "rtt", impairCfg.RTT.String(),
+			"loss", impairCfg.Loss, "dup", impairCfg.Dup, "seed", impairCfg.Seed)
+	}
 
 	metricsSet := zone.NewMetrics()
 	world := game.NewWorld(game.DefaultArena())
 	if *dummy {
-		world.SpawnDummy(game.Vec3{X: 0, Y: 0, Z: -6}, 0)
+		world.SpawnDummy(game.Vec3{X: 0, Y: 0, Z: -6}, 0, 0)
 	}
 	adapter := game.NewAdapter(world, []game.SpawnPoint{
 		{Pos: game.Vec3{X: 0, Y: 0, Z: -4}, Yaw: 0},            // faces the dummy
@@ -64,10 +76,10 @@ func main() {
 		Verifier:    auth.NewVerifier([]byte(*ticketKey), *zoneID),
 		Metrics:     metricsSet,
 		Logger:      log,
-	}, adapter, tx)
+	}, adapter, wire)
 
 	stop := make(chan struct{})
-	go zone.ReadLoop(tx, actor, stop)
+	go zone.ReadLoop(wire, actor, stop)
 	go actor.Run(stop)
 
 	if *metrics != "" {
@@ -104,6 +116,10 @@ func main() {
 			fmt.Fprintf(w, "tickfire_transport_bytes_out %d\n", tx.Stats().BytesOut)
 			fmt.Fprintf(w, "tickfire_transport_packets_in %d\n", tx.Stats().PacketsIn)
 			fmt.Fprintf(w, "tickfire_transport_packets_out %d\n", tx.Stats().PacketsOut)
+			fmt.Fprintf(w, "game_attacks_started %d\n", adapter.World().AttacksStarted)
+			fmt.Fprintf(w, "game_hits_resolved %d\n", adapter.World().HitsResolved)
+			fmt.Fprintf(w, "game_hits_rejected %d\n", adapter.World().HitsRejected)
+			fmt.Fprintf(w, "game_deaths %d\n", adapter.World().Deaths)
 		})
 		srv := &http.Server{Addr: *metrics, Handler: mux}
 		go func() {

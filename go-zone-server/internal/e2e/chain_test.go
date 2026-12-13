@@ -25,8 +25,9 @@ func join(t *testing.T, fx *zoneFixture, characterID, name string) (*bot, protoc
 	if err := b.ready(); err != nil {
 		t.Fatal(err)
 	}
-	// The own spawn event gives the assigned net id.
-	spawn, err := b.waitEvent(protocol.EventSpawn, 0, 2*time.Second)
+	// The own spawn event (matched by character name; the join also carries a
+	// backlog of entities that spawned earlier) gives the assigned net id.
+	spawn, err := b.waitSpawnNamed(name, 2*time.Second)
 	if err != nil {
 		t.Fatalf("%s spawn event: %v", name, err)
 	}
@@ -57,7 +58,11 @@ func sendUntil(t *testing.T, b *bot, deadline time.Time, buttons uint16, moveY i
 			time.Sleep(5 * time.Millisecond)
 			continue
 		}
-		tick := snapTick + 1
+		lead := b.inputLead
+		if lead < 1 {
+			lead = 1
+		}
+		tick := snapTick + uint32(lead)
 		inputs := []protocol.Input{{Tick: tick, MoveY: moveY, Buttons: buttons}}
 		if prevTick > 0 && prevTick < tick {
 			// Redundant copy of the previous tick (loss protection); the

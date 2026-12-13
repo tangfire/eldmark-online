@@ -52,8 +52,11 @@ type EventBody struct {
 
 // Entity is one replicated body in the zone.
 type Entity struct {
-	NetID       uint16
-	Type        EntityType
+	NetID uint16
+	Type  EntityType
+	// SpawnTick is the tick the entity appeared at; re-announcements reuse it
+	// so receivers can deduplicate (RemoteWorld ignores equal spawn ticks).
+	SpawnTick   uint32
 	Name        string
 	Char        CharState
 	Combat      *CombatState
@@ -113,10 +116,11 @@ type World struct {
 	pending []EventBody
 
 	// Counters surfaced through metrics.
-	HitsResolved uint64
-	HitsRejected uint64
-	Deaths       uint64
-	Respawns     uint64
+	AttacksStarted uint64
+	HitsResolved   uint64
+	HitsRejected   uint64
+	Deaths         uint64
+	Respawns       uint64
 }
 
 // NewWorld creates an empty world.
@@ -154,40 +158,34 @@ func (w *World) add(e *Entity) *Entity {
 }
 
 // SpawnPlayer adds a player body at pos facing yaw.
-func (w *World) SpawnPlayer(name string, pos Vec3, yaw float64) *Entity {
+func (w *World) SpawnPlayer(name string, pos Vec3, yaw float64, spawnTick uint32) *Entity {
 	id := w.NextNetID
 	w.NextNetID++
 	e := &Entity{
-		NetID: id, Type: EntityPlayer, Name: name,
+		NetID: id, Type: EntityPlayer, Name: name, SpawnTick: spawnTick,
 		Char:   CharState{Pos: pos, Yaw: yaw, Grounded: pos.Y <= 0},
 		Combat: NewCombatState(),
 		Health: 100, MaxHealth: 100,
 		SpawnPos: pos, SpawnYaw: yaw,
 	}
 	w.add(e)
-	w.emit(EventBody{
-		Kind: protocol.EventSpawn, Target: id, Name: name,
-		X: pos.X, Y: pos.Y, Z: pos.Z, Yaw: yaw, MaxHealth: 100,
-	})
+	w.emitSpawn(e)
 	return e
 }
 
 // SpawnDummy adds an immortal training dummy (still mode, neutral side).
-func (w *World) SpawnDummy(pos Vec3, yaw float64) *Entity {
+func (w *World) SpawnDummy(pos Vec3, yaw float64, spawnTick uint32) *Entity {
 	id := w.NextNetID
 	w.NextNetID++
 	e := &Entity{
-		NetID: id, Type: EntityDummy, Name: "training_dummy",
+		NetID: id, Type: EntityDummy, Name: "training_dummy", SpawnTick: spawnTick,
 		Char:   CharState{Pos: pos, Yaw: yaw, Grounded: true},
 		Combat: NewCombatState(),
 		Health: 300, MaxHealth: 300,
 		SpawnPos: pos, SpawnYaw: yaw,
 	}
 	w.add(e)
-	w.emit(EventBody{
-		Kind: protocol.EventSpawn, Target: id, Name: "training_dummy",
-		X: pos.X, Y: pos.Y, Z: pos.Z, Yaw: yaw, MaxHealth: 300,
-	})
+	w.emitSpawn(e)
 	return e
 }
 
@@ -209,6 +207,25 @@ func (w *World) RemoveEntity(netID uint16, reason uint8) {
 
 func (w *World) emit(e EventBody) {
 	w.pending = append(w.pending, e)
+}
+
+// emitSpawn queues the SPAWN of an entity with its ORIGINAL spawn tick, so a
+// re-announcement deduplicates on the receiver (equal spawn tick = repeat).
+func (w *World) emitSpawn(e *Entity) {
+	w.pending = append(w.pending, EventBody{
+		Kind: protocol.EventSpawn, Target: e.NetID, Name: e.Name,
+		Tick: e.SpawnTick,
+		X:    e.Char.Pos.X, Y: e.Char.Pos.Y, Z: e.Char.Pos.Z,
+		Yaw: e.Char.Yaw, MaxHealth: uint16(e.MaxHealth),
+	})
+}
+
+// AnnounceExisting queues SPAWN events for every entity already in the world:
+// what a late joiner must learn about bodies that spawned before it arrived.
+func (w *World) AnnounceExisting() {
+	for _, e := range w.Entities() {
+		w.emitSpawn(e)
+	}
 }
 
 // DrainEvents returns and clears the pending event bodies.
@@ -235,6 +252,9 @@ func (w *World) Step(tick uint32, inputs map[uint16]Input) {
 			in = Input{Tick: tick}
 		}
 		action := e.Combat.Step(in, e.Char.Grounded, tick, e.Char.PrevButtons)
+		if e.Combat.Action == ActionLight && e.Combat.ActionTick == tick {
+			w.AttacksStarted++
+		}
 		e.Char.Simulate(in, action, w.Arena)
 		e.LastPitch = in.Pitch
 	}

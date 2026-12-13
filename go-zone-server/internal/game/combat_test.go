@@ -45,8 +45,8 @@ func TestSectorHeightWindow(t *testing.T) {
 }
 
 func spawnPair(w *World) (attacker, target *Entity) {
-	attacker = w.SpawnPlayer("attacker", Vec3{0, 0, 0}, 0)
-	target = w.SpawnPlayer("target", Vec3{0, 0, -2}, 0)
+	attacker = w.SpawnPlayer("attacker", Vec3{0, 0, 0}, 0, 1)
+	target = w.SpawnPlayer("target", Vec3{0, 0, -2}, 0, 1)
 	w.DrainEvents()
 	return
 }
@@ -310,8 +310,8 @@ func TestRewindBeyondSlackRejects(t *testing.T) {
 // after DummyHealTicks (original zone_bodies.gd behaviour).
 func TestDummyIsImmortalAndHeals(t *testing.T) {
 	w := NewWorld(DefaultArena())
-	attacker := w.SpawnPlayer("p", Vec3{}, 0)
-	dummy := w.SpawnDummy(Vec3{0, 0, -2}, 0)
+	attacker := w.SpawnPlayer("p", Vec3{}, 0, 1)
+	dummy := w.SpawnDummy(Vec3{0, 0, -2}, 0, 1)
 	w.DrainEvents()
 
 	// Three light-1 hits (90 each) leave the dummy at 300-270=30, alive.
@@ -352,7 +352,7 @@ func TestDummyIsImmortalAndHeals(t *testing.T) {
 // event on removal.
 func TestSpawnDespawnEvents(t *testing.T) {
 	w := NewWorld(DefaultArena())
-	e := w.SpawnPlayer("ana", Vec3{1, 0, 2}, 0.5)
+	e := w.SpawnPlayer("ana", Vec3{1, 0, 2}, 0.5, 1)
 	events := w.DrainEvents()
 	if len(events) != 1 || events[0].Kind != protocol.EventSpawn || events[0].Name != "ana" {
 		t.Fatalf("spawn event wrong: %+v", events)
@@ -370,8 +370,8 @@ func TestSpawnDespawnEvents(t *testing.T) {
 // TestSnapshotRecordsExcludeSelf: entity records skip the recipient.
 func TestSnapshotRecordsExcludeSelf(t *testing.T) {
 	w := NewWorld(DefaultArena())
-	a := w.SpawnPlayer("a", Vec3{}, 0)
-	b := w.SpawnPlayer("b", Vec3{0, 0, -2}, 0)
+	a := w.SpawnPlayer("a", Vec3{}, 0, 1)
+	b := w.SpawnPlayer("b", Vec3{0, 0, -2}, 0, 1)
 	recs := w.EntityRecords(a.NetID)
 	if len(recs) != 1 || recs[0].NetID != b.NetID {
 		t.Fatalf("records wrong: %+v", recs)

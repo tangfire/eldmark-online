@@ -12,6 +12,7 @@ import (
 
 	"github.com/tangfire/eldmark-online/go-zone-server/internal/auth"
 	"github.com/tangfire/eldmark-online/go-zone-server/internal/game"
+	"github.com/tangfire/eldmark-online/go-zone-server/internal/impair"
 	"github.com/tangfire/tickfire/protocol"
 	"github.com/tangfire/tickfire/transport"
 	"github.com/tangfire/tickfire/zone"
@@ -22,18 +23,29 @@ var testKey = []byte("e2e-ticket-key-0123456789abcdef")
 type zoneFixture struct {
 	addr    *net.UDPAddr
 	metrics *zone.Metrics
+	wire    transport.Transport
 	stop    func()
 }
 
 func startZone(t *testing.T) *zoneFixture {
+	return startZoneImpaired(t, nil)
+}
+
+// startZoneImpaired starts the zone with an optional impairment wrapper
+// (delay/loss/duplication) between the clients and the zone.
+func startZoneImpaired(t *testing.T, cfg *impair.Config) *zoneFixture {
 	t.Helper()
 	tx, err := transport.ListenUDP("127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
+	var wire transport.Transport = tx
+	if cfg != nil && cfg.Enabled() {
+		wire = impair.Wrap(tx, *cfg)
+	}
 	metrics := zone.NewMetrics()
 	world := game.NewWorld(game.DefaultArena())
-	world.SpawnDummy(game.Vec3{X: 0, Y: 0, Z: -6}, 0)
+	world.SpawnDummy(game.Vec3{X: 0, Y: 0, Z: -6}, 0, 0)
 	adapter := game.NewAdapter(world, []game.SpawnPoint{
 		{Pos: game.Vec3{X: 0, Y: 0, Z: -4}, Yaw: 0}, // faces the dummy
 		{Pos: game.Vec3{X: 0, Y: 0, Z: 4}, Yaw: 0},
@@ -43,16 +55,17 @@ func startZone(t *testing.T) *zoneFixture {
 		TickRate: 60,
 		Verifier: auth.NewVerifier(testKey, "vado_gris"),
 		Metrics:  metrics,
-	}, adapter, tx)
+	}, adapter, wire)
 	stop := make(chan struct{})
-	go zone.ReadLoop(tx, actor, stop)
+	go zone.ReadLoop(wire, actor, stop)
 	go actor.Run(stop)
 	t.Cleanup(func() {
 		close(stop)
 		_ = tx.Close()
 	})
 	local := tx.LocalAddr()
-	return &zoneFixture{addr: local, metrics: metrics, stop: func() { close(stop); tx.Close() }}
+	return &zoneFixture{addr: local, metrics: metrics, wire: wire,
+		stop: func() { close(stop); tx.Close() }}
 }
 
 // bot is a minimal protocol client: it owns one UDP socket and records every
@@ -74,6 +87,9 @@ type bot struct {
 
 	closed chan struct{}
 	once   sync.Once
+	// inputLead is how many ticks ahead of the newest snapshot the bot numbers
+	// its inputs (the real client's TickSync lead); 1 on a zero-RTT link.
+	inputLead int
 }
 
 func newBot(t testing.TB, addr *net.UDPAddr) *bot {
@@ -266,6 +282,25 @@ func (b *bot) waitSnapshotAfter(n int, timeout time.Duration) (protocol.Snapshot
 
 // waitEvent waits for an event of the given kind, optionally matching a
 // target net id (0 = any).
+// waitSpawnNamed waits for an SPAWN event whose character name matches.
+func (b *bot) waitSpawnNamed(name string, timeout time.Duration) (protocol.Event, error) {
+	deadline := time.Now().Add(timeout)
+	seen := 0
+	for time.Now().Before(deadline) {
+		b.mu.Lock()
+		for ; seen < len(b.events); seen++ {
+			e := b.events[seen]
+			if e.Kind == protocol.EventSpawn && e.Name == name {
+				b.mu.Unlock()
+				return e, nil
+			}
+		}
+		b.mu.Unlock()
+		time.Sleep(5 * time.Millisecond)
+	}
+	return protocol.Event{}, errTimeout("spawn " + name)
+}
+
 func (b *bot) waitEvent(kind uint8, target uint16, timeout time.Duration) (protocol.Event, error) {
 	deadline := time.Now().Add(timeout)
 	seen := 0

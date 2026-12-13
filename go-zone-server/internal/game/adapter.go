@@ -30,9 +30,11 @@ func NewAdapter(world *World, spawns []SpawnPoint) *Adapter {
 
 // Join spawns the player's entity at the next spawn point.
 func (a *Adapter) Join(tick uint32, who zone.Identity) (zone.EntityID, bool) {
+	// Late-joiner backlog: bodies that spawned before this session arrived.
+	a.world.AnnounceExisting()
 	sp := a.spawns[a.spawnRound%len(a.spawns)]
 	a.spawnRound++
-	e := a.world.SpawnPlayer(who.CharacterName, sp.Pos, sp.Yaw)
+	e := a.world.SpawnPlayer(who.CharacterName, sp.Pos, sp.Yaw, tick)
 	return zone.EntityID(e.NetID), true
 }
 
