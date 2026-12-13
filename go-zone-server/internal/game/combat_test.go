@@ -3,7 +3,7 @@ package game
 import (
 	"testing"
 
-	"github.com/tangfire/eldmark-online/go-zone-server/internal/protocol"
+	"github.com/tangfire/tickfire/protocol"
 )
 
 // TestSectorHitsCapsuleGeometry pins the hit volume against known cases.

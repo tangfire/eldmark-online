@@ -4,7 +4,7 @@ import (
 	"math"
 	"sort"
 
-	"github.com/tangfire/eldmark-online/go-zone-server/internal/protocol"
+	"github.com/tangfire/tickfire/protocol"
 )
 
 // EntityType distinguishes replicated bodies.

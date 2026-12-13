@@ -52,9 +52,10 @@ metrics: `curl http://127.0.0.1:24701/metrics`（tick p50/p95/p99、快照/事�
 
 ## 目录
 
-- `internal/protocol` — 线路编解码（黄金向量测试）
-- `transport` — UDP transport 接口与实现
-- `internal/zone` — 输入队列、调度器、会话、单写者 actor、metrics
-- `internal/game` — 移动/战斗/世界状态（Eldmark 规则适配层）
-- `internal/auth` — HMAC 票据签验与 nonce 防重放
+- `internal/protocol`、`transport`、`internal/zone` 已抽取到项目一 **TickFire**
+  （github.com/tangfire/tickfire，开发期以 go.mod `replace ../../tickfire` 本地引用，
+  发布时改为明确 tag）：线路编解码、UDP transport、输入队列、调度器、单写者 actor、metrics。
+- `internal/game` — Eldmark 玩法适配（移动/战斗/世界状态）+ `zone.Game` 适配器
+- `internal/auth` — HMAC 票据签验与 `zone.TicketVerifier` 实现
 - `internal/e2e` — 双客户端真实 UDP 端到端测试
+- `cmd/go-zone` — 服务端入口；`cmd/ticket-verify` — 票据离线/在线验证工具

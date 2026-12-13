@@ -12,16 +12,15 @@ import (
 
 	"github.com/tangfire/eldmark-online/go-zone-server/internal/auth"
 	"github.com/tangfire/eldmark-online/go-zone-server/internal/game"
-	"github.com/tangfire/eldmark-online/go-zone-server/internal/protocol"
-	"github.com/tangfire/eldmark-online/go-zone-server/internal/transport"
-	"github.com/tangfire/eldmark-online/go-zone-server/internal/zone"
+	"github.com/tangfire/tickfire/protocol"
+	"github.com/tangfire/tickfire/transport"
+	"github.com/tangfire/tickfire/zone"
 )
 
 var testKey = []byte("e2e-ticket-key-0123456789abcdef")
 
 type zoneFixture struct {
 	addr    *net.UDPAddr
-	actor   *zone.Actor
 	metrics *zone.Metrics
 	stop    func()
 }
@@ -33,20 +32,18 @@ func startZone(t *testing.T) *zoneFixture {
 		t.Fatal(err)
 	}
 	metrics := zone.NewMetrics()
+	world := game.NewWorld(game.DefaultArena())
+	world.SpawnDummy(game.Vec3{X: 0, Y: 0, Z: -6}, 0)
+	adapter := game.NewAdapter(world, []game.SpawnPoint{
+		{Pos: game.Vec3{X: 0, Y: 0, Z: -4}, Yaw: 0}, // faces the dummy
+		{Pos: game.Vec3{X: 0, Y: 0, Z: 4}, Yaw: 0},
+	})
 	actor := zone.NewActor(zone.Config{
-		ZoneID:    "vado_gris",
-		TickRate:  60,
-		TicketKey: testKey,
-		Arena:     game.DefaultArena(),
-		Spawns: []zone.SpawnPoint{
-			{Pos: game.Vec3{X: 0, Y: 0, Z: -4}, Yaw: 0}, // faces the dummy
-			{Pos: game.Vec3{X: 0, Y: 0, Z: 4}, Yaw: 0},
-		},
-		SpawnDummy: true,
-		DummyPos:   game.Vec3{X: 0, Y: 0, Z: -6},
-		DummyYaw:   0,
-		Metrics:    metrics,
-	}, tx)
+		ZoneID:   "vado_gris",
+		TickRate: 60,
+		Verifier: auth.NewVerifier(testKey, "vado_gris"),
+		Metrics:  metrics,
+	}, adapter, tx)
 	stop := make(chan struct{})
 	go zone.ReadLoop(tx, actor, stop)
 	go actor.Run(stop)
@@ -55,7 +52,7 @@ func startZone(t *testing.T) *zoneFixture {
 		_ = tx.Close()
 	})
 	local := tx.LocalAddr()
-	return &zoneFixture{addr: local, actor: actor, metrics: metrics, stop: func() { close(stop); tx.Close() }}
+	return &zoneFixture{addr: local, metrics: metrics, stop: func() { close(stop); tx.Close() }}
 }
 
 // bot is a minimal protocol client: it owns one UDP socket and records every

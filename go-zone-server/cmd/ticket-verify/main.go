@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/tangfire/eldmark-online/go-zone-server/internal/auth"
-	"github.com/tangfire/eldmark-online/go-zone-server/internal/protocol"
+	"github.com/tangfire/tickfire/protocol"
 )
 
 func main() {

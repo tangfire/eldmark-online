@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tangfire/eldmark-online/go-zone-server/internal/protocol"
+	"github.com/tangfire/tickfire/protocol"
 )
 
 // join performs auth + ready and returns the bot, welcome, first snapshot and

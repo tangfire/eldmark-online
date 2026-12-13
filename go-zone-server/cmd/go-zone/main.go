@@ -15,9 +15,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/tangfire/eldmark-online/go-zone-server/internal/auth"
 	"github.com/tangfire/eldmark-online/go-zone-server/internal/game"
-	"github.com/tangfire/eldmark-online/go-zone-server/internal/transport"
-	"github.com/tangfire/eldmark-online/go-zone-server/internal/zone"
+	"github.com/tangfire/tickfire/transport"
+	"github.com/tangfire/tickfire/zone"
 )
 
 func main() {
@@ -46,24 +47,24 @@ func main() {
 	}
 
 	metricsSet := zone.NewMetrics()
+	world := game.NewWorld(game.DefaultArena())
+	if *dummy {
+		world.SpawnDummy(game.Vec3{X: 0, Y: 0, Z: -6}, 0)
+	}
+	adapter := game.NewAdapter(world, []game.SpawnPoint{
+		{Pos: game.Vec3{X: 0, Y: 0, Z: -4}, Yaw: 0},            // faces the dummy
+		{Pos: game.Vec3{X: 0, Y: 0, Z: 4}, Yaw: 0},             // across the arena
+		{Pos: game.Vec3{X: -6, Y: 0, Z: 0}, Yaw: -math.Pi / 2}, // faces +X
+		{Pos: game.Vec3{X: 6, Y: 0, Z: 0}, Yaw: math.Pi / 2},   // faces -X
+	})
 	actor := zone.NewActor(zone.Config{
 		ZoneID:      *zoneID,
 		TickRate:    *tickRate,
-		TicketKey:   []byte(*ticketKey),
-		Arena:       game.DefaultArena(),
 		MaxSessions: *maxPlayers,
-		SpawnDummy:  *dummy,
-		DummyPos:    game.Vec3{X: 0, Y: 0, Z: -6},
-		DummyYaw:    0,
-		Spawns: []zone.SpawnPoint{
-			{Pos: game.Vec3{X: 0, Y: 0, Z: -4}, Yaw: 0},            // faces the dummy
-			{Pos: game.Vec3{X: 0, Y: 0, Z: 4}, Yaw: 0},             // across the arena
-			{Pos: game.Vec3{X: -6, Y: 0, Z: 0}, Yaw: -math.Pi / 2}, // faces +X
-			{Pos: game.Vec3{X: 6, Y: 0, Z: 0}, Yaw: math.Pi / 2},   // faces -X
-		},
-		Metrics: metricsSet,
-		Logger:  log,
-	}, tx)
+		Verifier:    auth.NewVerifier([]byte(*ticketKey), *zoneID),
+		Metrics:     metricsSet,
+		Logger:      log,
+	}, adapter, tx)
 
 	stop := make(chan struct{})
 	go zone.ReadLoop(tx, actor, stop)

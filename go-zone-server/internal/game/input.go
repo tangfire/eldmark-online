@@ -3,7 +3,7 @@ package game
 import (
 	"math"
 
-	"github.com/tangfire/eldmark-online/go-zone-server/internal/protocol"
+	"github.com/tangfire/tickfire/protocol"
 )
 
 // Input is one tick of player intent in simulation form: the same wire values
