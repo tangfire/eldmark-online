@@ -1,0 +1,129 @@
+// Command go-zone runs the Eldmark Online Go Dedicated Zone server: a fixed
+// 60 Hz authoritative simulation over a custom UDP protocol, with join tickets
+// signed by the Nakama control plane.
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log/slog"
+	"math"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/tangfire/eldmark-online/go-zone-server/internal/game"
+	"github.com/tangfire/eldmark-online/go-zone-server/internal/transport"
+	"github.com/tangfire/eldmark-online/go-zone-server/internal/zone"
+)
+
+func main() {
+	var (
+		addr       = flag.String("addr", "127.0.0.1:24700", "UDP listen address")
+		zoneID     = flag.String("zone", "vado_gris", "zone id (must match the ticket claim)")
+		tickRate   = flag.Int("tickrate", 60, "simulation ticks per second")
+		ticketKey  = flag.String("ticket-key", os.Getenv("ZONE_TICKET_KEY"), "HMAC key for join tickets (env ZONE_TICKET_KEY)")
+		metrics    = flag.String("metrics", "127.0.0.1:24701", "HTTP metrics listen address (empty to disable)")
+		maxPlayers = flag.Int("max-players", 32, "maximum concurrent sessions")
+		dummy      = flag.Bool("dummy", true, "spawn a training dummy")
+	)
+	flag.Parse()
+
+	if *ticketKey == "" {
+		fmt.Fprintln(os.Stderr, "join ticket key required: pass -ticket-key or env ZONE_TICKET_KEY")
+		os.Exit(2)
+	}
+
+	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	tx, err := transport.ListenUDP(*addr)
+	if err != nil {
+		log.Error("listen failed", "addr", *addr, "err", err)
+		os.Exit(1)
+	}
+
+	metricsSet := zone.NewMetrics()
+	actor := zone.NewActor(zone.Config{
+		ZoneID:      *zoneID,
+		TickRate:    *tickRate,
+		TicketKey:   []byte(*ticketKey),
+		Arena:       game.DefaultArena(),
+		MaxSessions: *maxPlayers,
+		SpawnDummy:  *dummy,
+		DummyPos:    game.Vec3{X: 0, Y: 0, Z: -6},
+		DummyYaw:    0,
+		Spawns: []zone.SpawnPoint{
+			{Pos: game.Vec3{X: 0, Y: 0, Z: -4}, Yaw: 0},            // faces the dummy
+			{Pos: game.Vec3{X: 0, Y: 0, Z: 4}, Yaw: 0},             // across the arena
+			{Pos: game.Vec3{X: -6, Y: 0, Z: 0}, Yaw: -math.Pi / 2}, // faces +X
+			{Pos: game.Vec3{X: 6, Y: 0, Z: 0}, Yaw: math.Pi / 2},   // faces -X
+		},
+		Metrics: metricsSet,
+		Logger:  log,
+	}, tx)
+
+	stop := make(chan struct{})
+	go zone.ReadLoop(tx, actor, stop)
+	go actor.Run(stop)
+
+	if *metrics != "" {
+		mux := http.NewServeMux()
+		mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
+			rep := metricsSet.Snapshot(time.Second / time.Duration(*tickRate))
+			fmt.Fprintf(w, "tickfire_zone_ticks %d\n", rep.Ticks)
+			fmt.Fprintf(w, "tickfire_zone_tick_p50_us %d\n", rep.TickP50.Microseconds())
+			fmt.Fprintf(w, "tickfire_zone_tick_p95_us %d\n", rep.TickP95.Microseconds())
+			fmt.Fprintf(w, "tickfire_zone_tick_p99_us %d\n", rep.TickP99.Microseconds())
+			fmt.Fprintf(w, "tickfire_zone_tick_max_us %d\n", rep.TickMax.Microseconds())
+			fmt.Fprintf(w, "tickfire_zone_tick_zero_samples %d\n", rep.TickZeroSamples)
+			fmt.Fprintf(w, "tickfire_zone_tick_lag_resets %d\n", rep.LagResets)
+			fmt.Fprintf(w, "tickfire_zone_tick_over_budget %d\n", rep.TicksOverBudget)
+			fmt.Fprintf(w, "tickfire_zone_sessions %d\n", rep.Sessions)
+			fmt.Fprintf(w, "tickfire_zone_snapshots_sent %d\n", rep.SnapshotsSent)
+			fmt.Fprintf(w, "tickfire_zone_events_sent %d\n", rep.EventsSent)
+			fmt.Fprintf(w, "tickfire_zone_events_dropped %d\n", rep.EventsDropped)
+			fmt.Fprintf(w, "tickfire_zone_events_acked %d\n", rep.EventsAcked)
+			fmt.Fprintf(w, "tickfire_zone_inputs_accepted %d\n", rep.InputsAccepted)
+			fmt.Fprintf(w, "tickfire_zone_inputs_rejected %d\n", rep.InputsRejected)
+			fmt.Fprintf(w, "tickfire_zone_input_mailbox_overwrites %d\n", rep.InputMailboxOverwrites)
+			fmt.Fprintf(w, "tickfire_zone_auth_accepted %d\n", rep.AuthAccepted)
+			fmt.Fprintf(w, "tickfire_zone_auth_rejected %d\n", rep.AuthRejected)
+			fmt.Fprintf(w, "tickfire_zone_auth_rate_limited %d\n", rep.AuthRateLimited)
+			fmt.Fprintf(w, "tickfire_zone_bad_datagrams %d\n", rep.BadDatagrams)
+			fmt.Fprintf(w, "tickfire_zone_unknown_session %d\n", rep.UnknownSession)
+			fmt.Fprintf(w, "tickfire_zone_control_drops %d\n", rep.ControlDrops)
+			fmt.Fprintf(w, "tickfire_zone_send_errors %d\n", rep.SendErrors)
+			fmt.Fprintf(w, "tickfire_zone_kick_timeout %d\n", rep.KickTimeout)
+			fmt.Fprintf(w, "tickfire_zone_kick_loading %d\n", rep.KickLoading)
+			fmt.Fprintf(w, "tickfire_zone_kick_duplicate %d\n", rep.KickDuplicate)
+			fmt.Fprintf(w, "tickfire_transport_bytes_in %d\n", tx.Stats().BytesIn)
+			fmt.Fprintf(w, "tickfire_transport_bytes_out %d\n", tx.Stats().BytesOut)
+			fmt.Fprintf(w, "tickfire_transport_packets_in %d\n", tx.Stats().PacketsIn)
+			fmt.Fprintf(w, "tickfire_transport_packets_out %d\n", tx.Stats().PacketsOut)
+		})
+		srv := &http.Server{Addr: *metrics, Handler: mux}
+		go func() {
+			if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				log.Error("metrics server", "err", err)
+			}
+		}()
+		go func() {
+			<-stop
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			_ = srv.Shutdown(ctx)
+		}()
+		log.Info("metrics listening", "addr", *metrics, "path", "/metrics")
+	}
+
+	log.Info("zone listening", "addr", *addr, "zone", *zoneID, "tickrate", *tickRate)
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+	<-sig
+	close(stop)
+	_ = tx.Close()
+	log.Info("zone stopped")
+}
