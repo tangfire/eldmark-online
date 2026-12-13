@@ -27,3 +27,4 @@ godot-client/export_presets.cfg
 **/*.log
 **/reports/
 **/test-results/
+*.exe
