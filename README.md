@@ -19,22 +19,34 @@
   endpoint + 30 秒 HMAC 票据 → `GoZoneTransport` UDP 接入 Go Zone。
 - AUTH/WELCOME/READY/spawn、输入与快照（本地预测 + 服务器 input ack 确认序号 +
   远端插值）、近战命中（HIT 90，伤害飘字与假人血条截图）、LEAVE 与对端 despawn 同步。
-- 网络扰动（Go bot 测试）：100ms RTT + 10% 丢包 + 5% 重复下单次伤害正确结算；
-  重复登录顶号踢出 + 离开重连；过期/重放/错区票据拒绝。
+- **断线自动重连**（`--auto-reconnect` / E2E 驱动默认开启）：断开后重新 device 登录、
+  join_zone 取新票据、重建会话并收到权威 spawn/快照；图形 E2E 强制关闭 UDP 实测
+  reconnect 6–8 秒（报告 `reconnected:true` + `04_reconnected.png`）。
+- **网络扰动（图形客户端级）**：100ms RTT ±20ms 抖动、5% 丢包、3% 重复（seed=7，
+  Go Zone `-impair-*` 注入）下双客户端 E2E 全链路通过（test-results/m3-impair/，
+  本地生成，不入库）。Go bot 级另有 100ms+10%+5% 与 60ms±30ms 乱序链路测试。
+- **地形高度对齐**：Go Zone 实体使用真实地图内院高度（y=10.2 平台，实测
+  10.14–10.26），画面地面正常、预测校正从 100–235/局降到 0–27（architecture/SIMULATION.md）。
 
 **代码与单测**：
 
 - `go-zone-server/`：固定 60Hz Tick、UDP 协议、移动、近战三段连段、命中伤害、
-  死亡/重生、HMAC 票据验签/防重放、`-impair-rtt/loss/dup` 扰动注入；
-  `go test ./...` 全绿（含双 bot 端到端、扰动、重连）。见 go-zone-server/README.md。
+  死亡/重生、HMAC 票据验签/防重放（跨 socket 重放拒绝、同地址握手幂等）、
+  `-impair-rtt/jitter/loss/dup/seed` 扰动注入、**可重复负载测试**（TestZoneLoad，
+  tick 分位数/CPU/内存/网络 JSON 报告）；
+  `go test ./...` 全绿（含双 bot 端到端、扰动、超时重连、负载、轨迹一致性）。
+  见 go-zone-server/README.md。
 - `nakama-server/`：`join_zone` 签票 RPC（黄金向量与 Go Zone 验签端互锁）。
   端口：HTTP 8450 / realtime 8449 / console 8451。
 - `godot-client/`：上游 c622418 副本 + Nakama SDK（addons/com.heroiclabs.nakama）、
-  GoZoneTransport、NakamaFlow、E2E 驱动；上游测试套件回归见根目录 TEST_RESULTS.md。
+  GoZoneTransport（含 AUTH 重传、事件乱序去重）、NakamaFlow、E2E 驱动；
+  **GDScript↔Go 固定输入轨迹一致性**（795 tick，最大位置误差 0.001m，
+  `tools/dump_trajectory.gd` + `internal/game/trajectory_test.go`）；
+  上游测试套件回归见根目录 TEST_RESULTS.md。
 
-**未验证/未完成（不作为已交付宣传）**：客户端崩溃后的自动重连 UI、100ms RTT 下的
-图形客户端运行、GDScript↔Go 轨迹一致性、负载报告、NPC/堡垒/任务/社交迁移、
-断线重连仅覆盖“顶号踢出 + 离开后重进”。上游基线在根目录 eldmark-original/（只读）。
+**未验证/未完成（不作为已交付宣传）**：崩溃后重连的 UI 提示文案（重连流程已实现）、
+斜坡/场景碰撞几何的轨迹一致性、NPC/堡垒/任务/社交迁移、多 Zone/切区、
+`-race`（无 C 编译器）。上游基线在根目录 eldmark-original/（只读）。
 
 ## 启动（控制面 + Zone）
 
@@ -55,6 +67,28 @@ ZONE_TICKET_KEY='dev-zone-ticket-key' go run ./cmd/go-zone
 #   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
 #   -d '"{\"character_id\":\"char-1\",\"character_name\":\"Ana\"}"'   # 取 ticket
 go run ./cmd/ticket-verify -key "$ZONE_TICKET_KEY" -connect 127.0.0.1:24700 "$TICKET"
+```
+
+## 图形 E2E 与压力/扰动测试
+
+```bash
+# 双 Godot 图形客户端验收（截图/报告写入本地 test-results/，被 git 忽略，
+# 不随 GitHub clone 下载；用此命令重新生成）：
+ZONE_TICKET_KEY='m3-e2e-key-2026' bash scripts/m3_e2e.sh
+
+# 同上 + 网络扰动（100ms RTT ±20ms 抖动、5% 丢、3% 重、seed=7）：
+ZONE_TICKET_KEY='m3-e2e-key-2026' ZONE_IMPAIR_RTT=100ms ZONE_IMPAIR_JITTER=20ms \
+  ZONE_IMPAIR_LOSS=0.05 ZONE_IMPAIR_DUP=0.03 ZONE_IMPAIR_SEED=7 \
+  E2E_RESULTS="$PWD/test-results/m3-impair" bash scripts/m3_e2e.sh
+
+# Go Zone 负载（报告写 test-results/load/*.json）：
+cd go-zone-server
+go test ./internal/e2e/ -run TestZoneLoad -v -load-clients=32 -load-duration=15s
+go test ./internal/e2e/ -run TestZoneLoad -v -load-clients=64 -load-duration=30s \
+  -load-report=../../../test-results/load/load_report_64x30s.json
+
+# GDScript↔Go 轨迹一致性（改输入模式后按 architecture/SIMULATION.md 再生成）：
+go test ./internal/game/ -run TestTrajectoryParity -v
 ```
 
 
