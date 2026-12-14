@@ -222,6 +222,11 @@ func TestFullChainJoinMoveAttackLeave(t *testing.T) {
 	}
 
 	// --- Security: a replayed ticket (same nonce) must be rejected.
+	// The replay comes from a DIFFERENT socket: a used nonce can never join
+	// again from anywhere. A byte-identical re-send on the SAME socket is the
+	// handshake retransmission case and is answered idempotently with a fresh
+	// WELCOME instead (lossy-link recovery; locked by tickfire's
+	// TestAuthRetransmitResendsWelcome).
 	replayBot := newBot(t, fx.addr)
 	tok1, err := signNonce(t, "char-a", "Ana", "vado_gris", "fixed-replay-nonce")
 	if err != nil {
@@ -234,14 +239,15 @@ func TestFullChainJoinMoveAttackLeave(t *testing.T) {
 	if _, err := replayBot.waitWelcome(2 * time.Second); err != nil {
 		t.Fatalf("first use of nonce should join: %v", err)
 	}
+	replayFromOtherSocket := newBot(t, fx.addr)
 	tok1again, err := signNonce(t, "char-a", "Ana", "vado_gris", "fixed-replay-nonce")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := replayBot.auth(tok1again); err != nil {
+	if err := replayFromOtherSocket.auth(tok1again); err != nil {
 		t.Fatal(err)
 	}
-	r, err := replayBot.waitReject(2 * time.Second)
+	r, err := replayFromOtherSocket.waitReject(2 * time.Second)
 	if err != nil {
 		t.Fatalf("replayed ticket not rejected: %v", err)
 	}
