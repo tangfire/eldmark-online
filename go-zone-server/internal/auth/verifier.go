@@ -8,7 +8,7 @@ import (
 )
 
 // Verifier adapts the Eldmark/Nakama HMAC ticket format to the tickfire
-// zone.TicketVerifier interface: signature + claims + single-use nonce.
+// zone.AdmissionVerifier interface: signature + claims + single-use nonce.
 type Verifier struct {
 	Key    []byte
 	ZoneID string
@@ -20,7 +20,7 @@ func NewVerifier(key []byte, zoneID string) *Verifier {
 	return &Verifier{Key: key, ZoneID: zoneID, Nonces: NewNonceCache()}
 }
 
-// Verify implements zone.TicketVerifier.
+// Verify implements zone.AdmissionVerifier.
 func (v *Verifier) Verify(ticket string, now time.Time) (zone.Identity, uint8, error) {
 	claims, err := Verify(ticket, v.Key, now, v.ZoneID)
 	if err != nil {
