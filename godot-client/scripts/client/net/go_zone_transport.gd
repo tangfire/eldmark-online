@@ -23,6 +23,11 @@ enum St { IDLE, CONNECTING, AUTH_SENT, CONNECTED, LEAVING, CLOSED }
 const SERVER_PEER: int = 1
 ## Ticks without a WELCOME after our AUTH before giving up (10 s, like ENet auth).
 const AUTH_TIMEOUT_TICKS: int = 600
+## Ticks between AUTH retransmissions while no WELCOME has arrived (2 s: the
+## zone resends the WELCOME for a duplicate AUTH, so a lost packet recovers
+## without consuming the ticket again; the cadence stays under the zone's
+## per-address auth rate limit).
+const AUTH_RETRANSMIT_TICKS: int = 120
 ## Ticks between transport-level PINGs (1 s).
 const PING_INTERVAL_TICKS: int = 60
 ## Ticks between disconnect_after_flush() and the local peer_disconnected
@@ -40,6 +45,8 @@ var _seq: int = 0
 var _last_server_seq: int = 0
 var _ticket: PackedByteArray = PackedByteArray()
 var _display_name: String = ""
+var _auth_packet: PackedByteArray = PackedByteArray()
+var _last_auth_tick: int = -999999
 var _auth_emitted: bool = false
 var _connected_pending: bool = false
 var _auth_done: bool = false
@@ -49,6 +56,12 @@ var _leave_close_at: int = -1
 var _last_ping_tick: int = -999999
 var _rtt_ms: float = 0.0
 var _last_event_seq: int = 0
+## Seqs already delivered: events ride plain UDP and can arrive out of order,
+## so "seq <= last" alone would drop a first-time event that overtakes a newer
+## one (the reliable ENet channel used to guarantee order). Bounded: only the
+## most recent window is remembered, older retransmits are re-acked anyway.
+var _seen_event_seqs: Dictionary = {}
+const SEEN_EVENT_CAP: int = 256
 var _own_net_id: int = 0
 var _dummy_net_id: int = 0
 var _own_attack_catalog_id: int = 0
@@ -102,6 +115,8 @@ func send_auth(_peer_id: int, bytes: PackedByteArray) -> Error:
 	_ticket = hello.ticket
 	_display_name = hello.display_name
 	var out: PackedByteArray = GoProtocol.encode_auth(_ticket, Time.get_ticks_usec())
+	_auth_packet = out.duplicate()
+	_last_auth_tick = _now_tick
 	_send_our(out, true)
 	_state = St.AUTH_SENT
 	_auth_deadline_us = Time.get_ticks_usec() + AUTH_TIMEOUT_TICKS * 16666
@@ -166,6 +181,10 @@ func poll(now_tick: int) -> void:
 		_auth_emitted = true
 		peer_authenticating.emit(SERVER_PEER)
 	_read_packets()
+	if _state == St.AUTH_SENT and not _auth_packet.is_empty() \
+			and now_tick - _last_auth_tick >= AUTH_RETRANSMIT_TICKS:
+		_last_auth_tick = now_tick
+		_send_our(_auth_packet, true)
 	if _state == St.AUTH_SENT and Time.get_ticks_usec() > _auth_deadline_us:
 		close()
 		connection_failed.emit()
@@ -248,9 +267,12 @@ func _reset_session() -> void:
 	_auth_emitted = false
 	_connected_pending = false
 	_auth_done = false
+	_auth_packet = PackedByteArray()
+	_last_auth_tick = -999999
 	_leave_close_at = -1
 	_last_ping_tick = -999999
 	_last_event_seq = 0
+	_seen_event_seqs.clear()
 	_own_net_id = 0
 	_own_attack_catalog_id = 0
 	_rtt_ms = 0.0
@@ -469,12 +491,20 @@ func _on_event(packet: PackedByteArray) -> void:
 	if d.is_empty():
 		_malformed += 1
 		return
-	if d["seq"] <= _last_event_seq:
+	var seq: int = d["seq"]
+	if _seen_event_seqs.has(seq):
 		# Duplicate (retransmission): re-acknowledge, do not deliver twice.
-		_send_event_ack(d["seq"])
+		_send_event_ack(seq)
 		return
-	_last_event_seq = d["seq"]
-	_send_event_ack(d["seq"])
+	_seen_event_seqs[seq] = true
+	if seq > _last_event_seq:
+		_last_event_seq = seq
+		if _seen_event_seqs.size() > SEEN_EVENT_CAP:
+			var floor_seq: int = seq - SEEN_EVENT_CAP
+			for seen: int in _seen_event_seqs.keys():
+				if seen <= floor_seq:
+					_seen_event_seqs.erase(seen)
+	_send_event_ack(seq)
 	match d["kind"]:
 		GoProtocol.EVENT_SPAWN:
 			_emit_spawn(d)
