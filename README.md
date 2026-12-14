@@ -12,8 +12,8 @@
 
 ## 当前状态（只列已由测试验证的能力）
 
-**Godot 图形客户端 E2E 已验证**（`bash scripts/m3_e2e.sh`，两份报告 `"ok": true`，
-截图见 `test-results/m3/`）：
+**Godot 图形客户端 E2E 已验证**（`bash scripts/m3_e2e.sh`，两份报告 `"ok": true`）。
+脚本运行后会在本地忽略目录 `test-results/m3/` 生成截图和报告，这些证据不随公开 Git clone 下载：
 
 - 两个真实 Godot 图形客户端经 Nakama device 登录 → `join_zone` RPC 取 zone
   endpoint + 30 秒 HMAC 票据 → `GoZoneTransport` UDP 接入 Go Zone。
