@@ -39,6 +39,14 @@ var _own_spawn_count: int = 0
 var _reconnected: bool = false
 var _reconnect_ms: int = -1
 var _corrections_before_drop: int = -1
+## M5 NPC (courtyard bandit) observation.
+const NPC_NAME: String = "Bandit Swordsman"
+const NPC_POST: Vector3 = Vector3(-14, 10.2, -14)
+var _npc_net_id: int = 0
+var _npc_positions: Array = []
+var _own_health_min: int = 100
+var _npc_hit_taken: bool = false
+var _npc_returned: bool = false
 var _stats_before_leave: Dictionary = {}
 var _ack_before_leave: int = -1
 
@@ -81,6 +89,9 @@ func _on_packet(_peer_id: int, bytes: PackedByteArray) -> void:
 					_have_dummy_pos = true
 			elif spawn.is_yours:
 				_own_spawn_count += 1
+			elif spawn.display_name == NPC_NAME:
+				# The M5 bandit must never be mistaken for the human peer.
+				_npc_net_id = spawn.net_id
 			elif not spawn.is_yours and _peer_net_id == 0:
 				_peer_net_id = spawn.net_id
 				_peer_spawn_name = spawn.display_name
@@ -99,6 +110,8 @@ func _on_packet(_peer_id: int, bytes: PackedByteArray) -> void:
 			if snap == null:
 				return
 			_snapshot_count += 1
+			if int(snap.health) < _own_health_min:
+				_own_health_min = int(snap.health)
 			for record: EntityRecord in snap.records:
 				# Fallbacks when a SPAWN message was missed: the dummy is the
 				# body at the zone's fixed dummy point, the peer any other.
@@ -108,7 +121,9 @@ func _on_packet(_peer_id: int, bytes: PackedByteArray) -> void:
 					_have_dummy_pos = true
 				if record.net_id == _peer_net_id and _peer_net_id != 0:
 					_peer_positions.append({"x": record.position.x, "z": record.position.z})
-				elif _peer_net_id == 0 and record.net_id != _dummy_net_id:
+				elif record.net_id == _npc_net_id:
+					_npc_positions.append({"x": record.position.x, "z": record.position.z})
+				elif _peer_net_id == 0 and record.net_id != _dummy_net_id 						and record.net_id != _npc_net_id:
 					_peer_net_id = record.net_id
 				if record.net_id == _dummy_net_id and _dummy_net_id != 0:
 					_dummy_health_q = mini(_dummy_health_q, record.health_q)
@@ -245,6 +260,12 @@ func _run_attacker() -> void:
 	elif _hits[0]["amount"] <= 0:
 		_errors.append("HIT con daño %s" % str(_hits[0]["amount"]))
 
+	# M5: NPC aggro acceptance — take a hit from the corner bandit, then run
+	# beyond its leash and watch it walk back to its post.
+	if not await _run_npc_phase():
+		_finish(1)
+		return
+
 	# Give the observer time to join before we move.
 	await get_tree().create_timer(1.5).timeout
 	# Run forward for a second; the server must move us authoritatively.
@@ -282,6 +303,59 @@ func _run_attacker() -> void:
 		_errors.append("sin desconexión tras LEAVE")
 
 	_finish(0 if _errors.is_empty() else 1)
+
+
+## M5 acceptance: approach the corner bandit until its attack lands (own
+## health drops), retreat well past the leash (32 m from the post) and verify
+## from snapshot positions that the NPC walks home.
+func _run_npc_phase() -> bool:
+	if not await _wait_until(func() -> bool: return _npc_net_id != 0, 5.0):
+		_errors.append("no apareció el NPC en los snapshots")
+		return false
+	var rig = _combat_rig()
+	var ch: Node = _local_character()
+	if ch == null:
+		_errors.append("sin personaje local en la fase NPC")
+		return false
+
+	# Walk toward the post until the bandit hits us (or we are in melee).
+	if rig != null:
+		rig.set_look(_aim(ch.global_position, NPC_POST), 0.0)
+	Input.action_press("move_forward")
+	var got_hit: bool = await _wait_until(
+			func() -> bool: return _own_health_min < 100, 8.0)
+	Input.action_release("move_forward")
+	_npc_hit_taken = got_hit
+	if not got_hit:
+		_errors.append("el NPC no nos golpeó (salud mínima %d)" % _own_health_min)
+	await _shot("05_npc_hit.png")
+
+	# Retreat to the opposite corner: >32 m from the post triggers the leash.
+	if rig != null:
+		rig.set_look(_aim(ch.global_position, Vector3(14, 10.2, 14)), 0.0)
+	Input.action_press("move_forward")
+	await get_tree().create_timer(5.0).timeout
+	Input.action_release("move_forward")
+	await get_tree().create_timer(0.3).timeout
+
+	_npc_returned = await _wait_until(
+			func() -> bool: return _last_npc_pos().distance_to(NPC_POST) < 3.0, 10.0)
+	await _shot("06_npc_return.png")
+	if not _npc_returned:
+		_errors.append("el NPC no regresó a su puesto tras la correa")
+	return _errors.is_empty()
+
+
+## Look yaw pointing from a to b (forward = (-sin, -cos)).
+func _aim(a: Vector3, b: Vector3) -> float:
+	return atan2(-(b.x - a.x), -(b.z - a.z))
+
+
+func _last_npc_pos() -> Vector3:
+	if _npc_positions.is_empty():
+		return NPC_POST
+	var last: Dictionary = _npc_positions[_npc_positions.size() - 1]
+	return Vector3(float(last["x"]), NPC_POST.y, float(last["z"]))
 
 
 ## Closes the zone socket without LEAVE and waits for OnlineMain's automatic
@@ -413,6 +487,11 @@ func _base_report() -> Dictionary:
 		"server_tick": int(stats.get("server_tick", -1)),
 		"reconnected": _reconnected,
 		"reconnect_ms": _reconnect_ms,
+		# M5 NPC acceptance (attacker role).
+		"npc_hit_taken": _npc_hit_taken,
+		"npc_health_min": _own_health_min,
+		"npc_returned": _npc_returned,
+		"npc_positions_seen": _npc_positions.size(),
 	}
 
 
