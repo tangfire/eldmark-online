@@ -87,6 +87,11 @@ const IDLE_TAIL_TICKS: int = 90
 const BOT_RADIUS: float = 30.0
 ## Ticks to wait, after leaving the zone, for the connection to close before closing.
 const LEAVE_WAIT_TICKS: int = 30
+
+## Consecutive automatic reconnects allowed without reaching the world again.
+const MAX_RECONNECT_ATTEMPTS: int = 3
+## Seconds between reconnect attempts when the Nakama join itself fails.
+const RECONNECT_DELAY_S: float = 1.0
 ## How many local ticks a dead bot repeats its RESPAWN_REQUEST while it remains dead (1 s: after half an
 ## RTT the snapshot already shows it alive, and an extra request after respawning would be a server warning).
 const BOT_RESPAWN_RETRY_TICKS: int = 60
@@ -140,6 +145,8 @@ var _leave_in_combat: bool = false
 var _realm_layer: CanvasLayer = null
 var _realm_select: RealmSelect = null
 var _returning_to_menu: bool = false
+## Automatic reconnects attempted since the session last reached the world.
+var _reconnect_attempts: int = 0
 # Per-realm count from the last WELCOME (empty before the first connection) and the realm the server rejected
 # for imbalance on the last attempt (REJECT 9): RealmSelect shows it on returning (GUE-42).
 var _last_realm_counts: PackedInt32Array = PackedInt32Array()
@@ -558,6 +565,48 @@ func _retry_local_connection() -> void:
 	_start_client()
 
 
+# true when an unexpected disconnect should trigger the automatic reconnect flow (fresh Nakama
+# login for a one-time zone ticket, session rebuild) instead of the notice/failure path.
+func _should_auto_reconnect() -> bool:
+	if config == null or not config.auto_reconnect:
+		return false
+	if _quitting or _finishing or _leaving or _returning_to_menu:
+		return false
+	if _is_local() or _reconnect_attempts >= MAX_RECONNECT_ATTEMPTS:
+		return false
+	return true
+
+
+# Deferred entry: the disconnect comes from a client signal, whose node cannot be freed inside
+# its own emission, so the teardown runs on the next idle frame.
+func _start_reconnect() -> void:
+	_reconnect_session()
+
+
+# Automatic reconnect: tears the dead session down, logs in again through Nakama for a fresh
+# one-time ticket (a used ticket can never be replayed) and rebuilds the session. A failed join
+# is retried after RECONNECT_DELAY_S, up to MAX_RECONNECT_ATTEMPTS in a row.
+func _reconnect_session() -> void:
+	_reconnect_attempts += 1
+	print("[Eldmark] Reconexión automática %d/%d tras caída de zona" % [
+			_reconnect_attempts, MAX_RECONNECT_ATTEMPTS])
+	_teardown_session()
+	var error_text: String = await NakamaFlow.join(config, self)
+	if _quitting or _returning_to_menu:
+		return
+	if not error_text.is_empty():
+		push_warning("[Eldmark] Reconexión: join_zone falló: %s" % error_text)
+		if _reconnect_attempts >= MAX_RECONNECT_ATTEMPTS:
+			_fail("Reconexión fallida: %s" % error_text)
+			return
+		await get_tree().create_timer(RECONNECT_DELAY_S).timeout
+		if _quitting or _returning_to_menu:
+			return
+		_reconnect_session()
+		return
+	_begin_session()
+
+
 # --- Connection and loading -------------------------------------------------------------------
 
 func _on_welcomed(welcome: NetMessages.Welcome) -> void:
@@ -660,6 +709,10 @@ func _on_disconnected(text: String) -> void:
 		print("[Eldmark] %s; se reintenta (servidor local)" % text)
 		_retry_local_connection.call_deferred()
 		return
+	if _should_auto_reconnect():
+		print("[Eldmark] Desconectado: %s" % text)
+		_start_reconnect.call_deferred()
+		return
 	if _is_local() and not _was_welcomed:
 		text = "No se pudo conectar con el servidor local. Revisa %s" \
 				% ProjectSettings.globalize_path(LocalServerLauncher.LOG_PATH)
@@ -681,6 +734,7 @@ func _on_notice(code: int, block: NetMessages.MessageBlock) -> void:
 # --- The local character spawns ---------------------------------------------------------------
 
 func _on_local_spawned(character: PlayerCharacter) -> void:
+	_reconnect_attempts = 0
 	_hide_loading()
 	print("[Eldmark] Aparición en %s (net_id %d, tick %d, RTT %d ticks)" % [
 		character.global_position, _client.get_net_id(), _client.get_spawn_tick(),

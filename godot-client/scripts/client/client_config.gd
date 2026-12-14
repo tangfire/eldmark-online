@@ -148,6 +148,10 @@ var device_id: String = ""
 var auto_enter: bool = false
 ## true when realtime goes to the Go Dedicated Zone instead of ENet (set by --nakama).
 var use_go_zone: bool = false
+## On an unexpected zone disconnect, re-login through Nakama for a fresh
+## one-time ticket and rebuild the session instead of failing
+## ([code]--auto-reconnect[/code]).
+var auto_reconnect: bool = false
 ## E2E driver role ("attacker" or "observer") for the Go Zone graphical
 ## acceptance run; empty = no driver (normal play).
 var e2e_role: String = ""
@@ -274,6 +278,8 @@ static func from_args(args: PackedStringArray, exported: bool = false) -> Client
 		config.mode = Mode.ONLINE
 	if args.has("--auto-enter"):
 		config.auto_enter = true
+	if args.has("--auto-reconnect"):
+		config.auto_reconnect = true
 	if config.mode == Mode.TITLE and config.platform_url.is_empty():
 		config.platform_url = default_platform_url()
 	return config
