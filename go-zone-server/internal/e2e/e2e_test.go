@@ -12,8 +12,8 @@ import (
 
 	"github.com/tangfire/eldmark-online/go-zone-server/internal/auth"
 	"github.com/tangfire/eldmark-online/go-zone-server/internal/game"
-	"github.com/tangfire/eldmark-online/go-zone-server/internal/impair"
 	"github.com/tangfire/tickfire/protocol"
+	"github.com/tangfire/tickfire/testkit/netsim"
 	"github.com/tangfire/tickfire/transport"
 	"github.com/tangfire/tickfire/zone"
 )
@@ -31,9 +31,9 @@ func startZone(t *testing.T) *zoneFixture {
 	return startZoneImpaired(t, nil)
 }
 
-// startZoneImpaired starts the zone with an optional impairment wrapper
-// (delay/loss/duplication) between the clients and the zone.
-func startZoneImpaired(t *testing.T, cfg *impair.Config) *zoneFixture {
+// startZoneImpaired starts the zone with an optional netsim impairment
+// wrapper (delay/jitter/loss/duplication) between the clients and the zone.
+func startZoneImpaired(t *testing.T, cfg *netsim.Config) *zoneFixture {
 	t.Helper()
 	tx, err := transport.ListenUDP("127.0.0.1:0")
 	if err != nil {
@@ -41,7 +41,7 @@ func startZoneImpaired(t *testing.T, cfg *impair.Config) *zoneFixture {
 	}
 	var wire transport.Transport = tx
 	if cfg != nil && cfg.Enabled() {
-		wire = impair.Wrap(tx, *cfg)
+		wire = netsim.Wrap(tx, *cfg)
 	}
 	metrics := zone.NewMetrics()
 	world := game.NewWorld(game.DefaultArena())

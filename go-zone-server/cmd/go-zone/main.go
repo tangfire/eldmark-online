@@ -17,7 +17,7 @@ import (
 
 	"github.com/tangfire/eldmark-online/go-zone-server/internal/auth"
 	"github.com/tangfire/eldmark-online/go-zone-server/internal/game"
-	"github.com/tangfire/eldmark-online/go-zone-server/internal/impair"
+	"github.com/tangfire/tickfire/testkit/netsim"
 	"github.com/tangfire/tickfire/transport"
 	"github.com/tangfire/tickfire/zone"
 )
@@ -32,6 +32,7 @@ func main() {
 		maxPlayers = flag.Int("max-players", 32, "maximum concurrent sessions")
 		dummy      = flag.Bool("dummy", true, "spawn a training dummy")
 		impairRTT  = flag.Duration("impair-rtt", 0, "inject this round-trip delay (e.g. 100ms)")
+		impairJit  = flag.Duration("impair-jitter", 0, "uniform jitter added to the one-way delay (e.g. 20ms)")
 		impairLoss = flag.Float64("impair-loss", 0, "drop probability per packet per direction [0,1)")
 		impairDup  = flag.Float64("impair-dup", 0, "duplicate probability per packet per direction [0,1)")
 		impairSeed = flag.Int64("impair-seed", 1, "impairment RNG seed")
@@ -51,10 +52,12 @@ func main() {
 		os.Exit(1)
 	}
 	var wire transport.Transport = tx
-	impairCfg := impair.Config{RTT: *impairRTT, Loss: *impairLoss, Dup: *impairDup, Seed: *impairSeed}
+	impairCfg := netsim.Config{RTT: *impairRTT, Jitter: *impairJit, Loss: *impairLoss,
+		Dup: *impairDup, Seed: *impairSeed}
 	if impairCfg.Enabled() {
-		wire = impair.Wrap(tx, impairCfg)
+		wire = netsim.Wrap(tx, impairCfg)
 		log.Info("impairment inyectada", "rtt", impairCfg.RTT.String(),
+			"jitter", impairCfg.Jitter.String(),
 			"loss", impairCfg.Loss, "dup", impairCfg.Dup, "seed", impairCfg.Seed)
 	}
 

@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tangfire/eldmark-online/go-zone-server/internal/impair"
 	"github.com/tangfire/tickfire/protocol"
+	"github.com/tangfire/tickfire/testkit/netsim"
 )
 
 func snapshotCount(b *bot) int {
@@ -16,17 +16,36 @@ func snapshotCount(b *bot) int {
 
 // TestImpairedChain100msLossDup runs the join -> move -> attack -> hit chain
 // across a link with 100 ms RTT, 10 % loss and 5 % duplication in both
-// directions. The bot numbers its inputs with an8-tick lead (what the real
+// directions. The bot numbers its inputs with an 8-tick lead (what the real
 // client's TickSync does), the input redundancy window absorbs the loss and
 // the event stream must deliver exactly one damage application.
 func TestImpairedChain100msLossDup(t *testing.T) {
-	fx := startZoneImpaired(t, &impair.Config{
+	impairedChain(t, netsim.Config{
 		RTT: 100 * time.Millisecond, Loss: 0.10, Dup: 0.05, Seed: 7,
 	})
+}
+
+// TestJitterChainReordersAndDrops adds per-packet jitter on top of a shorter
+// base delay: one-way delivery varies between 0 and 60 ms, so datagrams can
+// arrive out of order as well as late. The chain (join, move, single-hit
+// settlement, movement) must hold under that too.
+func TestJitterChainReordersAndDrops(t *testing.T) {
+	impairedChain(t, netsim.Config{
+		RTT: 60 * time.Millisecond, Jitter: 30 * time.Millisecond,
+		Loss: 0.05, Dup: 0.03, Seed: 21,
+	})
+}
+
+// impairedChain is the shared acceptance body for network-condition tests:
+// handshake with retries, move, attack the dummy exactly once, verify the
+// dummy's health and the link's impairment counters.
+func impairedChain(t *testing.T, cfg netsim.Config) {
+	t.Helper()
+	fx := startZoneImpaired(t, &cfg)
 
 	a := newBot(t, fx.addr)
 	a.inputLead = 8
-	// With 10 % loss the first AUTH or READY can vanish: retry with a fresh
+	// With packet loss the first AUTH or READY can vanish: retry with a fresh
 	// ticket (new nonce) like a real client retransmits its handshake.
 	authDeadline := time.Now().Add(5 * time.Second)
 	gotWelcome := false
@@ -135,7 +154,7 @@ func TestImpairedChain100msLossDup(t *testing.T) {
 	}
 
 	// The wrapper really did impair the link.
-	dropped, duped, sendDrop, sendDup, ok := impair.AsImpaired(fx.wire)
+	dropped, duped, sendDrop, sendDup, ok := netsim.AsImpaired(fx.wire)
 	if !ok {
 		t.Fatal("fixture is not impaired")
 	}
@@ -146,8 +165,8 @@ func TestImpairedChain100msLossDup(t *testing.T) {
 	if rep.InputsAccepted == 0 || rep.SnapshotsSent == 0 {
 		t.Fatalf("no traffic: inputs=%d snapshots=%d", rep.InputsAccepted, rep.SnapshotsSent)
 	}
-	t.Logf("impairment: in_drop=%d in_dup=%d out_drop=%d out_dup=%d; inputs=%d snapshots=%d",
-		dropped, duped, sendDrop, sendDup, rep.InputsAccepted, rep.SnapshotsSent)
+	t.Logf("%s: in_drop=%d in_dup=%d out_drop=%d out_dup=%d; inputs=%d snapshots=%d",
+		cfg.Describe(), dropped, duped, sendDrop, sendDup, rep.InputsAccepted, rep.SnapshotsSent)
 }
 
 // TestDuplicateLoginEvictsAndRejoins covers the disconnect/reconnect policy:
