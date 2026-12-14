@@ -1,13 +1,25 @@
 #!/usr/bin/env bash
 # M3 graphical E2E: Nakama + Go Zone + two real Godot clients (attacker/observer).
 # Usage: ZONE_TICKET_KEY=... bash scripts/m3_e2e.sh   (from eldmark-online/)
+# Optional link impairment (m4), injected server-side by the Go Zone:
+#   ZONE_IMPAIR_RTT=100ms ZONE_IMPAIR_JITTER=20ms ZONE_IMPAIR_LOSS=0.05 \
+#   ZONE_IMPAIR_DUP=0.03 ZONE_IMPAIR_SEED=7 E2E_RESULTS=.../test-results/m3-impair \
+#   bash scripts/m3_e2e.sh
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GODOT="${GODOT:-$ROOT/../.tools/Godot_v4.7.2-stable_win64.exe}"
 KEY="${ZONE_TICKET_KEY:-m3-e2e-key-2026}"
-RES="$ROOT/test-results/m3"
+RES="${E2E_RESULTS:-$ROOT/test-results/m3}"
 CLIENT="$ROOT/godot-client"
 mkdir -p "$RES/attacker" "$RES/observer"
+
+IMPAIR_ARGS=()
+[ -n "${ZONE_IMPAIR_RTT:-}" ]    && IMPAIR_ARGS+=(-impair-rtt "$ZONE_IMPAIR_RTT")
+[ -n "${ZONE_IMPAIR_JITTER:-}" ] && IMPAIR_ARGS+=(-impair-jitter "$ZONE_IMPAIR_JITTER")
+[ -n "${ZONE_IMPAIR_LOSS:-}" ]   && IMPAIR_ARGS+=(-impair-loss "$ZONE_IMPAIR_LOSS")
+[ -n "${ZONE_IMPAIR_DUP:-}" ]    && IMPAIR_ARGS+=(-impair-dup "$ZONE_IMPAIR_DUP")
+[ -n "${ZONE_IMPAIR_SEED:-}" ]   && IMPAIR_ARGS+=(-impair-seed "$ZONE_IMPAIR_SEED")
+[ ${#IMPAIR_ARGS[@]} -gt 0 ] && echo "== impairment: ${IMPAIR_ARGS[*]} =="
 
 echo "== build go-zone =="
 (cd "$ROOT/go-zone-server" && go build -o /tmp/go-zone.exe ./cmd/go-zone) || exit 1
@@ -21,7 +33,7 @@ sleep 1
 
 echo "== start go-zone =="
 /tmp/go-zone.exe -addr 127.0.0.1:24700 -metrics 127.0.0.1:24701 -ticket-key "$KEY" \
-  > "$RES/zone.log" 2>&1 &
+  "${IMPAIR_ARGS[@]}" > "$RES/zone.log" 2>&1 &
 ZONE_PID=$!
 
 echo "== start nakama =="

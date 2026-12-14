@@ -9,9 +9,16 @@ extends Node
 ## It never bypasses the network path: every observation comes from packets the
 ## Go Zone actually sent.
 
-const IN_WORLD_TIMEOUT_S: float = 15.0
+## Budget for entering the world: generous because under impairment a lost
+## handshake packet costs an AUTH retransmit (2 s) or a full auto-reconnect.
+const IN_WORLD_TIMEOUT_S: float = 20.0
 const HIT_TIMEOUT_S: float = 4.0
+## The attacker may need a reconnect cycle before its SPAWN reaches us.
 const DESPAWN_TIMEOUT_S: float = 25.0
+const PEER_SPAWN_TIMEOUT_S: float = 20.0
+## Budget for the forced-drop reconnect: 4 s NetClient silence watchdog +
+## Nakama re-login + fresh ticket + respawn.
+const RECONNECT_TIMEOUT_S: float = 25.0
 
 var _config: ClientConfig
 var _online: Node
@@ -27,11 +34,21 @@ var _despawn_peer_id: int = 0
 var _peer_spawn_name: String = ""
 var _dummy_pos: Vector3 = Vector3.ZERO
 var _have_dummy_pos: bool = false
+var _snapshot_count: int = 0
+var _own_spawn_count: int = 0
+var _reconnected: bool = false
+var _reconnect_ms: int = -1
+var _corrections_before_drop: int = -1
+var _stats_before_leave: Dictionary = {}
+var _ack_before_leave: int = -1
 
 
 func begin(config: ClientConfig, online_main: Node) -> void:
 	_config = config
 	_online = online_main
+	# The acceptance run covers the reconnect flow too: a lost handshake
+	# packet or a spawn silence must rejoin through Nakama, not fail the run.
+	config.auto_reconnect = true
 	_client = online_main._client
 	_client._transport.packet_received.connect(_on_packet)
 	match _config.e2e_role:
@@ -62,6 +79,8 @@ func _on_packet(_peer_id: int, bytes: PackedByteArray) -> void:
 				if spawn.state != null:
 					_dummy_pos = spawn.state.position
 					_have_dummy_pos = true
+			elif spawn.is_yours:
+				_own_spawn_count += 1
 			elif not spawn.is_yours and _peer_net_id == 0:
 				_peer_net_id = spawn.net_id
 				_peer_spawn_name = spawn.display_name
@@ -79,11 +98,14 @@ func _on_packet(_peer_id: int, bytes: PackedByteArray) -> void:
 			var snap: NetMessages.Snapshot = NetMessages.Snapshot.decode(bytes)
 			if snap == null:
 				return
+			_snapshot_count += 1
 			for record: EntityRecord in snap.records:
 				# Fallbacks when a SPAWN message was missed: the dummy is the
 				# body at the zone's fixed dummy point, the peer any other.
 				if _dummy_net_id == 0 and absf(record.position.x) < 0.1 						and absf(record.position.z + 6.0) < 0.1:
 					_dummy_net_id = record.net_id
+					_dummy_pos = record.position
+					_have_dummy_pos = true
 				if record.net_id == _peer_net_id and _peer_net_id != 0:
 					_peer_positions.append({"x": record.position.x, "z": record.position.z})
 				elif _peer_net_id == 0 and record.net_id != _dummy_net_id:
@@ -172,6 +194,10 @@ func _run_attacker() -> void:
 	_force_combat_cursor()
 
 	# Walk up to the dummy (the zone's second spawn point is far from it).
+	# Under impairment the dummy's SPAWN event can arrive a beat late: wait
+	# briefly for it or for the snapshot fallback to fill the position.
+	if not _have_dummy_pos:
+		await _wait_until(func() -> bool: return _have_dummy_pos, 2.0)
 	if _have_dummy_pos:
 		var ch0: Node = _local_character()
 		if ch0 != null:
@@ -182,22 +208,40 @@ func _run_attacker() -> void:
 			Input.action_release("move_forward")
 			await get_tree().create_timer(0.2).timeout
 
-	# One light attack at the training dummy (in sector range).
-	Input.action_press("primary_attack")
-	await get_tree().create_timer(0.12).timeout
+	# One light attack at the training dummy (in sector range). A focus flap
+	# (the background VM steals the window's focus) latches the controller's
+	# cursor suppression for the whole hold — the release tick is what clears
+	# it — so press in short bursts and give windup+RTT time to report the HIT
+	# before deciding whether another burst is needed.
+	var bursts: int = 0
+	while _hits.is_empty() and bursts < 3:
+		bursts += 1
+		_force_combat_cursor()
+		Input.action_press("primary_attack")
+		await get_tree().create_timer(0.1).timeout
+		_force_combat_cursor()
+		Input.action_release("primary_attack")
+		await _wait_until(func() -> bool: return not _hits.is_empty(), 1.4)
+		if _hits.is_empty():
+			await get_tree().create_timer(0.15).timeout
 	var ch: Node = _local_character()
-	print("[E2E] tras pulsar: pressed=%s action=%s pos=%s yaw=%s" % [
+	var rig = _combat_rig()
+	var ctl = _client._controller
+	print("[E2E] tras pulsar: bursts=%d pressed=%s action=%s cursor_free=%s blocked=%s supp=%d pred=%d pos=%s yaw=%s" % [
+			bursts,
 			str(Input.is_action_pressed("primary_attack")),
 			str(ch.combat.action) if ch != null else "sin personaje",
+			str(rig != null and rig.is_cursor_free()),
+			str(ctl.is_input_blocked()) if ctl != null else "-",
+			int(ctl._suppressed_buttons) if ctl != null else -1,
+			int(_client.get_stats().get("predicted_tick", -1)),
 			str(ch.global_position) if ch != null else "-",
 			str(ch.yaw) if ch != null else "-"])
-	Input.action_release("primary_attack")
-	var got_hit: bool = await _wait_until(func() -> bool: return not _hits.is_empty(),
-			HIT_TIMEOUT_S)
+	var got_hit: bool = not _hits.is_empty()
 	await get_tree().create_timer(0.3).timeout
 	await _shot("02_hit.png")
 	if not got_hit:
-		_errors.append("sin evento HIT del golem en %ss" % HIT_TIMEOUT_S)
+		_errors.append("sin evento HIT del golem tras %d pulsaciones" % bursts)
 	elif _hits[0]["amount"] <= 0:
 		_errors.append("HIT con daño %s" % str(_hits[0]["amount"]))
 
@@ -213,8 +257,22 @@ func _run_attacker() -> void:
 	if moved < 0.3:
 		_errors.append("sin movimiento: %s m" % str(moved))
 
+	# Forced involuntary drop + automatic reconnect: close the UDP socket with
+	# no LEAVE (what a real network cut looks like), let NetClient's silence
+	# watchdog notice, and let OnlineMain re-run NakamaFlow.join for a fresh
+	# one-time ticket and rebuild the session.
+	if not await _run_reconnect_phase():
+		_finish(1)
+		return
+
 	# Leave the zone and wait for the session to end. (GDScript lambdas capture
 	# locals by value: use a Dictionary as the mutable holder.)
+	# Capture the session stats first: the leave tears the NetClient down, and
+	# go through OnlineMain's leaving flag so an intentional leave is never
+	# mistaken for a drop by the auto-reconnect.
+	_stats_before_leave = _client.get_stats()
+	_ack_before_leave = int(_client._input_ack_tick)
+	_online._leaving = true
 	var holder: Dictionary = {"done": false}
 	_client.disconnected.connect(func(_text: String): holder["done"] = true,
 			CONNECT_ONE_SHOT)
@@ -226,6 +284,65 @@ func _run_attacker() -> void:
 	_finish(0 if _errors.is_empty() else 1)
 
 
+## Closes the zone socket without LEAVE and waits for OnlineMain's automatic
+## reconnect (fresh Nakama login, new ticket, new session) to reach the world
+## again with authoritative state. Rebinds the observation to the new client.
+func _run_reconnect_phase() -> bool:
+	_config.auto_reconnect = true
+	var stats_before: Dictionary = _client.get_stats()
+	_corrections_before_drop = int(stats_before.get("corrections", -1))
+	var snapshots_before: int = _snapshot_count
+	var spawns_before: int = _own_spawn_count
+	var old_id: int = _client.get_instance_id()
+	var drop_msec: int = Time.get_ticks_msec()
+	print("[E2E] cierre forzado del socket UDP (sin LEAVE): debe reconectar solo")
+	_client._transport.close()
+
+	# The rebuilt session must reach the world and deliver authoritative state:
+	# own SPAWN (backlog) and fresh snapshots on the new session. Under
+	# impairment OnlineMain may need more than one reconnect cycle, so follow
+	# whatever client is current and rebind the observation to each new one.
+	var deadline_msec: int = drop_msec + int(RECONNECT_TIMEOUT_S * 1000.0)
+	var bound_id: int = 0
+	var reached_world: bool = false
+	while Time.get_ticks_msec() < deadline_msec:
+		var current: NetClient = _online._client
+		# Never (re)bind the dropped client: it still reports IN_WORLD until
+		# the silence watchdog fires, which would fake a successful reconnect.
+		if is_instance_valid(current) and current.get_instance_id() != old_id \
+				and current.get_instance_id() != bound_id:
+			bound_id = current.get_instance_id()
+			_client = current
+			_client._transport.packet_received.connect(_on_packet)
+			print("[E2E] rebind al cliente de reconexión %d" % bound_id)
+		if bound_id != 0 and is_instance_valid(_client) \
+				and _client._state == NetClient.State.IN_WORLD:
+			reached_world = true
+			break
+		await get_tree().process_frame
+	if not reached_world:
+		_errors.append("sin reconexión automática tras la caída forzada")
+		return false
+
+	# The rebuilt session must reach the world and deliver authoritative state:
+	# own SPAWN (backlog) and fresh snapshots on the new session.
+	if not await _wait_until(_in_world, IN_WORLD_TIMEOUT_S):
+		_errors.append("reconectado pero nunca entró al mundo")
+		return false
+	if not await _wait_until(
+			func() -> bool: return _own_spawn_count > spawns_before, 5.0):
+		_errors.append("sin SPAWN propio tras la reconexión")
+	if not await _wait_until(
+			func() -> bool: return _snapshot_count > snapshots_before + 2, 5.0):
+		_errors.append("sin snapshots de estado autoritativo tras la reconexión")
+	_reconnected = true
+	_reconnect_ms = Time.get_ticks_msec() - drop_msec
+	print("[E2E] reconectado en %d ms (correcciones antes de la caída: %d)" % [
+			_reconnect_ms, _corrections_before_drop])
+	await _shot("04_reconnected.png")
+	return _errors.is_empty()
+
+
 func _run_observer() -> void:
 	if not await _wait_until(_in_world, IN_WORLD_TIMEOUT_S):
 		_errors.append("nunca entró al mundo")
@@ -234,7 +351,8 @@ func _run_observer() -> void:
 	await _shot("01_spawn.png")
 
 	# Wait until the peer (the attacker) has spawned and moved.
-	var saw_peer: bool = await _wait_until(func() -> bool: return _peer_net_id != 0, 10.0)
+	var saw_peer: bool = await _wait_until(func() -> bool: return _peer_net_id != 0,
+			PEER_SPAWN_TIMEOUT_S)
 	if not saw_peer:
 		_errors.append("no vio el spawn del compañero")
 		_finish(1)
@@ -275,6 +393,11 @@ func _run_observer() -> void:
 
 
 func _base_report() -> Dictionary:
+	# Prefer the live session; after a leave/teardown fall back to the stats
+	# captured just before it.
+	var live: bool = is_instance_valid(_client)
+	var stats: Dictionary = _client.get_stats() if live else _stats_before_leave
+	var ack: int = int(_client._input_ack_tick) if live else _ack_before_leave
 	return {
 		"role": _config.e2e_role,
 		"name": _config.display_name,
@@ -282,6 +405,14 @@ func _base_report() -> Dictionary:
 		"errors": _errors,
 		"ok": _errors.is_empty(),
 		"hits": _hits,
+		# Measured prediction/input numbers of the final session (m4).
+		"corrections": int(stats.get("corrections", -1)),
+		"corrections_before_drop": _corrections_before_drop,
+		"max_correction": float(stats.get("max_correction", 0.0)),
+		"last_input_ack_tick": ack,
+		"server_tick": int(stats.get("server_tick", -1)),
+		"reconnected": _reconnected,
+		"reconnect_ms": _reconnect_ms,
 	}
 
 
