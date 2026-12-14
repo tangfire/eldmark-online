@@ -107,14 +107,28 @@ type CharState struct {
 	JumpBufferTicks int
 }
 
-// Arena is the simplified collision world: a flat floor and rectangular walls.
+// Arena is the simplified collision world: a flat floor at FloorY and
+// rectangular walls.
 type Arena struct {
 	// HalfX/ halfZ bound the walkable area (walls at +/-HalfX, +/-HalfZ).
 	HalfX, HalfZ float64
+	// FloorY is the height of the flat ground plane. The test arenas use 0;
+	// the real vado_gris fort courtyard plateau sits at y=10.2 (measured,
+	// see architecture/SIMULATION.md), so gameplay there must not run at y=0
+	// or everything spawns below the visible terrain.
+	FloorY float64
 }
 
-// DefaultArena is the first playable arena: a 60 x 60 m flat square.
+// DefaultArena is the first playable arena: a 60 x 60 m flat square at y=0.
 func DefaultArena() Arena { return Arena{HalfX: 30, HalfZ: 30} }
+
+// VadoCourtyard is the fort courtyard of the real vado_gris map: Terrain3D
+// heights there measure 10.14-10.26 m across +/-20 m, so the flat floor model
+// fits the plateau (bounded to +/-16 m to stay on it). The fort's tower
+// collision occupies roughly x in [-4,4], z in [-4,4] and is not modeled.
+func VadoCourtyard() Arena {
+	return Arena{HalfX: 16, HalfZ: 16, FloorY: 10.2}
+}
 
 // ActionOutput is ActionMachine.Output for the subset of actions the Go slice
 // implements (none and light attack). See scripts/shared/combat/action_machine.gd.
@@ -244,7 +258,7 @@ func (c *CharState) Simulate(in Input, action ActionOutput, arena Arena) {
 	}
 
 	c.moveAndSlide(arena)
-	c.Grounded = c.computeGrounded(wasGrounded)
+	c.Grounded = c.computeGrounded(wasGrounded, arena)
 
 	// Coyote time refilled on the ground, consumed in the air.
 	switch {
@@ -286,15 +300,17 @@ func (c *CharState) moveAndSlide(arena Arena) {
 	}
 }
 
-// computeGrounded decides floor contact after the move: on the floor at y<=0,
-// or (only while the previous tick was on the floor) falling within the snap
-// distance. Godot's move_and_slide snaps a body that never left the floor
-// (step-downs within floor_snap_length) but never snaps a jumping body back
-// mid-air; snapping unconditionally would land jumps up to 0.35 m early.
-func (c *CharState) computeGrounded(wasGrounded bool) bool {
-	if c.Pos.Y <= 0 {
-		if c.Pos.Y < 0 {
-			c.Pos.Y = 0
+// computeGrounded decides floor contact after the move: on the floor at or
+// below arena.FloorY, or (only while the previous tick was on the floor)
+// falling within the snap distance. Godot's move_and_slide snaps a body that
+// never left the floor (step-downs within floor_snap_length) but never snaps
+// a jumping body back mid-air; snapping unconditionally would land jumps up to
+// 0.35 m early.
+func (c *CharState) computeGrounded(wasGrounded bool, arena Arena) bool {
+	floor := arena.FloorY
+	if c.Pos.Y <= floor {
+		if c.Pos.Y < floor {
+			c.Pos.Y = floor
 		}
 		if c.Vel.Y < 0 {
 			c.Vel.Y = 0
@@ -305,8 +321,8 @@ func (c *CharState) computeGrounded(wasGrounded bool) bool {
 	if c.Vel.Y > 0 {
 		return false
 	}
-	if wasGrounded && c.Pos.Y <= FloorSnap {
-		c.Pos.Y = 0
+	if wasGrounded && c.Pos.Y <= floor+FloorSnap {
+		c.Pos.Y = floor
 		c.Vel.Y = 0
 		return true
 	}

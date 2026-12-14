@@ -45,12 +45,9 @@ func startZoneImpaired(t *testing.T, cfg *netsim.Config) *zoneFixture {
 		wire = netsim.Wrap(tx, *cfg)
 	}
 	metrics := zone.NewMetrics()
-	world := game.NewWorld(game.DefaultArena())
-	world.SpawnDummy(game.Vec3{X: 0, Y: 0, Z: -6}, 0, 0)
-	adapter := game.NewAdapter(world, []game.SpawnPoint{
-		{Pos: game.Vec3{X: 0, Y: 0, Z: -4}, Yaw: 0}, // faces the dummy
-		{Pos: game.Vec3{X: 0, Y: 0, Z: 4}, Yaw: 0},
-	})
+	world := game.NewWorld(game.VadoCourtyard())
+	world.SpawnDummy(game.VadoDummyPos(), 0, 0)
+	adapter := game.NewAdapter(world, game.VadoSpawns())
 	actor := zone.NewActor(zone.Config{
 		ZoneID:   "vado_gris",
 		TickRate: 60,

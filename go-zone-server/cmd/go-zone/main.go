@@ -8,7 +8,6 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
-	"math"
 	"net/http"
 	"os"
 	"os/signal"
@@ -62,16 +61,11 @@ func main() {
 	}
 
 	metricsSet := zone.NewMetrics()
-	world := game.NewWorld(game.DefaultArena())
+	world := game.NewWorld(game.VadoCourtyard())
 	if *dummy {
-		world.SpawnDummy(game.Vec3{X: 0, Y: 0, Z: -6}, 0, 0)
+		world.SpawnDummy(game.VadoDummyPos(), 0, 0)
 	}
-	adapter := game.NewAdapter(world, []game.SpawnPoint{
-		{Pos: game.Vec3{X: 0, Y: 0, Z: -4}, Yaw: 0},            // faces the dummy
-		{Pos: game.Vec3{X: 0, Y: 0, Z: 4}, Yaw: 0},             // across the arena
-		{Pos: game.Vec3{X: -6, Y: 0, Z: 0}, Yaw: -math.Pi / 2}, // faces +X
-		{Pos: game.Vec3{X: 6, Y: 0, Z: 0}, Yaw: math.Pi / 2},   // faces -X
-	})
+	adapter := game.NewAdapter(world, game.VadoSpawns())
 	actor := zone.NewActor(zone.Config{
 		ZoneID:      *zoneID,
 		TickRate:    *tickRate,

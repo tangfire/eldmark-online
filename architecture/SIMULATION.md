@@ -7,8 +7,17 @@ movement.go、trajectory_test.go 与 TEST_RESULTS.md 引用本文件。
 
 Go Zone 不运行 Godot CharacterBody3D。当前采用：
 
-- **碰撞**：平地（y=0）+ 轴对齐边界墙（60×60 m 竞技场），不做三角网格/斜坡/场景
-  prop 碰撞。Godot 引擎物理的 floor snap 语义在 Go 侧显式复刻：
+- **地面高度必须对齐真实地图**（2026-12-14 修正）：vado_gris 的 Terrain3D 实测高度——
+  堡垒内院是 y=10.14–10.26 的平台（±20 m 内），外圈草地 y≈5.2，出生点标记 y=6.25，
+  塔的碰撞只存在于 y>12。Go Zone 早期把一切放在 y=0（策略 B 的最初实现），导致
+  实体和相机位于地形表面以下 5–10 m：地面背面被剔除成灰空、客户端物理与服务器
+  权威 y=0 每个快照互相拉扯（实测 corrections 100–235/局）。现用
+  `game.VadoCourtyard()`（FloorY=10.2、±16 m 保持在平台上）+ `game.VadoSpawns()`/
+  `VadoDummyPos()`（y=10.2）；`Arena.FloorY` 参数化，单测仍用 y=0 的
+  `DefaultArena()`。轨迹一致性测试的世界同样在 y=0，两端一致，不受影响。
+- **碰撞**：平地（y=FloorY）+ 轴对齐边界墙，不做三角网格/斜坡/场景 prop 碰撞
+  （塔、栅栏等 fort 碰撞未建模：玩家可穿过塔基范围，属已知简化）。
+  Godot 引擎物理的 floor snap 语义在 Go 侧显式复刻：
   `computeGrounded` 只在「上一 tick 仍在地面」时按 `FloorSnap=0.35 m` 吸附
   （台阶下沿），跳跃滞空中途绝不吸附——无条件吸附会让跳跃提前最多 0.35 m 落地
   （轨迹测试曾实测提前 3 tick / 0.34 m，已修复）。
@@ -16,7 +25,7 @@ Go Zone 不运行 Godot CharacterBody3D。当前采用：
   以服务器状态回滚重放 pending inputs，误差超过阈值时经 `CorrectionSmoother`
   平滑吸收。**不追求逐位一致，追求有界误差**：单次校正距离阈值
   `CORRECTION_REPORT_DISTANCE = 0.001 m`，超过即计入 `corrections` 指标
-  （图形 E2E 报告 `corrections` 字段实测记录）。
+  （图形 E2E 报告 `corrections` 字段实测记录；高度对齐后应接近 0）。
 - **不声称** GDScript↔Go 轨迹逐位相同；也未把该策略外推到未实现的斜坡/碰撞体
   （未迁移内容见 PROGRESS.md 边界清单）。
 
