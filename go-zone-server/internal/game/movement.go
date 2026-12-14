@@ -287,7 +287,10 @@ func (c *CharState) moveAndSlide(arena Arena) {
 }
 
 // computeGrounded decides floor contact after the move: on the floor at y<=0,
-// or falling within the snap distance (Godot's floor snap while descending).
+// or (only while the previous tick was on the floor) falling within the snap
+// distance. Godot's move_and_slide snaps a body that never left the floor
+// (step-downs within floor_snap_length) but never snaps a jumping body back
+// mid-air; snapping unconditionally would land jumps up to 0.35 m early.
 func (c *CharState) computeGrounded(wasGrounded bool) bool {
 	if c.Pos.Y <= 0 {
 		if c.Pos.Y < 0 {
@@ -302,7 +305,7 @@ func (c *CharState) computeGrounded(wasGrounded bool) bool {
 	if c.Vel.Y > 0 {
 		return false
 	}
-	if c.Pos.Y <= FloorSnap {
+	if wasGrounded && c.Pos.Y <= FloorSnap {
 		c.Pos.Y = 0
 		c.Vel.Y = 0
 		return true
