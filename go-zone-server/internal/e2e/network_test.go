@@ -169,6 +169,62 @@ func impairedChain(t *testing.T, cfg netsim.Config) {
 		cfg.Describe(), dropped, duped, sendDrop, sendDup, rep.InputsAccepted, rep.SnapshotsSent)
 }
 
+// TestSilentSessionTimesOutThenRejoins covers involuntary-drop recovery: a
+// client that vanishes without LEAVE is kicked after the 600-tick silence
+// timeout, and a fresh login with a new ticket then receives the
+// authoritative state again (spawn backlog, snapshots, flowing inputs).
+func TestSilentSessionTimesOutThenRejoins(t *testing.T) {
+	fx := startZone(t)
+
+	first, _, _, _ := join(t, fx, "char-timeout", "Timo")
+	// Abrupt drop: the socket closes with no LEAVE datagram on the wire.
+	first.close()
+
+	// TimeoutTicks = 600 ticks at 60 Hz = 10 s; poll for the server kick.
+	deadline := time.Now().Add(13 * time.Second)
+	rep := fx.metrics.Snapshot(16 * time.Millisecond)
+	for time.Now().Before(deadline) && rep.KickTimeout == 0 {
+		time.Sleep(250 * time.Millisecond)
+		rep = fx.metrics.Snapshot(16 * time.Millisecond)
+	}
+	if rep.KickTimeout != 1 {
+		t.Fatalf("KickTimeout = %d, want 1 (silent session must be kicked)", rep.KickTimeout)
+	}
+
+	// Reconnect with a fresh ticket: full auth/ready/spawn/snapshot works.
+	second, _, snap, netID := join(t, fx, "char-timeout", "Timo")
+	if netID == 0 {
+		t.Fatal("rejoined client got no net id")
+	}
+	hasDummy := false
+	for _, e := range snap.Entities {
+		if e.Flags&protocol.EntFlagPlayer == 0 {
+			hasDummy = true
+		}
+	}
+	if !hasDummy {
+		t.Fatal("rejoin snapshot lacks the dummy (authoritative state not restored)")
+	}
+
+	// Inputs flow again after the reconnect.
+	before := snap.Own.Z
+	countBefore := snapshotCount(second)
+	sendUntil(t, second, time.Now().Add(700*time.Millisecond), 0, 127, nil)
+	after, err := second.waitSnapshotAfter(countBefore, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Own.Z >= before-0.3 {
+		t.Fatalf("no movement after rejoin: z %f -> %f", before, after.Own.Z)
+	}
+	rep = fx.metrics.Snapshot(16 * time.Millisecond)
+	if rep.AuthAccepted != 2 {
+		t.Fatalf("AuthAccepted = %d, want 2", rep.AuthAccepted)
+	}
+	t.Logf("silent session kicked and rejoined: kicks=%d auth_ok=%d",
+		rep.KickTimeout, rep.AuthAccepted)
+}
+
 // TestDuplicateLoginEvictsAndRejoins covers the disconnect/reconnect policy:
 // a second login with the same character evicts the first session (single
 // session per character), the evicted socket stops receiving anything, and a
