@@ -19,13 +19,16 @@ import (
 // (e.g. -load-clients=64 -load-duration=60s) use the same code path.
 var (
 	loadClients  = flag.Int("load-clients", 32, "concurrent bots in TestZoneLoad")
-	loadDuration = flag.Duration("load-duration", 15*time.Second, "steady-state window of TestZoneLoad")
+	loadDuration = flag.Duration("load-duration", 15*time.Second, "measured steady-state window of TestZoneLoad")
+	loadWarmup   = flag.Duration("load-warmup", 5*time.Second, "warm-up before the measured window (bots run, counters excluded)")
 	loadReport   = flag.String("load-report", "../../../test-results/load/load_report.json",
 		"where TestZoneLoad writes its JSON report (empty to skip)")
 )
 
 // loadReportPayload is the machine-readable load report (task: environment,
-// clients, duration, tick percentiles, CPU, memory, network).
+// clients, duration, tick percentiles, CPU, memory, network). Cumulative
+// fields cover the whole process; Window fields are diffs over the measured
+// window only (warm-up excluded).
 type loadReportPayload struct {
 	Timestamp   string  `json:"timestamp"`
 	GoVersion   string  `json:"go_version"`
@@ -35,9 +38,13 @@ type loadReportPayload struct {
 	Arch        string  `json:"arch"`
 	Clients     int     `json:"clients"`
 	DurationSec float64 `json:"duration_s"`
+	WarmupSec   float64 `json:"warmup_s"`
 	RampSec     float64 `json:"ramp_s"`
 
 	Tick struct {
+		// Percentiles come from the metrics ring of NON-ZERO samples taken
+		// AFTER the warm-up (the ring is reset at window start; up to 1024
+		// ticks ≈ 17 s at 60 Hz, so longer windows describe their tail).
 		Ticks       uint64 `json:"ticks"`
 		P50Us       int64  `json:"p50_us"`
 		P95Us       int64  `json:"p95_us"`
@@ -47,6 +54,23 @@ type loadReportPayload struct {
 		LagResets   uint64 `json:"lag_resets"`
 		OverBudget  uint64 `json:"over_budget"`
 	} `json:"tick"`
+
+	// Window deltas: everything below covers ONLY the measured window.
+	Window struct {
+		Ticks               uint64  `json:"ticks"`
+		ZeroSamples         uint64  `json:"zero_samples"`
+		OverBudget          uint64  `json:"over_budget"`
+		OverBudgetPerMille  float64 `json:"over_budget_per_mille"`
+		LagResets           uint64  `json:"lag_resets"`
+		SnapshotsSent       uint64  `json:"snapshots_sent"`
+		SnapshotHzPerClient float64 `json:"snapshot_hz_per_client"`
+		EventsSent          uint64  `json:"events_sent"`
+		InputsAccepted      uint64  `json:"inputs_accepted"`
+		InputsRejected      uint64  `json:"inputs_rejected"`
+		InputOverwrites     uint64  `json:"input_mailbox_overwrites"`
+		BatchesSent         uint64  `json:"bot_batches_sent"`
+		BatchesPerClientHz  float64 `json:"bot_batches_per_client_hz"`
+	} `json:"window"`
 
 	CPU struct {
 		WallSec          float64 `json:"wall_s"`
@@ -102,10 +126,11 @@ func loadMoveFor(i int) (moveX, moveY int8) {
 }
 
 // TestZoneLoad is the repeatable Go Zone load test: N bots join over real
-// UDP, then continuously send movement/attack input for the steady-state
-// window while receiving snapshots. It reports tick percentiles under load,
-// CPU, memory and network bytes as JSON (and in the test log). It is never
-// an idle measurement: every bot produces input and snapshot traffic.
+// UDP, warm up, then continuously send movement/attack input at ~60 Hz (the
+// real client's cadence, numbered from a local tick with a lead guard) for
+// the measured window while receiving snapshots. It reports tick percentiles,
+// window counters (over-budget, lag, input overwrites, snapshot rate), CPU,
+// memory and network bytes as JSON. It is never an idle measurement.
 func TestZoneLoad(t *testing.T) {
 	if *loadClients < 1 || *loadClients > 64 {
 		t.Fatalf("-load-clients=%d out of range [1,64] (fixture MaxSessions)", *loadClients)
@@ -126,18 +151,15 @@ func TestZoneLoad(t *testing.T) {
 		batchesSent   atomic.Uint64
 		failedBatches atomic.Uint64
 	)
-	deadline := time.Now().Add(*loadDuration)
-	startMem := runtime.MemStats{}
-	runtime.ReadMemStats(&startMem)
-	cpuStart := processCPUTime()
-	wallStart := time.Now()
+	deadline := time.Now().Add(*loadWarmup + *loadDuration)
 
 	for i, b := range bots {
 		wg.Add(1)
 		go func(i int, b *bot) {
 			defer wg.Done()
 			moveX, moveY := loadMoveFor(i)
-			prevTick := uint32(0)
+			var nextTick uint32
+			var prevTick uint32
 			lastEventAck := uint32(0)
 			for time.Now().Before(deadline) {
 				b.mu.Lock()
@@ -162,8 +184,17 @@ func TestZoneLoad(t *testing.T) {
 					time.Sleep(5 * time.Millisecond)
 					continue
 				}
-				// Inputs numbered with an 8-tick lead, one redundant copy.
-				tick := snapTick + 8
+				if nextTick == 0 {
+					nextTick = snapTick + 8 // initial lead, like TickSync
+				}
+				// Lead guard: never run more than 25 ticks ahead of the server
+				// (window is lead <= 30); wait for snapshots to catch up.
+				if nextTick > snapTick+25 {
+					time.Sleep(2 * time.Millisecond)
+					continue
+				}
+				tick := nextTick
+				nextTick++
 				var buttons uint16
 				if int(tick)%150 == i%150 {
 					buttons |= protocol.BtnJump
@@ -182,25 +213,33 @@ func TestZoneLoad(t *testing.T) {
 				}
 				batchesSent.Add(1)
 				prevTick = tick
-				// Pace on snapshots (like a real client's send cadence).
-				target := n + 1
-				for time.Now().Before(deadline) {
-					b.mu.Lock()
-					c := len(b.snapshots)
-					b.mu.Unlock()
-					if c >= target {
-						break
-					}
-					time.Sleep(3 * time.Millisecond)
-				}
+				// ~60 Hz: the real client sends one batch per physics tick.
+				time.Sleep(16 * time.Millisecond)
 			}
 		}(i, b)
 	}
+
+	// Warm-up: bots run, GC and caches settle; counters are excluded.
+	time.Sleep(*loadWarmup)
+
+	// --- measured window baselines ---
+	// Percentiles must describe the window only: the ring would otherwise
+	// still hold the join/warm-up stalls (that is what made a short run's p99
+	// look worse than a longer run's).
+	fx.metrics.ResetTickPercentiles()
+	startMem := runtime.MemStats{}
+	runtime.ReadMemStats(&startMem)
+	cpuStart := processCPUTime()
+	wallStart := time.Now()
+	batchesAtStart := batchesSent.Load()
+	rep0 := fx.metrics.Snapshot(16 * time.Millisecond)
+
 	wg.Wait()
 
 	wall := time.Since(wallStart)
 	cpuUsed := processCPUTime() - cpuStart
-	rep := fx.metrics.Snapshot(16 * time.Millisecond)
+	batchesWindow := batchesSent.Load() - batchesAtStart
+	rep1 := fx.metrics.Snapshot(16 * time.Millisecond)
 	txStats := fx.wire.Stats()
 	var endMem runtime.MemStats
 	runtime.ReadMemStats(&endMem)
@@ -210,32 +249,38 @@ func TestZoneLoad(t *testing.T) {
 		_, _, n, _ := b.counts()
 		snapsReceived += uint64(n)
 	}
+	windowSec := loadDuration.Seconds()
 
 	// --- assertions: the run must actually have loaded the zone ---
-	if rep.AuthAccepted != uint64(*loadClients) {
-		t.Errorf("AuthAccepted = %d, want %d", rep.AuthAccepted, *loadClients)
+	if rep1.AuthAccepted != uint64(*loadClients) {
+		t.Errorf("AuthAccepted = %d, want %d", rep1.AuthAccepted, *loadClients)
 	}
-	if rep.Sessions != *loadClients {
-		t.Errorf("Sessions = %d, want %d", rep.Sessions, *loadClients)
+	if rep1.Sessions != *loadClients {
+		t.Errorf("Sessions = %d, want %d", rep1.Sessions, *loadClients)
 	}
-	if batchesSent.Load() == 0 || failedBatches.Load() > 0 {
-		t.Errorf("input traffic: sent=%d failed=%d", batchesSent.Load(), failedBatches.Load())
+	if batchesWindow == 0 || failedBatches.Load() > 0 {
+		t.Errorf("input traffic: window=%d failed=%d", batchesWindow, failedBatches.Load())
 	}
-	if rep.SnapshotsSent == 0 || snapsReceived == 0 {
-		t.Errorf("no snapshot traffic: sent=%d received=%d", rep.SnapshotsSent, snapsReceived)
+	if rep1.SnapshotsSent == 0 || snapsReceived == 0 {
+		t.Errorf("no snapshot traffic: sent=%d received=%d", rep1.SnapshotsSent, snapsReceived)
 	}
-	// Conservative lower bound: each bot paces on ~30 Hz snapshots but waits
-	// at least one frame per send, so >= 5 batches/s/bot is a floor.
-	if min := uint64(*loadClients) * uint64(*loadDuration/time.Second) * 5; batchesSent.Load() < min {
-		t.Errorf("batches = %d, want at least %d", batchesSent.Load(), min)
+	// ~60 batches/s/bot; >= 40/s/bot is a conservative floor.
+	if min := float64(*loadClients) * windowSec * 40; float64(batchesWindow) < min {
+		t.Errorf("window batches = %d, want at least %.0f", batchesWindow, min)
 	}
-	if rep.InputsAccepted == 0 {
+	if rep1.InputsAccepted == 0 {
 		t.Fatal("no inputs accepted")
 	}
 	// The combat path must participate in the load, not just movement: bots
 	// press primary every ~2 s each.
 	if fx.world.AttacksStarted == 0 {
-		t.Error("no attacks started during the load window")
+		t.Error("no attacks started during the load")
+	}
+	// Snapshot cadence sanity: the zone sends one snapshot per session every
+	// 2 ticks (30 Hz); a big shortfall would mean the test measured a stall.
+	snapHz := float64(rep1.SnapshotsSent-rep0.SnapshotsSent) / windowSec / float64(*loadClients)
+	if snapHz < 25 || snapHz > 35 {
+		t.Errorf("snapshot rate = %.1f Hz/client, want ~30", snapHz)
 	}
 
 	// --- report ---
@@ -247,16 +292,32 @@ func TestZoneLoad(t *testing.T) {
 	out.OS = runtime.GOOS
 	out.Arch = runtime.GOARCH
 	out.Clients = *loadClients
-	out.DurationSec = loadDuration.Seconds()
+	out.DurationSec = windowSec
+	out.WarmupSec = loadWarmup.Seconds()
 	out.RampSec = ramp.Seconds()
-	out.Tick.Ticks = rep.Ticks
-	out.Tick.P50Us = rep.TickP50.Microseconds()
-	out.Tick.P95Us = rep.TickP95.Microseconds()
-	out.Tick.P99Us = rep.TickP99.Microseconds()
-	out.Tick.MaxUs = rep.TickMax.Microseconds()
-	out.Tick.ZeroSamples = rep.TickZeroSamples
-	out.Tick.LagResets = rep.LagResets
-	out.Tick.OverBudget = rep.TicksOverBudget
+	out.Tick.Ticks = rep1.Ticks
+	out.Tick.P50Us = rep1.TickP50.Microseconds()
+	out.Tick.P95Us = rep1.TickP95.Microseconds()
+	out.Tick.P99Us = rep1.TickP99.Microseconds()
+	out.Tick.MaxUs = rep1.TickMax.Microseconds()
+	out.Tick.ZeroSamples = rep1.TickZeroSamples
+	out.Tick.LagResets = rep1.LagResets
+	out.Tick.OverBudget = rep1.TicksOverBudget
+	out.Window.Ticks = rep1.Ticks - rep0.Ticks
+	out.Window.ZeroSamples = rep1.TickZeroSamples - rep0.TickZeroSamples
+	out.Window.OverBudget = rep1.TicksOverBudget - rep0.TicksOverBudget
+	if out.Window.Ticks > 0 {
+		out.Window.OverBudgetPerMille = float64(out.Window.OverBudget) / float64(out.Window.Ticks) * 1000
+	}
+	out.Window.LagResets = rep1.LagResets - rep0.LagResets
+	out.Window.SnapshotsSent = rep1.SnapshotsSent - rep0.SnapshotsSent
+	out.Window.SnapshotHzPerClient = snapHz
+	out.Window.EventsSent = rep1.EventsSent - rep0.EventsSent
+	out.Window.InputsAccepted = rep1.InputsAccepted - rep0.InputsAccepted
+	out.Window.InputsRejected = rep1.InputsRejected - rep0.InputsRejected
+	out.Window.InputOverwrites = rep1.InputMailboxOverwrites - rep0.InputMailboxOverwrites
+	out.Window.BatchesSent = batchesWindow
+	out.Window.BatchesPerClientHz = float64(batchesWindow) / windowSec / float64(*loadClients)
 	out.CPU.WallSec = wall.Seconds()
 	out.CPU.ProcessCPUSec = cpuUsed.Seconds()
 	if wall > 0 {
@@ -271,27 +332,29 @@ func TestZoneLoad(t *testing.T) {
 	out.Network.BytesOut = txStats.BytesOut
 	out.Network.PacketsIn = txStats.PacketsIn
 	out.Network.PacketsOut = txStats.PacketsOut
-	out.Game.Sessions = rep.Sessions
-	out.Game.AuthAccepted = rep.AuthAccepted
-	out.Game.SnapshotsSent = rep.SnapshotsSent
-	out.Game.EventsSent = rep.EventsSent
-	out.Game.InputsAccepted = rep.InputsAccepted
-	out.Game.InputsRejected = rep.InputsRejected
+	out.Game.Sessions = rep1.Sessions
+	out.Game.AuthAccepted = rep1.AuthAccepted
+	out.Game.SnapshotsSent = rep1.SnapshotsSent
+	out.Game.EventsSent = rep1.EventsSent
+	out.Game.InputsAccepted = rep1.InputsAccepted
+	out.Game.InputsRejected = rep1.InputsRejected
 	out.Game.AttacksStarted = fx.world.AttacksStarted
 	out.Bots.BatchesSent = batchesSent.Load()
 	out.Bots.SnapshotsReceived = snapsReceived
 	out.Bots.FailedBatches = failedBatches.Load()
 
-	t.Logf("load %d clients × %.0fs (ramp %.1fs): tick p50/p95/p99/max = %d/%d/%d/%d µs (zero=%d), "+
-		"cpu %.1f%% of one core (%.1fs), heap %.1f MB, net in/out %.1f/%.1f MB (%d/%d pkts), "+
-		"snapshots %d, inputs %d",
-		out.Clients, out.DurationSec, out.RampSec,
-		out.Tick.P50Us, out.Tick.P95Us, out.Tick.P99Us, out.Tick.MaxUs, out.Tick.ZeroSamples,
+	t.Logf("load %d clients × %.0fs window (warmup %.0fs, ramp %.1fs): "+
+		"tick p50/p95/p99/max = %d/%d/%d/%d µs (window zero=%d over=%d lag=%d), "+
+		"snap %.1f Hz/client, batches %.1f/s/client, cpu %.1f%% of one core (%.1fs), "+
+		"heap %.1f MB, net in/out %.1f/%.1f MB (%d/%d pkts)",
+		out.Clients, out.DurationSec, out.WarmupSec, out.RampSec,
+		out.Tick.P50Us, out.Tick.P95Us, out.Tick.P99Us, out.Tick.MaxUs,
+		out.Window.ZeroSamples, out.Window.OverBudget, out.Window.LagResets,
+		out.Window.SnapshotHzPerClient, out.Window.BatchesPerClientHz,
 		out.CPU.PercentOfOneCore, out.CPU.ProcessCPUSec,
 		float64(out.Memory.HeapInuseBytes)/1e6,
 		float64(out.Network.BytesIn)/1e6, float64(out.Network.BytesOut)/1e6,
-		out.Network.PacketsIn, out.Network.PacketsOut,
-		out.Game.SnapshotsSent, out.Game.InputsAccepted)
+		out.Network.PacketsIn, out.Network.PacketsOut)
 
 	if *loadReport != "" {
 		raw, err := json.MarshalIndent(out, "", "\t")
