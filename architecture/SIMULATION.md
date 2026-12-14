@@ -65,6 +65,30 @@ Go Zone 不运行 Godot CharacterBody3D。当前采用：
    扩展轨迹（新增 fixture 段），先量化误差再决定是否需要更精细的碰撞移植；
    在此之前预测校正策略保持不变。
 
+## NPC AI（M5 切片：仇恨/攻击/拴绳/重生）
+
+实现位置：`internal/game/npc.go`（NpcBrain 状态机）+ `world.go`（Step 第0步合成
+输入、令牌表、警戒广播、伤害台账/免疫、按 respawn_base 重生）。**TickFire 零改动**：
+NPC 全部在 adapter 的 `zone.Game` 实现内，minimal-zone 未涉及。
+
+数值逐项对照上游（bandit_swordsman.tres / npc_definition.gd / hfsm_brain.gd /
+attack_tokens.gd），测试见 TEST_RESULTS.md §M5。切片简化（如实记录）：
+
+- **无 PATROL/导航**：状态机为 REST→ALERT→COMBAT→RETURN；移动为直奔目标/桩
+  （平地直线），无寻路网格。
+- **视线**：平地庭院没有内部遮挡物，LoS 恒为真——只保留半径+锥角+听觉；
+  上游的物理射线遮挡未迁（有墙场景时需补）。
+- **攻击**：NPC 按共享轻击出拳（windup12/伤害90、扇形2.6m/100°），未迁
+  npc_guard 武器表（windup0.45s、伤害85、heavy/block 0.15 概率）。
+- **尸体**：死亡后保留到重生（上游300t 后移除尸体）。
+- **PostRadius=10m**：失去目标后「离桩10m 内原地歇息、之外回桩」是切片近似
+  （上游按路线/驻守点概念，未公布半径）。
+- **免疫**：RETURN 归途不可选中/不受击（= 上游 protected_until），到家满血。
+- **图形端血条**：实体记录不含 max_health，客户端按100 上限量化——NPC(1000/200)
+  血条显示偏满，以 DEATH/RESPAWN 事件为准。
+- **e2e 测试定义覆盖**：集成/图形测试用 HP200、攻击间隔3s、重生2s（上游原值
+  由单测锁定），避免单 bot 对局超出合理时长。
+
 ## 再生成命令
 
 ```bash
