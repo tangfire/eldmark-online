@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"os/signal"
@@ -35,6 +36,9 @@ func main() {
 		impairLoss = flag.Float64("impair-loss", 0, "drop probability per packet per direction [0,1)")
 		impairDup  = flag.Float64("impair-dup", 0, "duplicate probability per packet per direction [0,1)")
 		impairSeed = flag.Int64("impair-seed", 1, "impairment RNG seed")
+		npc        = flag.Bool("npc", false, "spawn the M5 courtyard bandit (NPC AI slice)")
+		npcRespawn = flag.Duration("npc-respawn", 120*time.Second,
+			"bandit respawn time (respawn_base_s; the E2E uses a short value)")
 	)
 	flag.Parse()
 
@@ -64,6 +68,14 @@ func main() {
 	world := game.NewWorld(game.VadoCourtyard())
 	if *dummy {
 		world.SpawnDummy(game.VadoDummyPos(), 0, 0)
+	}
+	if *npc {
+		def := game.BanditSwordsman()
+		def.RespawnTicks = int(npcRespawn.Seconds() * 60)
+		// Corner post facing the courtyard centre; aggro radius16 covers the
+		// approach lane without waking during the dummy phase at z=-6.
+		world.SpawnNpc("Bandit Swordsman", def,
+			game.Vec3{X: -14, Y: 10.2, Z: -14}, -3*math.Pi/4, 0)
 	}
 	adapter := game.NewAdapter(world, game.VadoSpawns())
 	actor := zone.NewActor(zone.Config{

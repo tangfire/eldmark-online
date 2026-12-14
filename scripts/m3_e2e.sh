@@ -33,6 +33,7 @@ sleep 1
 
 echo "== start go-zone =="
 /tmp/go-zone.exe -addr 127.0.0.1:24700 -metrics 127.0.0.1:24701 -ticket-key "$KEY" \
+  -npc -npc-respawn=6s \
   "${IMPAIR_ARGS[@]}" > "$RES/zone.log" 2>&1 &
 ZONE_PID=$!
 
