@@ -1,0 +1,69 @@
+# 模拟实现策略与误差处理（Go Zone ↔ Godot 客户端预测）
+
+本文件记录 Go 服务端模拟与 Godot 客户端预测的一致性策略、实测数据和接受的误差。
+movement.go、trajectory_test.go 与 TEST_RESULTS.md 引用本文件。
+
+## 策略 B：简化碰撞 + 有界预测校正（当前实现）
+
+Go Zone 不运行 Godot CharacterBody3D。当前采用：
+
+- **碰撞**：平地（y=0）+ 轴对齐边界墙（60×60 m 竞技场），不做三角网格/斜坡/场景
+  prop 碰撞。Godot 引擎物理的 floor snap 语义在 Go 侧显式复刻：
+  `computeGrounded` 只在「上一 tick 仍在地面」时按 `FloorSnap=0.35 m` 吸附
+  （台阶下沿），跳跃滞空中途绝不吸附——无条件吸附会让跳跃提前最多 0.35 m 落地
+  （轨迹测试曾实测提前 3 tick / 0.34 m，已修复）。
+- **权威与校正**：服务端权威决定移动合法性、命中与伤害；客户端 `ClientPrediction`
+  以服务器状态回滚重放 pending inputs，误差超过阈值时经 `CorrectionSmoother`
+  平滑吸收。**不追求逐位一致，追求有界误差**：单次校正距离阈值
+  `CORRECTION_REPORT_DISTANCE = 0.001 m`，超过即计入 `corrections` 指标
+  （图形 E2E 报告 `corrections` 字段实测记录）。
+- **不声称** GDScript↔Go 轨迹逐位相同；也未把该策略外推到未实现的斜坡/碰撞体
+  （未迁移内容见 PROGRESS.md 边界清单）。
+
+## 跨语言轨迹一致性（已实测）
+
+固定输入轨迹黄金测试，两端回放同一份 795 tick 输入（`tests/fixtures/`）：
+
+- 输入：`godot-client/tests/fixtures/trajectory_v1.inputs.json`
+  （Go 生成器 `internal/game/trajectory_test.go -update-inputs`，
+  含跑动/转身/横移/后退/冲刺/跳跃/斜向/ yaw 环绕边界）。
+- Godot 侧真值：`godot --headless --path godot-client -s res://tools/dump_trajectory.gd`
+  ——用**真实的** `PlayerCharacter.simulate`（客户端预测同一份代码）逐 tick 转储
+  `trajectory_v1.states.json`。
+- Go 侧回放：`go test ./internal/game/ -run TestTrajectoryParity`，
+  `CharState.Simulate` + `RestOutput`，逐 tick 对比。
+
+**实测结果（2026-12-14，795 tick ≈ 13.3 s）**：
+
+| 指标 | 实测 | 断言边界 |
+|---|---|---|
+| 最大位置误差 | **0.001 m**（恒定：Godot 刚体停在碰撞余量 y=0.001，Go 为 y=0） | 0.01 m |
+| 最大 yaw 误差 | **0.000000 rad** | 0.005 rad |
+| grounded 不符 tick | **0** | ≤6（着地过渡容忍） |
+| prev_buttons / last_input_tick / coyote / jump_buffer 不符 | **0**（要求逐 tick 相等） | 0 |
+
+覆盖的动作段：静止 → 直跑 → 移动中 180° 转身 → 横移 → 后退 → 冲刺 →
+跳跃（含空中位移与落地）→ 斜向 90° 转身 → 原地转身到 yaw 环绕点 →
+跨越 yaw 0 的环绕边界。
+
+## 误差处理决策
+
+1. **恒定 1 mm 地面偏移**：接受，不修。来源是 Godot 碰撞余量，方向已知、
+   不随时间增长，远低于任何可感知阈值；强行对齐会把 Go 的 y=0 语义复杂化。
+2. **瞬态偏差**（当前轨迹中没有超过 1 mm 的）：由预测校正吸收；校正次数与
+   最大校正距离进 E2E 报告，可回归对比。
+3. **超出平地模型的几何**（斜坡、场景碰撞体）：未迁移。迁移时按本文件流程
+   扩展轨迹（新增 fixture 段），先量化误差再决定是否需要更精细的碰撞移植；
+   在此之前预测校正策略保持不变。
+
+## 再生成命令
+
+```bash
+# 1) 修改输入模式后（或首次）：
+cd eldmark-online/go-zone-server
+go test ./internal/game/ -run TestTrajectoryParity -update-inputs
+# 2) 重新转储 Godot 真值：
+godot --headless --path ../../godot-client -s res://tools/dump_trajectory.gd
+# 3) 对比（必须两个 fixture 一起提交）：
+go test ./internal/game/ -run TestTrajectoryParity -v
+```
