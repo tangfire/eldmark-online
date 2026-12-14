@@ -24,6 +24,7 @@ type zoneFixture struct {
 	addr    *net.UDPAddr
 	metrics *zone.Metrics
 	wire    transport.Transport
+	world   *game.World
 	stop    func()
 }
 
@@ -53,8 +54,10 @@ func startZoneImpaired(t *testing.T, cfg *netsim.Config) *zoneFixture {
 	actor := zone.NewActor(zone.Config{
 		ZoneID:   "vado_gris",
 		TickRate: 60,
-		Verifier: auth.NewVerifier(testKey, "vado_gris"),
-		Metrics:  metrics,
+		// Headroom above the load test's client count (the default cap is 32).
+		MaxSessions: 64,
+		Verifier:    auth.NewVerifier(testKey, "vado_gris"),
+		Metrics:     metrics,
 	}, adapter, wire)
 	stop := make(chan struct{})
 	go zone.ReadLoop(wire, actor, stop)
@@ -64,7 +67,7 @@ func startZoneImpaired(t *testing.T, cfg *netsim.Config) *zoneFixture {
 		_ = tx.Close()
 	})
 	local := tx.LocalAddr()
-	return &zoneFixture{addr: local, metrics: metrics, wire: wire,
+	return &zoneFixture{addr: local, metrics: metrics, wire: wire, world: world,
 		stop: func() { close(stop); tx.Close() }}
 }
 
