@@ -33,7 +33,7 @@
 - `go-zone-server/`：固定 60Hz Tick、UDP 协议、移动、近战三段连段、命中伤害、
   死亡/重生、HMAC 票据验签/防重放（跨 socket 重放拒绝、同地址握手幂等）、
   `-impair-rtt/jitter/loss/dup/seed` 扰动注入、**可重复负载测试**（TestZoneLoad，
-  tick 分位数/CPU/内存/网络 JSON 报告）；
+  5s 暖机 + 全窗口 tick 分位数（样本环按窗口容量预分配、覆盖断言）、暖机/窗口/进程累计三层指标分开、CPU/内存/网络 JSON 报告）；
   `go test ./...` 全绿（含双 bot 端到端、扰动、超时重连、负载、轨迹一致性）。
   见 go-zone-server/README.md。
 - `nakama-server/`：`join_zone` 签票 RPC（黄金向量与 Go Zone 验签端互锁）。
@@ -82,9 +82,10 @@ ZONE_TICKET_KEY='m3-e2e-key-2026' ZONE_IMPAIR_RTT=100ms ZONE_IMPAIR_JITTER=20ms 
   E2E_RESULTS="$PWD/test-results/m3-impair" bash scripts/m3_e2e.sh
 
 # Go Zone 负载（报告写 test-results/load/*.json）：
+# 分位数覆盖整个测量窗口；口径分层见根目录 TEST_RESULTS.md §m4.3
 cd go-zone-server
-go test ./internal/e2e/ -run TestZoneLoad -v -load-clients=32 -load-duration=15s
-go test ./internal/e2e/ -run TestZoneLoad -v -load-clients=64 -load-duration=30s \
+go test ./internal/e2e/ -run TestZoneLoad -v -load-clients=32 -load-duration=15s -load-warmup=5s
+go test ./internal/e2e/ -run TestZoneLoad -v -load-clients=64 -load-duration=30s -load-warmup=5s \
   -load-report=../../../test-results/load/load_report_64x30s.json
 
 # GDScript↔Go 轨迹一致性（改输入模式后按 architecture/SIMULATION.md 再生成）：
