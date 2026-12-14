@@ -13,6 +13,8 @@ type EntityType uint8
 const (
 	EntityPlayer EntityType = iota
 	EntityDummy
+	// EntityNpc is a server-driven body with an NpcBrain (M5 slice).
+	EntityNpc
 )
 
 // History sizing: enough for MaxRewindTicks (24) plus slack.
@@ -75,9 +77,14 @@ type Entity struct {
 	RTTTicks int
 	// LastPitch is the pitch of the most recently applied input (snapshot only).
 	LastPitch int16
-	// SpawnPos is where this entity respawns.
+	// SpawnPos is where this entity respawns (for NPCs: the leash post).
 	SpawnPos Vec3
 	SpawnYaw float64
+	// Npc is the AI brain; nil for players and the training dummy.
+	Npc *NpcBrain
+	// DamageFrom is the upstream Combatant ledger (damage received per
+	// attacker); NPC target scoring reads it.
+	DamageFrom map[uint16]uint32
 }
 
 type histEntry struct {
@@ -115,6 +122,10 @@ type World struct {
 
 	pending []EventBody
 
+	// npcTokens is the attack-token table (attack_tokens.gd): at most
+	// NpcMaxTokensPerTarget live claims per target, TTL NpcTokenTTLTicks.
+	npcTokens map[uint16][]npcToken
+
 	// Counters surfaced through metrics.
 	AttacksStarted uint64
 	HitsResolved   uint64
@@ -130,6 +141,7 @@ func NewWorld(arena Arena) *World {
 		NextNetID: 1,
 		entities:  make(map[uint16]*Entity),
 		history:   make(map[uint16]*entityHistory),
+		npcTokens: make(map[uint16][]npcToken),
 	}
 }
 
@@ -174,6 +186,24 @@ func (w *World) SpawnPlayer(name string, pos Vec3, yaw float64, spawnTick uint32
 }
 
 // SpawnDummy adds an immortal training dummy (still mode, neutral side).
+// SpawnNpc adds a hostile NPC driven by an NpcBrain (M5: aggro/attack/leash
+// domain). The spawn position doubles as the leash post.
+func (w *World) SpawnNpc(name string, def NpcDefinition, pos Vec3, yaw float64, spawnTick uint32) *Entity {
+	id := w.NextNetID
+	w.NextNetID++
+	e := &Entity{
+		NetID: id, Type: EntityNpc, Name: name, SpawnTick: spawnTick,
+		Char:   CharState{Pos: pos, Yaw: yaw, Grounded: true},
+		Combat: NewCombatState(),
+		Health: def.MaxHealth, MaxHealth: def.MaxHealth,
+		SpawnPos: pos, SpawnYaw: yaw,
+	}
+	e.Npc = newNpcBrain(def, id, spawnTick)
+	w.add(e)
+	w.emitSpawn(e)
+	return e
+}
+
 func (w *World) SpawnDummy(pos Vec3, yaw float64, spawnTick uint32) *Entity {
 	id := w.NextNetID
 	w.NextNetID++
@@ -240,6 +270,10 @@ func (w *World) DrainEvents() []EventBody {
 // the input applied this tick (players only; entities absent are neutral).
 func (w *World) Step(tick uint32, inputs map[uint16]Input) {
 	w.Tick = tick
+
+	// 0. NPC brains think and push their synthetic inputs (upstream step 0:
+	// run_npc_brains pushes into the NPC input queue).
+	w.stepNpcInputs(tick, inputs)
 
 	// 1. Movement + action machine, ascending net id (deterministic order).
 	for _, id := range w.order {
@@ -355,8 +389,22 @@ func computeDamage(base int) int {
 }
 
 func (w *World) applyHit(attacker, target *Entity, atk *AttackDef, tick uint32) {
+	// slice: an NPC on its way home after the leash is immune (upstream
+	// protected_until = tick + 3600 set when RETURN begins).
+	if target.Npc != nil && target.Npc.State == NpcReturn {
+		return
+	}
 	damage := computeDamage(atk.BaseDamage)
 	w.HitsResolved++
+	target.LastDamagedTick = tick
+	if target.DamageFrom == nil {
+		target.DamageFrom = make(map[uint16]uint32)
+	}
+	target.DamageFrom[attacker.NetID] += uint32(damage)
+	if target.Npc != nil {
+		target.Npc.NoteDamage(attacker.NetID, uint32(damage),
+			horizontalDist(target.Char.Pos, attacker.Char.Pos))
+	}
 
 	if target.Type == EntityDummy {
 		// Immortal training dummy: health never drops below 1, full heal after 5 s.
@@ -364,7 +412,6 @@ func (w *World) applyHit(attacker, target *Entity, atk *AttackDef, tick uint32) 
 		if target.Health < 1 {
 			target.Health = 1
 		}
-		target.LastDamagedTick = tick
 	} else {
 		target.Health -= damage
 	}
@@ -376,7 +423,12 @@ func (w *World) applyHit(attacker, target *Entity, atk *AttackDef, tick uint32) 
 
 	if target.Type != EntityDummy && target.Health <= 0 && !target.Dead {
 		target.Dead = true
-		target.RespawnTick = tick + RespawnDelayTicks
+		respawnDelay := RespawnDelayTicks
+		if target.Npc != nil {
+			// Spawner respawn: respawn_base_s * 60 from the definition.
+			respawnDelay = target.Npc.Def.RespawnTicks
+		}
+		target.RespawnTick = tick + uint32(respawnDelay)
 		target.Combat.Reset()
 		w.Deaths++
 		w.emit(EventBody{Tick: tick, Kind: protocol.EventDeath, Target: target.NetID, Killer: attacker.NetID})
@@ -392,21 +444,120 @@ func (w *World) stepLifecycle(tick uint32) {
 			if e.Health < e.MaxHealth && tick-e.LastDamagedTick >= DummyHealTicks {
 				e.Health = e.MaxHealth
 			}
-		case EntityPlayer:
+		case EntityPlayer, EntityNpc:
 			if e.Dead && tick >= e.RespawnTick {
 				e.Dead = false
 				e.Health = e.MaxHealth
 				e.Char.Pos = e.SpawnPos
 				e.Char.Vel = Vec3{}
 				e.Char.Yaw = e.SpawnYaw
-				e.Char.Grounded = e.SpawnPos.Y <= 0
+				e.Char.Grounded = true
 				e.Char.PrevButtons = 0
 				e.Char.CoyoteTicks = 0
 				e.Char.JumpBufferTicks = 0
 				e.Combat.Reset()
+				if e.Npc != nil {
+					e.Npc.OnRespawn(tick)
+				}
 				w.Respawns++
 				w.emit(EventBody{Tick: tick, Kind: protocol.EventRespawn, Target: id})
 			}
+		}
+	}
+}
+
+// npcToken is one live attack claim (attack_tokens.gd).
+type npcToken struct {
+	npc  uint16
+	tick uint32
+}
+
+// stepNpcInputs runs the AI of every living NPC and writes its synthetic input
+// for this tick (upstream: brains think on a staggered cadence and their plan
+// is pushed as one PlayerInput per tick).
+func (w *World) stepNpcInputs(tick uint32, inputs map[uint16]Input) {
+	for _, id := range w.order {
+		e := w.entities[id]
+		if e.Type != EntityNpc || e.Npc == nil || e.Dead {
+			continue
+		}
+		e.Npc.Update(tick, e, w)
+		inputs[id] = e.Npc.InputForTick(tick, e)
+	}
+}
+
+// playersAlive returns the living players (the only NPC targets).
+func (w *World) playersAlive() []*Entity {
+	out := make([]*Entity, 0, 8)
+	for _, id := range w.order {
+		e := w.entities[id]
+		if e.Type == EntityPlayer && !e.Dead {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// alertNpcGroup wakes nearby resting NPCs when one engages (group alert).
+func (w *World) alertNpcGroup(from uint16, pos Vec3, radius float64, tick uint32) {
+	for _, id := range w.order {
+		if id == from {
+			continue
+		}
+		e := w.entities[id]
+		if e.Type != EntityNpc || e.Npc == nil || e.Dead || e.Npc.State != NpcRest {
+			continue
+		}
+		if horizontalDist(pos, e.Char.Pos) > radius {
+			continue
+		}
+		e.Npc.State = NpcAlert
+		e.Npc.reactionUntil = tick + uint32(e.Npc.randRange(
+			e.Npc.Def.ReactionMinTicks, e.Npc.Def.ReactionMaxTicks))
+	}
+}
+
+// tryClaimNpcToken claims one of the NpcMaxTokensPerTarget slots for npc on
+// target; expired claims (TTL NpcTokenTTLTicks) never count.
+func (w *World) tryClaimNpcToken(target, npc uint16, tick uint32) bool {
+	alive := make([]npcToken, 0, len(w.npcTokens[target])+1)
+	for _, h := range w.npcTokens[target] {
+		if tick-h.tick < NpcTokenTTLTicks {
+			alive = append(alive, h)
+		}
+	}
+	if len(alive) >= NpcMaxTokensPerTarget {
+		w.npcTokens[target] = alive
+		return false
+	}
+	alive = append(alive, npcToken{npc: npc, tick: tick})
+	w.npcTokens[target] = alive
+	return true
+}
+
+// renewNpcToken refreshes the claim while the NPC keeps attacking.
+func (w *World) renewNpcToken(target, npc uint16, tick uint32) {
+	for i, h := range w.npcTokens[target] {
+		if h.npc == npc {
+			w.npcTokens[target][i].tick = tick
+			return
+		}
+	}
+}
+
+// releaseNpcTokens drops every claim held by npc (death, leash, unbind).
+func (w *World) releaseNpcTokens(npc uint16) {
+	for target, holders := range w.npcTokens {
+		kept := make([]npcToken, 0, len(holders))
+		for _, h := range holders {
+			if h.npc != npc {
+				kept = append(kept, h)
+			}
+		}
+		if len(kept) == 0 {
+			delete(w.npcTokens, target)
+		} else {
+			w.npcTokens[target] = kept
 		}
 	}
 }
