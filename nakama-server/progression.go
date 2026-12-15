@@ -1,0 +1,359 @@
+package main
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"time"
+)
+
+// Character progression and persistence rules for the M5-3 slice. The
+// originals are eldmark-original/docs/advancement.md (60-level curve, XP
+// sources), progression.md (wallet/inventory/save invariants S1-S9) and
+// platform.md (storage envelope); the mapping and every simplification are
+// recorded in eldmark-online/architecture/PROGRESSION_MIGRATION.md.
+//
+// Invariants kept from the original (progression.md §6):
+//   - level is DERIVED from xp_total, never submitted by any caller;
+//   - gold never goes negative and is clamped to the1e9 cap;
+//   - the client submits intents only (equip, claim); every mutation runs
+//     here, server-side, behind an OCC version check.
+
+// StateFormat is the stored progress format; a newer format from a future
+// build is rejected as stale instead of silently misread.
+const StateFormat = 1
+
+// Currency and sanity caps (progression.md §5: Gold cap 1e9; per-grant
+// bounds defend against a compromised zone even though the HMAC already
+// authenticates the caller).
+const (
+	GoldCap         int64 = 1_000_000_000
+	MaxSettleXP     int64 = 5000
+	MaxSettleGold   int64 = 10000
+	StarterBagSlots       = 30
+)
+
+// MaxLevel is the advancement.md phase6-8 cap.
+const MaxLevel = 60
+
+// xpRate is r(L) from advancement.md: XP per hour at level L.
+func xpRate(level int) float64 {
+	return 6000 * (1 + 0.1*float64(level-1))
+}
+
+// XPToNext is xp_to_next(L) = round10(r(L) * m(L) / 60) with
+// m(L) = 8 + 8.5*sqrt(L-1); ties round up (floor(x/10+0.5)*10).
+// 0 at the cap.
+func XPToNext(level int) int {
+	if level >= MaxLevel || level < 1 {
+		return 0
+	}
+	minutes := 8 + 8.5*math.Sqrt(float64(level-1))
+	raw := xpRate(level) * minutes / 60
+	return int(math.Floor(raw/10+0.5)) * 10
+}
+
+// LevelForXP walks the curve: the highest L whose cumulative requirement is
+// still <= xp (level1 needs0). This is the ONLY place level comes from.
+func LevelForXP(xp int64) int {
+	if xp < 0 {
+		return 1
+	}
+	level := 1
+	var have int64
+	for level < MaxLevel {
+		next := int64(XPToNext(level))
+		if have+next > xp {
+			break
+		}
+		have += next
+		level++
+	}
+	return level
+}
+
+// Item container codes (progression.md §4).
+const (
+	ContainerBag       = 0
+	ContainerEquipment = 1
+)
+
+// Equipment slots (items.md: NONE/WEAPON/HEAD/CHEST/HANDS/LEGS/FEET).
+const (
+	SlotNone   = 0
+	SlotWeapon = 1
+	SlotHead   = 2
+	SlotChest  = 3
+	SlotHands  = 4
+	SlotLegs   = 5
+	SlotFeet   = 6
+)
+
+// ItemDef is the small item registry of the slice (the original has the
+// full data/tables; only starter gear exists here).
+type ItemDef struct {
+	ID            string
+	EquipSlot     int
+	RequiredLevel int
+	MaxStack      int
+	Starter       bool
+}
+
+var itemDefs = map[string]ItemDef{
+	"rusty_sword": {ID: "rusty_sword", EquipSlot: SlotWeapon, RequiredLevel: 1, MaxStack: 1, Starter: true},
+	"cloth_vest":  {ID: "cloth_vest", EquipSlot: SlotChest, RequiredLevel: 1, MaxStack: 1, Starter: true},
+	"cloth_helm":  {ID: "cloth_helm", EquipSlot: SlotHead, RequiredLevel: 1, MaxStack: 1, Starter: true},
+	// Illegal-by-example item: known definition but level requirement beyond
+	// any slice character, used by the tests (items.md required_level<=40).
+	"royal_blade": {ID: "royal_blade", EquipSlot: SlotWeapon, RequiredLevel: 40, MaxStack: 1},
+}
+
+// Item is one inventory instance (progression.md instance subset).
+type Item struct {
+	UID       int64  `json:"uid"`
+	DefID     string `json:"def_id"`
+	Count     int    `json:"count"`
+	Container int    `json:"container"`
+	Slot      int    `json:"slot"`
+	Bound     bool   `json:"bound"`
+}
+
+// CharacterState is the persisted slice of a character (one Nakama storage
+// object; the original splits it across characters/character_progress/
+// item_instances/character_wallets tables).
+type CharacterState struct {
+	Format         int      `json:"format"`
+	UserID         string   `json:"user_id"`
+	CharacterID    string   `json:"character_id"`
+	Name           string   `json:"name"`
+	Realm          int      `json:"realm"`
+	XP             int64    `json:"xp_total"` // the only XP truth
+	Level          int      `json:"level"`    // derived on every load/mutate
+	Gold           int64    `json:"gold"`
+	BagSlots       int      `json:"bag_slots"`
+	Items          []Item   `json:"items"`
+	ClaimedRewards []string `json:"claimed_rewards"` // claim idempotency keys
+	SettledGrants  []string `json:"settled_grants"`  // combat settle ids (bounded)
+	UpdatedAt      int64    `json:"updated_at"`
+}
+
+// Runtime errors mapped to RPC error payloads.
+var (
+	ErrVersionConflict = errors.New("version conflict")
+	ErrStaleState      = errors.New("stale character data")
+	ErrForbiddenUser   = errors.New("user mismatch")
+	ErrItemNotFound    = errors.New("item not in bag")
+	ErrIllegalItem     = errors.New("illegal item definition")
+	ErrCannotEquip     = errors.New("level or slot does not allow equipping")
+	ErrAlreadyEquipped = errors.New("item already equipped")
+	ErrBadAmount       = errors.New("amount out of range")
+	ErrAlreadyClaimed  = errors.New("reward already claimed")
+	ErrClaimNotEarned  = errors.New("reward not earned yet")
+	ErrBadSignature    = errors.New("bad settle signature")
+)
+
+// NewCharacterState builds the default profile for a first read (creation
+// intent): level1, no XP, no gold, starter bag with three items.
+func NewCharacterState(userID, characterID, name string, realm int) *CharacterState {
+	st := &CharacterState{
+		Format:      StateFormat,
+		UserID:      userID,
+		CharacterID: characterID,
+		Name:        name,
+		Realm:       realm,
+		Level:       1,
+		BagSlots:    StarterBagSlots,
+		UpdatedAt:   time.Now().Unix(),
+	}
+	uid := int64(1)
+	for _, defID := range []string{"rusty_sword", "cloth_vest", "cloth_helm"} {
+		st.Items = append(st.Items, Item{
+			UID: uid, DefID: defID, Count: 1,
+			Container: ContainerBag, Slot: -1,
+		})
+		uid++
+	}
+	return st
+}
+
+// Normalize recomputes every derived field after a load or a mutation:
+// level from XP, clamp gold, re-stamp UpdatedAt (S6/S8 style checks).
+func (s *CharacterState) Normalize() {
+	s.Level = LevelForXP(s.XP)
+	if s.Gold < 0 {
+		s.Gold = 0
+	}
+	if s.Gold > GoldCap {
+		s.Gold = GoldCap
+	}
+	if s.BagSlots <= 0 {
+		s.BagSlots = StarterBagSlots
+	}
+	s.UpdatedAt = time.Now().Unix()
+}
+
+// CheckLoaded rejects data this build cannot trust: a format from a future
+// build ("expired"/foreign character data) or another user's character.
+func (s *CharacterState) CheckLoaded(sessionUser string) error {
+	if s.Format > StateFormat {
+		return ErrStaleState
+	}
+	if s.UserID != "" && s.UserID != sessionUser {
+		return ErrForbiddenUser
+	}
+	return nil
+}
+
+// AddXP applies a server-computed grant and re-derives the level; XP beyond
+// the cap stops accumulating (original: veteran seals — not in the slice).
+func (s *CharacterState) AddXP(amount int64) error {
+	if amount < 0 || amount > MaxSettleXP {
+		return ErrBadAmount
+	}
+	s.XP += amount
+	if s.XP > int64(totalXPAtCap()) {
+		s.XP = int64(totalXPAtCap())
+	}
+	s.Level = LevelForXP(s.XP)
+	return nil
+}
+
+// AddGold applies a gain with the non-negative/cap rules: an amount that
+// would break them is refused as a whole (progression.md §5).
+func (s *CharacterState) AddGold(amount int64) error {
+	if amount < 0 {
+		if s.Gold+amount < 0 {
+			return ErrBadAmount
+		}
+		s.Gold += amount
+		return nil
+	}
+	if s.Gold+amount > GoldCap {
+		s.Gold = GoldCap
+		return nil
+	}
+	s.Gold += amount
+	return nil
+}
+
+// totalXPAtCap is the cumulative XP of the60-level curve.
+func totalXPAtCap() int {
+	total := 0
+	for l := 1; l < MaxLevel; l++ {
+		total += XPToNext(l)
+	}
+	return total
+}
+
+// Equip moves the bag item uid into its equipment slot with the ordered
+// validation of progression.md §4 (illegal -> level -> slot -> already).
+func (s *CharacterState) Equip(uid int64) error {
+	idx := -1
+	for i, it := range s.Items {
+		if it.UID == uid {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return ErrItemNotFound
+	}
+	if s.Items[idx].Container == ContainerEquipment {
+		return ErrAlreadyEquipped
+	}
+	def, ok := itemDefs[s.Items[idx].DefID]
+	if !ok {
+		return ErrIllegalItem
+	}
+	if def.EquipSlot == SlotNone {
+		return ErrIllegalItem
+	}
+	if def.RequiredLevel > s.Level {
+		return ErrCannotEquip
+	}
+	s.Items[idx].Container = ContainerEquipment
+	s.Items[idx].Slot = def.EquipSlot
+	return nil
+}
+
+// Equipped reports whether defID currently sits in the equipment container.
+func (s *CharacterState) Equipped(defID string) bool {
+	for _, it := range s.Items {
+		if it.DefID == defID && it.Container == ContainerEquipment {
+			return true
+		}
+	}
+	return false
+}
+
+// ClaimReward applies an idempotent claim: key must be unclaimed and the
+// claim must be earned (level claim <= current level; daily always earned).
+// Returns the XP granted (0 for duplicates).
+func (s *CharacterState) ClaimReward(key string, xp int64) (int64, error) {
+	for _, k := range s.ClaimedRewards {
+		if k == key {
+			return 0, ErrAlreadyClaimed
+		}
+	}
+	if xp < 0 || xp > MaxSettleXP {
+		return 0, ErrBadAmount
+	}
+	if err := s.AddXP(xp); err != nil {
+		return 0, err
+	}
+	s.ClaimedRewards = append(s.ClaimedRewards, key)
+	return xp, nil
+}
+
+// DailyXP is the daily commission of advancement.md (0.06 * r(L)); the gold
+// value of the original's daily tables is not migrated (documented).
+func DailyXP(level int) int64 {
+	if level < 1 {
+		level = 1
+	}
+	return int64(math.Round(0.06 * xpRate(level)))
+}
+
+// SettleGrant is the zone -> Nakama combat reward grant (HMAC signed with
+// the shared ZONE_TICKET_KEY; the client never sends one).
+type SettleGrant struct {
+	GrantID     string `json:"grant_id"`
+	CharacterID string `json:"character_id"`
+	UserID      string `json:"user_id"`
+	XP          int64  `json:"xp"`
+	Gold        int64  `json:"gold"`
+	Sig         string `json:"sig"`
+}
+
+// settleSigInput is the canonical signed string (field order fixed).
+func settleSigInput(g SettleGrant) string {
+	return fmt.Sprintf("%s|%s|%s|%d|%d", g.GrantID, g.CharacterID, g.UserID, g.XP, g.Gold)
+}
+
+// SignSettle produces the base64url HMAC-SHA256 of the grant (zone side and
+// tests share this helper through the same package layout).
+func SignSettle(g SettleGrant, key []byte) string {
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(settleSigInput(g)))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+// VerifySettle checks the signature in constant time via hmac.Equal.
+func VerifySettle(g SettleGrant, key []byte) bool {
+	want := SignSettle(g, key)
+	return hmac.Equal([]byte(want), []byte(g.Sig))
+}
+
+// MarshalSettle wraps the grant as the JSON-string body Nakama's HTTP RPC
+// endpoint expects (the payload field is a string).
+func MarshalSettle(g SettleGrant) ([]byte, error) {
+	inner, err := json.Marshal(g)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(string(inner))
+}

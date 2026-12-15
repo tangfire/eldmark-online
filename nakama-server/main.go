@@ -61,6 +61,22 @@ func InitModule(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runti
 		return err
 	}
 
+	// M5-3 character progression & persistence: profile/equip/claim are
+	// client intents; settle_combat is the zone's HMAC-signed reward path.
+	progIO := &nkStorage{nk: nk}
+	if err := initializer.RegisterRpc(rpcIdGetProfile, rpcGetProfile(progIO)); err != nil {
+		return err
+	}
+	if err := initializer.RegisterRpc(rpcIdEquipItem, rpcEquipItem(progIO)); err != nil {
+		return err
+	}
+	if err := initializer.RegisterRpc(rpcIdClaimReward, rpcClaimReward(progIO)); err != nil {
+		return err
+	}
+	if err := initializer.RegisterRpc(rpcIdSettle, rpcSettleCombat(progIO, zoneCfg.TicketKey)); err != nil {
+		return err
+	}
+
 	if err := initializer.RegisterRpc(rpcIdFindMatch, rpcFindMatch(marshaler, unmarshaler)); err != nil {
 		return err
 	}
