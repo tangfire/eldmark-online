@@ -49,7 +49,7 @@
 
 **未验证/未完成（不作为已交付宣传）**：崩溃后重连的 UI 提示文案（重连流程已实现）、
 斜坡/场景碰撞几何的轨迹一致性、NPC 的巡逻/寻路/LoS 遮挡/heavy-block、
-堡垒持久化与进入/离开事件通知（FortressPersistence/fort_* 命令）、任务/社交迁移、
+堡垒持久化与进入/离开事件通知（FortressPersistence/fort_* 命令）、任务/社交/存档迁移、
 多 Zone/切区、`-race`（无 C 编译器）。上游基线在根目录 eldmark-original/（只读）。
 
 ## 启动（控制面 + Zone）
