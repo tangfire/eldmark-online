@@ -87,6 +87,10 @@ type Entity struct {
 	// SpawnPos is where this entity respawns (for NPCs: the leash post).
 	SpawnPos Vec3
 	SpawnYaw float64
+	// UserID/CharacterID come from the verified join ticket (players only);
+	// the combat reward settler needs them to attribute kills.
+	UserID      string
+	CharacterID string
 	// Npc is the AI brain; nil for players and the training dummy.
 	Npc *NpcBrain
 	// DamageFrom is the upstream Combatant ledger (damage received per
@@ -143,6 +147,10 @@ type World struct {
 	realmByChar map[string]int
 	nextRealm   int
 
+	// onNPCKill is the combat reward sink (nil = off): fired when a player
+	// kills an NPC; the main package maps it to the Nakama settler.
+	onNPCKill func(killer, victim *Entity, tick uint32)
+
 	// Counters surfaced through metrics.
 	AttacksStarted uint64
 	HitsResolved   uint64
@@ -194,7 +202,7 @@ func (w *World) SpawnPlayer(name string, pos Vec3, yaw float64, spawnTick uint32
 	w.NextNetID++
 	e := &Entity{
 		NetID: id, Type: EntityPlayer, Name: name, SpawnTick: spawnTick,
-		Side: w.assignRealm(name),
+		Side:   w.assignRealm(name),
 		Char:   CharState{Pos: pos, Yaw: yaw, Grounded: pos.Y <= 0},
 		Combat: NewCombatState(),
 		Health: 100, MaxHealth: 100,
@@ -492,7 +500,19 @@ func (w *World) applyHit(attacker, target *Entity, atk *AttackDef, tick uint32) 
 		// The registered captain's death opens the circle
 		// (fortress_controller._on_death).
 		w.noteDefenderDeath(target, attacker, tick)
+		// Combat reward (M5-3): a player killing an NPC settles through
+		// the Nakama hook; never on the tick's critical path (the sink
+		// only enqueues).
+		if w.onNPCKill != nil && target.Npc != nil && attacker.Type == EntityPlayer {
+			w.onNPCKill(attacker, target, tick)
+		}
 	}
+}
+
+// SetNPCKillSink installs the combat reward callback (main package wires
+// the Nakama settler; nil disables settlement).
+func (w *World) SetNPCKillSink(fn func(killer, victim *Entity, tick uint32)) {
+	w.onNPCKill = fn
 }
 
 func (w *World) stepLifecycle(tick uint32) {

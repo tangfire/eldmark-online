@@ -17,6 +17,7 @@ import (
 
 	"github.com/tangfire/eldmark-online/go-zone-server/internal/auth"
 	"github.com/tangfire/eldmark-online/go-zone-server/internal/game"
+	"github.com/tangfire/eldmark-online/go-zone-server/internal/reward"
 	"github.com/tangfire/tickfire/testkit/netsim"
 	"github.com/tangfire/tickfire/transport"
 	"github.com/tangfire/tickfire/zone"
@@ -46,6 +47,10 @@ func main() {
 		fortCaptainRespawn  = flag.Duration("fort-captain-respawn", 0, "fort captain respawn override (0 = default 300s)")
 		fortPassiveGarrison = flag.Bool("fort-passive-garrison", false,
 			"fortress defenders neither perceive nor attack and carry 100 HP (graphical E2E knob)")
+		nakamaAddr = flag.String("nakama-addr", "",
+			"Nakama HTTP base for combat reward settlement, e.g. 127.0.0.1:8450 (empty = off)")
+		nakamaServerKey = flag.String("nakama-server-key", nakamaKeyFromEnv(),
+			"Nakama server key for the settle service session")
 	)
 	flag.Parse()
 
@@ -105,6 +110,31 @@ func main() {
 			"capture_s", def.CaptureSeconds)
 	}
 	adapter := game.NewAdapter(world, game.VadoSpawns())
+
+	// M5-3 combat rewards: an NPC kill by a player enqueues an HMAC-signed
+	// grant; the settler worker posts it to Nakama's settle_combat (never
+	// on the tick goroutine).
+	if *nakamaAddr != "" {
+		settler := reward.NewSettler("http://"+*nakamaAddr, *nakamaServerKey,
+			[]byte(*ticketKey), *zoneID, log)
+		settler.Start()
+		world.SetNPCKillSink(func(killer, victim *game.Entity, tick uint32) {
+			xp, gold, ok := reward.ForVictim(victim.Name)
+			if !ok {
+				return
+			}
+			settler.Submit(reward.Grant{
+				GrantID:     fmt.Sprintf("kill:%s:%d:%d", *zoneID, tick, victim.NetID),
+				CharacterID: killer.CharacterID,
+				UserID:      killer.UserID,
+				XP:          int64(xp),
+				Gold:        int64(gold),
+			})
+		})
+		log.Info("combat reward settlement enabled", "nakama", *nakamaAddr)
+		defer settler.Stop()
+	}
+
 	actor := zone.NewActor(zone.Config{
 		ZoneID:      *zoneID,
 		TickRate:    *tickRate,
@@ -179,4 +209,12 @@ func main() {
 	close(stop)
 	_ = tx.Close()
 	log.Info("zone stopped")
+}
+
+// nakamaKeyFromEnv is NAKAMA_SERVER_KEY or Nakama's development default.
+func nakamaKeyFromEnv() string {
+	if v := os.Getenv("NAKAMA_SERVER_KEY"); v != "" {
+		return v
+	}
+	return "defaultkey"
 }

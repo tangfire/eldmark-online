@@ -35,6 +35,8 @@ func (a *Adapter) Join(tick uint32, who zone.Identity) (zone.EntityID, bool) {
 	sp := a.spawns[a.spawnRound%len(a.spawns)]
 	a.spawnRound++
 	e := a.world.SpawnPlayer(who.CharacterName, sp.Pos, sp.Yaw, tick)
+	e.UserID = who.UserID
+	e.CharacterID = who.CharacterID
 	return zone.EntityID(e.NetID), true
 }
 
