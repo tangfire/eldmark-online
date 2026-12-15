@@ -35,11 +35,13 @@
   `-impair-rtt/jitter/loss/dup/seed` 扰动注入、**可重复负载测试**（TestZoneLoad，
   5s 暖机 + 全窗口 tick 分位数（样本环按窗口容量预分配、覆盖断言）、暖机/窗口/进程累计三层指标分开、CPU/内存/网络 JSON 报告）；
   **M5 功能域**：NPC AI 切片（感知/仇恨/令牌/拴绳/重生）、堡垒/城门/占领切片
-  （状态机+城门+驻军+重生点+奖励，迁移表 architecture/FORTRESS_MIGRATION.md）、
-  **角色进度与持久化**（Nakama runtime 规则：60级曲线/装备/货币/幂等 OCC +
-  Zone HMAC 结算，迁移表 architecture/PROGRESSION_MIGRATION.md），各配 Go 单测
-  + wire/live 集成 + 双图形客户端 E2E（堡垒与 progression 均 attacker/observer
-  ok=true；`scripts/m5_progression_e2e.sh` 含 Nakama/PostgreSQL 重启恢复）；
+  （状态机+城门+驻军+重生点+奖励，architecture/FORTRESS_MIGRATION.md）、
+  **角色进度与持久化**（60级曲线/装备/货币/幂等 OCC + Zone HMAC 结算，
+  architecture/PROGRESSION_MIGRATION.md）、**任务系统切片**（服务端意图+
+  Zone 权威事件推进+原子领取，architecture/QUEST_MIGRATION.md），各配 Go 单测
+  + wire/live 集成 + 双图形客户端 E2E（堡垒/progression/quests 均
+  attacker/observer ok=true；`scripts/m5_progression_e2e.sh` 含
+  Nakama/PostgreSQL 重启恢复，任务 completed 重启后保持）；
   `go test ./...` 全绿（含双 bot 端到端、扰动、超时重连、负载、轨迹一致性）。
   见 go-zone-server/README.md。
 - `nakama-server/`：`join_zone` 签票 RPC（黄金向量与 Go Zone 验签端互锁）。

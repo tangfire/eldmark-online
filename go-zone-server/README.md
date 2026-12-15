@@ -54,6 +54,20 @@ metrics: `curl http://127.0.0.1:24701/metrics`（tick p50/p95/p99、快照/事�
   EVENT（有界重传）+ EVENT_ACK；PING/PONG；LEAVE。
 - 客户端不上传坐标、血量、伤害或命中结果；身份只来自验签票据。
 
+## 任务系统切片（M5-4）
+
+- **规则在 Nakama Go runtime**（`nakama-server/quest*.go`）：`get_quests` /
+  `accept_quest` / `claim_quest`（客户端只发意图；奖励值来自服务端定义表）、
+  `progress_event`（Zone→Nakama 的 HMAC 权威推进，幂等事件键）。任务状态并入
+  角色单对象——**发奖+完成标记一次写入**（原版同事务 turn-in）。
+- **Zone 只产通用 gameplay 事件**（`kill_npc`/`fort_capture`，经
+  `internal/reward` Settler 同通道）；任务→目标的映射在 Nakama 侧，
+  **TickFire 零任务字段**。迁移表 `architecture/QUEST_MIGRATION.md`
+  （3个任务的定义与全部简化：2/21类目标、固定奖励、每日04:00 UTC 重置）。
+- **闭环验收**：`bash scripts/m5_progression_e2e.sh` 含
+  accept→杀队长→服务端推进→claim→**重启恢复 completed=true**；
+  图形 E2E：`quest_accepted/prereq_denied/claimed`、`quest_xp=100`。
+
 ## 角色进度与持久化（M5-3）
 
 - **规则在 Nakama Go runtime**（`nakama-server/progression*.go`，模板仓库内）：

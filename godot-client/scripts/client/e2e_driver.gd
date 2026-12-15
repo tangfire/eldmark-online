@@ -871,9 +871,14 @@ func _run_progression_phase() -> bool:
 	if prof == null:
 		return false
 	_progression_read = true
-	if int(prof.get("level", 0)) != 1 or int(prof.get("xp_total", -1)) != 0:
-		_errors.append("perfil inicial inesperado: level=%s xp=%s" % [
-				str(prof.get("level")), str(prof.get("xp_total"))])
+	# The profile is created here, but the fortress phase's kill grants may
+	# already have settled (both phases run before this one): assert the
+	# shape, not a zero baseline (the script resets storage for cross-run
+	# cleanliness).
+	if int(prof.get("level", 0)) < 1:
+		_errors.append("perfil inicial ilegal: level=%s" % str(prof.get("level")))
+	if len(prof.get("items", [])) < 3:
+		_errors.append("perfil inicial sin objetos de inicio")
 
 	# The captain kill (and any guard) must reach Storage through the zone's
 	# HMAC settle path.
