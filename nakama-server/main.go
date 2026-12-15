@@ -77,6 +77,21 @@ func InitModule(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runti
 		return err
 	}
 
+	// M5-4 quests: read/accept/claim are client intents; progress_event is
+	// the zone's HMAC-signed authoritative advancement.
+	if err := initializer.RegisterRpc(rpcIdGetQuests, rpcGetQuests(progIO)); err != nil {
+		return err
+	}
+	if err := initializer.RegisterRpc(rpcIdAcceptQuest, rpcAcceptQuest(progIO)); err != nil {
+		return err
+	}
+	if err := initializer.RegisterRpc(rpcIdClaimQuest, rpcClaimQuest(progIO)); err != nil {
+		return err
+	}
+	if err := initializer.RegisterRpc(rpcIdProgressEvent, rpcProgressEvent(progIO, zoneCfg.TicketKey)); err != nil {
+		return err
+	}
+
 	if err := initializer.RegisterRpc(rpcIdFindMatch, rpcFindMatch(marshaler, unmarshaler)); err != nil {
 		return err
 	}

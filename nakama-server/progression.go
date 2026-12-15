@@ -126,19 +126,20 @@ type Item struct {
 // object; the original splits it across characters/character_progress/
 // item_instances/character_wallets tables).
 type CharacterState struct {
-	Format         int      `json:"format"`
-	UserID         string   `json:"user_id"`
-	CharacterID    string   `json:"character_id"`
-	Name           string   `json:"name"`
-	Realm          int      `json:"realm"`
-	XP             int64    `json:"xp_total"` // the only XP truth
-	Level          int      `json:"level"`    // derived on every load/mutate
-	Gold           int64    `json:"gold"`
-	BagSlots       int      `json:"bag_slots"`
-	Items          []Item   `json:"items"`
-	ClaimedRewards []string `json:"claimed_rewards"` // claim idempotency keys
-	SettledGrants  []string `json:"settled_grants"`  // combat settle ids (bounded)
-	UpdatedAt      int64    `json:"updated_at"`
+	Format         int           `json:"format"`
+	UserID         string        `json:"user_id"`
+	CharacterID    string        `json:"character_id"`
+	Name           string        `json:"name"`
+	Realm          int           `json:"realm"`
+	XP             int64         `json:"xp_total"` // the only XP truth
+	Level          int           `json:"level"`    // derived on every load/mutate
+	Gold           int64         `json:"gold"`
+	BagSlots       int           `json:"bag_slots"`
+	Items          []Item        `json:"items"`
+	ClaimedRewards []string      `json:"claimed_rewards"` // claim idempotency keys
+	SettledGrants  []string      `json:"settled_grants"`  // combat settle ids (bounded)
+	Quests         QuestProgress `json:"quests"`          // M5-4 quest section (same OCC domain)
+	UpdatedAt      int64         `json:"updated_at"`
 }
 
 // Runtime errors mapped to RPC error payloads.
