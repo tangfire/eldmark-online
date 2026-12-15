@@ -79,7 +79,7 @@ func TestNpcPerceptionRadiusConeAndHearing(t *testing.T) {
 	}
 	for _, c := range cases {
 		player.Char.Pos = onPlateau(c.x, c.z)
-		got := b.scan(pos, yaw, w) != nil
+		got := b.scan(npc, pos, yaw, w) != nil
 		if got != c.want {
 			t.Errorf("%s (%.0f,%.0f): noticed=%v, want %v", c.name, c.x, c.z, got, c.want)
 		}
@@ -164,13 +164,13 @@ func TestNpcTargetScoringStickinessAndLedger(t *testing.T) {
 	brain := npc.Npc
 	pos := npc.Char.Pos
 
-	got := brain.chooseTarget(200, pos, w)
+	got := brain.chooseTarget(npc, 200, pos, w)
 	if got != b {
 		t.Fatalf("nearest target chosen: got %v", got.NetID)
 	}
 	// B hits the NPC enough to outweigh proximity: ledger20 vs gap of4 m*4=16.
 	brain.NoteDamage(b.NetID, 20, 10)
-	got = brain.chooseTarget(200, pos, w)
+	got = brain.chooseTarget(npc, 200, pos, w)
 	if got != b {
 		t.Fatal("ledger must keep the attacker as the higher score")
 	}
@@ -180,18 +180,18 @@ func TestNpcTargetScoringStickinessAndLedger(t *testing.T) {
 	brain.targetID = a.NetID
 	brain.damageLedger[b.NetID] = 0
 	brain.damageLedger[a.NetID] = 0
-	got = brain.chooseTarget(200, pos, w)
+	got = brain.chooseTarget(npc, 200, pos, w)
 	if got != a {
 		t.Fatalf("stickiness must keep the current target: got %v", got.NetID)
 	}
 	brain.damageLedger[b.NetID] = 200
-	got = brain.chooseTarget(200, pos, w)
+	got = brain.chooseTarget(npc, 200, pos, w)
 	if got != b {
 		t.Fatal("a big ledger must override stickiness")
 	}
 	// Beyond the lose radius nobody is chosen.
 	b.Char.Pos = onPlateau(0, -40)
-	got = brain.chooseTarget(200, pos, w)
+	got = brain.chooseTarget(npc, 200, pos, w)
 	if got != nil && got.NetID == b.NetID {
 		t.Fatal("target beyond lose radius must be dropped")
 	}
@@ -245,7 +245,7 @@ func TestNpcDamagedOutsideConeEngages(t *testing.T) {
 	npc := w.SpawnNpc("Bandit", BanditSwordsman(), onPlateau(0, 0), 0 /* faces -Z */, 100)
 	player := w.SpawnPlayer("P1", onPlateau(0, 10) /* behind */, 0, 101)
 	// Prove sight alone would miss it.
-	if npc.Npc.scan(npc.Char.Pos, npc.Char.Yaw, w) != nil {
+	if npc.Npc.scan(npc, npc.Char.Pos, npc.Char.Yaw, w) != nil {
 		t.Fatal("player must be outside perception for this test")
 	}
 	w.applyHit(player, npc, LightCombo[0], 150)

@@ -107,3 +107,17 @@ func VadoFortRespawnPoints() []RespawnPoint {
 func VadoRespawnTable() []RespawnPoint {
 	return append(VadoCamps(), VadoFortRespawnPoints()...)
 }
+
+// VadoFortressLayout is the marker set AddFortress wires for the served fort.
+func VadoFortressLayout() FortressLayout {
+	center, radius := VadoFortCircle()
+	gateCenter, gateHalf := VadoGate()
+	return FortressLayout{
+		CircleCenter: center,
+		CircleRadius: radius,
+		GateCenter:   gateCenter,
+		GateHalf:     gateHalf,
+		CaptainSpawn: VadoCaptainSpawn(),
+		GuardSpawns:  VadoGuardSpawns(),
+	}
+}

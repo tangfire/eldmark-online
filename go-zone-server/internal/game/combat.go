@@ -228,3 +228,39 @@ func SectorHitsCapsule(origin Vec3, yaw float64, shape HitShape, feet Vec3) bool
 	limit := shape.AngleDeg*math.Pi/180*0.5 + math.Asin(math.Min(1, CapsuleRadius/distance))
 	return angle <= limit+eps
 }
+
+// SectorHitsBox approximates HitShapes.sector_hits_box for the slice's
+// axis-aligned gate box (docs/fortress.md3.3): the swing's height band must
+// overlap the box, the box point closest to the origin must lie within the
+// sector's range, and the direction to it within the half-angle. The gate
+// never moves, so callers pass the attacker's current swing origin (no
+// rewind for structures).
+func SectorHitsBox(origin Vec3, yaw float64, shape HitShape, center, half Vec3) bool {
+	const eps = 1e-6
+	// Height overlap of the swing band and the box.
+	shapeBottom := origin.Y + shape.HeightMin
+	shapeTop := origin.Y + shape.HeightMax
+	boxBottom := center.Y - half.Y
+	boxTop := center.Y + half.Y
+	if shapeBottom > boxTop+eps || shapeTop < boxBottom-eps {
+		return false
+	}
+	// Closest point of the box to the origin (XZ).
+	clampX := math.Max(center.X-half.X, math.Min(origin.X, center.X+half.X))
+	clampZ := math.Max(center.Z-half.Z, math.Min(origin.Z, center.Z+half.Z))
+	dx, dz := clampX-origin.X, clampZ-origin.Z
+	dist := math.Hypot(dx, dz)
+	if dist > shape.RangeM+eps {
+		return false
+	}
+	if shape.InnerM > 0 && dist < shape.InnerM-eps {
+		return false
+	}
+	if dist <= eps {
+		return true // the origin is on the box: inside the sector by definition
+	}
+	fx, fz := -math.Sin(yaw), -math.Cos(yaw)
+	cosAngle := (fx*dx + fz*dz) / dist
+	angle := math.Acos(math.Max(-1, math.Min(1, cosAngle)))
+	return angle <= shape.AngleDeg*math.Pi/180*0.5+eps
+}

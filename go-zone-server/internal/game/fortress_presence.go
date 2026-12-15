@@ -13,6 +13,9 @@ const (
 // PresenceCandidate is one player considered for the circle (NPCs never
 // count; a side that is not a realm is ignored).
 type PresenceCandidate struct {
+	// NetID is the slice's addition (the original candidate carries no id;
+	// the scoreboard and the capture reward need it).
+	NetID         uint16
 	Realm         int
 	Feet          Vec3
 	Alive         bool

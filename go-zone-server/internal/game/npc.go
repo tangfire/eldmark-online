@@ -169,7 +169,7 @@ func (b *NpcBrain) think(tick uint32, self *Entity, w *World) {
 	yaw := self.Char.Yaw
 	switch b.State {
 	case NpcRest, NpcAlert:
-		target := b.scan(pos, yaw, w)
+		target := b.scan(self, pos, yaw, w)
 		damaged := tick-self.LastDamagedTick <= NpcAggroWindowTicks && self.LastDamagedTick != 0
 		if target == nil && !damaged {
 			if b.State == NpcAlert {
@@ -211,7 +211,7 @@ func (b *NpcBrain) thinkCombat(tick uint32, self *Entity, w *World) {
 	pos := self.Char.Pos
 	yaw := self.Char.Yaw
 	post := self.SpawnPos
-	target := b.chooseTarget(tick, pos, w)
+	target := b.chooseTarget(self, tick, pos, w)
 	if target == nil {
 		b.loseTarget(pos, post, w)
 		return
@@ -362,7 +362,7 @@ func (b *NpcBrain) InputForTick(tick uint32, self *Entity) Input {
 // hearing (awareness radius, any direction) or by vision (perception radius
 // inside the cone). slice: line_of_sight is always true — the flat courtyard
 // has no occluders to ray-cast against.
-func (b *NpcBrain) scan(pos Vec3, yaw float64, w *World) *Entity {
+func (b *NpcBrain) scan(self *Entity, pos Vec3, yaw float64, w *World) *Entity {
 	radius := b.Def.PerceptionRadius
 	if b.Def.AwarenessRadius > radius {
 		radius = b.Def.AwarenessRadius
@@ -370,6 +370,11 @@ func (b *NpcBrain) scan(pos Vec3, yaw float64, w *World) *Entity {
 	var best *Entity
 	bestDist := math.Inf(1)
 	for _, p := range w.playersAlive() {
+		// faction_rules.gd: the garrison ignores its own realm, the Hollow
+		// (side 0) notices everyone.
+		if !CanDamage(self.Side, p.Side) {
+			continue
+		}
 		d := horizontalDist(pos, p.Char.Pos)
 		if d >= bestDist {
 			continue
@@ -399,7 +404,7 @@ func (b *NpcBrain) perceives(pos Vec3, yaw float64, target *Entity) bool {
 // chooseTarget is the combat rescoring pass (hfsm _choose_target): everyone
 // within the lose radius, scored by damage received + proximity, with
 // stickiness for the current target.
-func (b *NpcBrain) chooseTarget(tick uint32, pos Vec3, w *World) *Entity {
+func (b *NpcBrain) chooseTarget(self *Entity, tick uint32, pos Vec3, w *World) *Entity {
 	lose := b.Def.LoseRadius
 	if b.loseRadiusOverride > lose {
 		lose = b.loseRadiusOverride
@@ -407,6 +412,9 @@ func (b *NpcBrain) chooseTarget(tick uint32, pos Vec3, w *World) *Entity {
 	var best *Entity
 	bestScore := math.Inf(-1)
 	for _, p := range w.playersAlive() {
+		if !CanDamage(self.Side, p.Side) {
+			continue
+		}
 		d := horizontalDist(pos, p.Char.Pos)
 		if d > lose {
 			continue
@@ -564,5 +572,13 @@ func FordCaptain() NpcDefinition {
 func GarrisonGuard() NpcDefinition {
 	def := HollowGuard()
 	def.ID = "garrison_guard"
+	return def
+}
+
+// GarrisonCaptain is the owning realm's captain (the Ford Captain's figures
+// under the garrison identity).
+func GarrisonCaptain() NpcDefinition {
+	def := FordCaptain()
+	def.ID = "garrison_captain"
 	return def
 }

@@ -39,6 +39,11 @@ func main() {
 		npc        = flag.Bool("npc", false, "spawn the M5 courtyard bandit (NPC AI slice)")
 		npcRespawn = flag.Duration("npc-respawn", 120*time.Second,
 			"bandit respawn time (respawn_base_s; the E2E uses a short value)")
+		fortress           = flag.Bool("fortress", false, "enable the M5 fortress slice (capture/gate/garrison)")
+		fortGateHealth     = flag.Int("fort-gate-health", 0, "fortress gate health override (0 = definition default 9000)")
+		fortCaptureS       = flag.Duration("fort-capture-s", 0, "fortress capture seconds override (0 = default 30)")
+		fortGuardRespawn   = flag.Duration("fort-guard-respawn", 0, "garrison guard respawn override (0 = default 180s)")
+		fortCaptainRespawn = flag.Duration("fort-captain-respawn", 0, "fort captain respawn override (0 = default 300s)")
 	)
 	flag.Parse()
 
@@ -76,6 +81,25 @@ func main() {
 		// approach lane without waking during the dummy phase at z=-6.
 		world.SpawnNpc("Bandit Swordsman", def,
 			game.Vec3{X: -14, Y: 10.2, Z: -14}, -3*math.Pi/4, 0)
+	}
+	if *fortress {
+		def := game.VadoFortDefinition()
+		if *fortGateHealth > 0 {
+			def.GateHealth = *fortGateHealth
+		}
+		if *fortCaptureS > 0 {
+			def.CaptureSeconds = fortCaptureS.Seconds()
+		}
+		if *fortGuardRespawn > 0 {
+			def.GuardRespawnSec = fortGuardRespawn.Seconds()
+		}
+		if *fortCaptainRespawn > 0 {
+			def.CaptainRespawnSec = fortCaptainRespawn.Seconds()
+		}
+		world.AddFortress(def, game.VadoFortressLayout(), 0)
+		world.SetRespawnTable(game.VadoRespawnTable())
+		log.Info("fortress slice enabled", "id", def.ID, "gate", def.GateHealth,
+			"capture_s", def.CaptureSeconds)
 	}
 	adapter := game.NewAdapter(world, game.VadoSpawns())
 	actor := zone.NewActor(zone.Config{

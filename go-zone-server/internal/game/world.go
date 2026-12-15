@@ -56,6 +56,10 @@ type EventBody struct {
 type Entity struct {
 	NetID uint16
 	Type  EntityType
+	// Side is the faction code (0 = the Hollow/neutral, 1..3 = the realm;
+	// faction_rules.gd). Players get their realm at spawn, NPCs at spawn time
+	// (the fortress garrison sets it to the owner).
+	Side int
 	// SpawnTick is the tick the entity appeared at; re-announcements reuse it
 	// so receivers can deduplicate (RemoteWorld ignores equal spawn ticks).
 	SpawnTick   uint32
@@ -66,6 +70,9 @@ type Entity struct {
 	MaxHealth   int
 	Dead        bool
 	RespawnTick uint32
+	// LastRealInputTick is when this entity last produced an input without
+	// the substituted bit (presence in the capture circle, section 1.2).
+	LastRealInputTick int64
 	// Dummy bookkeeping.
 	LastDamagedTick uint32
 	// Rewind inputs the actor refreshes every tick from the player's input
@@ -126,6 +133,16 @@ type World struct {
 	// NpcMaxTokensPerTarget live claims per target, TTL NpcTokenTTLTicks.
 	npcTokens map[uint16][]npcToken
 
+	// Fortress slice (nil/empty until AddFortress; fortress_controller.go).
+	forts        map[string]*FortressSite
+	fortOrder    []*FortressSite
+	respawnTable []RespawnPoint
+	score        *WarScore
+	// realmByChar assigns realms per character (join order in this slice;
+	// a reconnecting character keeps its realm) and nextRealm round-robins.
+	realmByChar map[string]int
+	nextRealm   int
+
 	// Counters surfaced through metrics.
 	AttacksStarted uint64
 	HitsResolved   uint64
@@ -137,11 +154,12 @@ type World struct {
 // NewWorld creates an empty world.
 func NewWorld(arena Arena) *World {
 	return &World{
-		Arena:     arena,
-		NextNetID: 1,
-		entities:  make(map[uint16]*Entity),
-		history:   make(map[uint16]*entityHistory),
-		npcTokens: make(map[uint16][]npcToken),
+		Arena:       arena,
+		NextNetID:   1,
+		entities:    make(map[uint16]*Entity),
+		history:     make(map[uint16]*entityHistory),
+		npcTokens:   make(map[uint16][]npcToken),
+		realmByChar: make(map[string]int),
 	}
 }
 
@@ -169,20 +187,36 @@ func (w *World) add(e *Entity) *Entity {
 	return e
 }
 
-// SpawnPlayer adds a player body at pos facing yaw.
+// SpawnPlayer adds a player body at pos facing yaw. The realm comes from the
+// per-character table (first join round-robins1..3, a reconnect keeps it).
 func (w *World) SpawnPlayer(name string, pos Vec3, yaw float64, spawnTick uint32) *Entity {
 	id := w.NextNetID
 	w.NextNetID++
 	e := &Entity{
 		NetID: id, Type: EntityPlayer, Name: name, SpawnTick: spawnTick,
+		Side: w.assignRealm(name),
 		Char:   CharState{Pos: pos, Yaw: yaw, Grounded: pos.Y <= 0},
 		Combat: NewCombatState(),
 		Health: 100, MaxHealth: 100,
 		SpawnPos: pos, SpawnYaw: yaw,
+		LastRealInputTick: int64(spawnTick),
 	}
 	w.add(e)
 	w.emitSpawn(e)
 	return e
+}
+
+// assignRealm is the join-order realm table of this slice (the original takes
+// the realm from the account; architecture/FORTRESS_MIGRATION.md records the
+// difference).
+func (w *World) assignRealm(name string) int {
+	if r, ok := w.realmByChar[name]; ok && r != SideNeutral {
+		return r
+	}
+	w.nextRealm++
+	r := (w.nextRealm-1)%3 + 1
+	w.realmByChar[name] = r
+	return r
 }
 
 // SpawnDummy adds an immortal training dummy (still mode, neutral side).
@@ -256,6 +290,9 @@ func (w *World) AnnounceExisting() {
 	for _, e := range w.Entities() {
 		w.emitSpawn(e)
 	}
+	for _, site := range w.fortOrder {
+		w.emitFortSpawn(site)
+	}
 }
 
 // DrainEvents returns and clears the pending event bodies.
@@ -285,6 +322,11 @@ func (w *World) Step(tick uint32, inputs map[uint16]Input) {
 		if !has {
 			in = Input{Tick: tick}
 		}
+		// Presence (fortress.md1.2): only a real input refreshes the clock;
+		// the server-side substitute carries the substituted bit.
+		if in.Buttons&btnSubstituted == 0 {
+			e.LastRealInputTick = int64(tick)
+		}
 		action := e.Combat.Step(in, e.Char.Grounded, tick, e.Char.PrevButtons)
 		if e.Combat.Action == ActionLight && e.Combat.ActionTick == tick {
 			w.AttacksStarted++
@@ -304,6 +346,9 @@ func (w *World) Step(tick uint32, inputs map[uint16]Input) {
 
 	// 4. Deaths, respawns and dummy self-heal.
 	w.stepLifecycle(tick)
+
+	// 4b. Fortress step (docs/fortress.md1.7): presence, advance, effects.
+	w.stepFortresses(tick)
 }
 
 // resolveHits ports the active-window hit test of CombatResolver (simplified:
@@ -361,6 +406,9 @@ func (w *World) resolveHits(tick uint32) {
 			attacker.Combat.HitTargets[tid] = true
 			w.applyHit(attacker, target, atk, tick)
 		}
+		// The gate is a static target (no rewind, no crits, no defense);
+		// the swing already spent its window on the bodies above.
+		w.tryHitGate(attacker, atk, tick, attPos, attYaw)
 	}
 }
 
@@ -394,6 +442,11 @@ func (w *World) applyHit(attacker, target *Entity, atk *AttackDef, tick uint32) 
 	if target.Npc != nil && target.Npc.State == NpcReturn {
 		return
 	}
+	// faction_rules.gd: no friendly fire, the Hollow versus everyone, two
+	// realms only because this zone is RvR.
+	if !CanDamage(attacker.Side, target.Side) {
+		return
+	}
 	damage := computeDamage(atk.BaseDamage)
 	w.HitsResolved++
 	target.LastDamagedTick = tick
@@ -420,6 +473,9 @@ func (w *World) applyHit(attacker, target *Entity, atk *AttackDef, tick uint32) 
 		Attacker: attacker.NetID, Target: target.NetID,
 		Amount: uint16(damage), DamageType: atk.DamageType, AttackID: attacker.Combat.AttackID,
 	})
+	// A hit on a registered defender marks the fort under attack
+	// (fortress_controller._on_defender_hit).
+	w.noteDefenderHit(target, attacker, tick)
 
 	if target.Type != EntityDummy && target.Health <= 0 && !target.Dead {
 		target.Dead = true
@@ -433,6 +489,9 @@ func (w *World) applyHit(attacker, target *Entity, atk *AttackDef, tick uint32) 
 		w.Deaths++
 		w.emit(EventBody{Tick: tick, Kind: protocol.EventDeath, Target: target.NetID, Killer: attacker.NetID})
 		w.emit(EventBody{Tick: tick, Kind: protocol.EventKill, Target: target.NetID, Killer: attacker.NetID})
+		// The registered captain's death opens the circle
+		// (fortress_controller._on_death).
+		w.noteDefenderDeath(target, attacker, tick)
 	}
 }
 
@@ -456,6 +515,18 @@ func (w *World) stepLifecycle(tick uint32) {
 				e.Char.CoyoteTicks = 0
 				e.Char.JumpBufferTicks = 0
 				e.Combat.Reset()
+				// Respawn points (fortress.md section 5): with the fortress
+				// slice active a player respawns at a valid fort marker of
+				// their realm or at their camp; otherwise at the join spawn.
+				if e.Type == EntityPlayer && len(w.fortOrder) > 0 {
+					if p, ok := RespawnPointFor(e.Side, w.respawnTable, w.fortStates(),
+						int64(tick)); ok {
+						e.Char.Pos = p.Pos
+						e.Char.Yaw = p.Yaw
+						e.SpawnPos = p.Pos
+						e.SpawnYaw = p.Yaw
+					}
+				}
 				if e.Npc != nil {
 					e.Npc.OnRespawn(tick)
 				}
@@ -633,6 +704,12 @@ func (w *World) EntityRecords(exclude uint16) []protocol.EntityRecord {
 			Flags:  flags,
 			Action: action,
 		})
+	}
+	// The fortress rides the snapshot as a STRUCTURE record (the original
+	// replicates it through OBJECT_STATE; the frozen Go protocol folds it
+	// into the snapshot — architecture/FORTRESS_MIGRATION.md section 2).
+	for _, site := range w.fortOrder {
+		out = append(out, site.record(int64(w.Tick)))
 	}
 	return out
 }
