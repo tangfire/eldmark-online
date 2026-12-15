@@ -67,6 +67,9 @@ type NpcDefinition struct {
 	// returning after losing its target (upstream routes back to a "post"
 	// concept without a published radius; 10 m keeps the behavior testable
 	// inside the +/-16 m courtyard).
+	// Passive makes the brain a statue: no perception, no damage aggro, no
+	// attacks (fortress E2E knob, fortress.go PassiveDefenders).
+	Passive bool
 }
 
 // BanditSwordsman is data/npcs/bandits/bandit_swordsman.tres with the shared
@@ -167,6 +170,13 @@ func (b *NpcBrain) Update(tick uint32, self *Entity, w *World) {
 func (b *NpcBrain) think(tick uint32, self *Entity, w *World) {
 	pos := self.Char.Pos
 	yaw := self.Char.Yaw
+	if b.Def.Passive {
+		// Fortress E2E knob: never notices, never engages (the damage
+		// aggro window below is unreachable because we return first).
+		b.State = NpcRest
+		b.planIdle(yaw)
+		return
+	}
 	switch b.State {
 	case NpcRest, NpcAlert:
 		target := b.scan(self, pos, yaw, w)

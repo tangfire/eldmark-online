@@ -70,6 +70,16 @@ var _dropped_out: int = 0
 var _dropped_in: int = 0
 var _loss_window: Array = [] # [{missed: float, total: float}] ring of snapshot gaps
 var _warned_drop: Dictionary = {}
+# M5 fortress bridge: the frozen Go wire has no OBJECT_STATE/STRUCTURE/WAR
+# messages, so this transport rebuilds them from the fort's snapshot record
+# and the "struct:" SPAWN / packed-DESPAWN carriers (architecture/
+# FORTRESS_MIGRATION.md section 2) and feeds the original client pipeline.
+var _fort_net_id: int = 0
+var _fort_gate_max: int = 0
+var _fort_state: FortressState = null
+var _fort_def: FortressDefinition = null
+var _fort_under_attack_shown: bool = false
+var _fort_last_sent: Dictionary = {} # FortressFields id -> value sent last
 
 
 func _enter_tree() -> void:
@@ -390,6 +400,133 @@ func _map_reject_code(code: int) -> int:
 			return NetProtocol.Result.MALFORMED
 
 
+## FortressDefinition of the served fort: the client's own .tres (the
+## original resolves the scene node by the same id); the served gate health
+## comes from the SPAWN's MaxHealth, not from this table.
+func _fort_load_definition(id: String) -> FortressDefinition:
+	# The .tres file name need not match the definition id (vado_gris.tres
+	# carries id "vado_gris_fort"): scan the folder for the matching id.
+	var dir := DirAccess.open("res://data/fortresses")
+	if dir != null:
+		dir.list_dir_begin()
+		var file_name := dir.get_next()
+		while file_name != "":
+			if file_name.ends_with(".tres"):
+				var res: Resource = load("res://data/fortresses/%s" % file_name)
+				if res is FortressDefinition and String(res.id) == id:
+					return res
+			file_name = dir.get_next()
+	return FortressDefinition.new()
+
+
+## STRUCTURE SPAWN ("struct:" prefix): remember the fort and hand the
+## original message to the client pipeline (FortressView binds the scene
+## node by definition id).
+func _emit_structure_spawn(d: Dictionary, definition_id: String) -> void:
+	_fort_net_id = int(d["target"])
+	_fort_def = _fort_load_definition(definition_id)
+	_fort_state = FortressState.initial(_fort_def, int(d["tick"]))
+	_fort_gate_max = int(d.get("max_health", _fort_def.gate_health))
+	# The served gate health is authoritative (tests shorten it).
+	_fort_state.gate_max = _fort_gate_max
+	_fort_state.gate_health = _fort_gate_max
+	_fort_last_sent = {}
+	_fort_under_attack_shown = false
+	var spawn: NetMessages.EntitySpawn = NetMessages.EntitySpawn.for_fortress(
+			_fort_net_id, int(d["tick"]), definition_id, _fort_state)
+	var bytes: PackedByteArray = spawn.encode()
+	if bytes.is_empty():
+		return
+	packet_received.emit(SERVER_PEER, bytes)
+
+
+## Rebuilds the fortress state from one snapshot record and emits the
+## changed FortressFields as an OBJECT_STATE. The capture anchors
+## (start tick, progress, rate) are reconstructed from the integer progress
+## percent by finite differences: the ratio the interface renders matches
+## the server regardless of the local definition's capture length.
+func _update_fort_from_record(entity: Dictionary, tick: int) -> void:
+	if _fort_state == null:
+		return
+	var st: FortressState = _fort_state
+	var flags: int = int(entity["flags"])
+	var health: int = int(entity["health"])
+	var pct: int = int(entity["action"])
+	var capture_realm: int = int(entity["yaw"])
+	var new_phase: int = (flags >> 2) & 3
+	var progress_abs: int = pct * st.progress_max / 100
+
+	if new_phase != st.phase:
+		st.phase = new_phase
+		st.phase_tick = tick
+	if new_phase != FortressState.Phase.CAPTURING:
+		st.capture_realm = 0
+		st.capture_rate = 0
+		st.capture_progress_at_start = 0
+		st.capture_start_tick = tick
+		st.contested = false
+	else:
+		st.capture_realm = capture_realm
+		# Finite-difference the rate from the anchor; re-anchor when the
+		# piecewise-linear server rate changed.
+		if tick > st.capture_start_tick:
+			var est: int = (progress_abs - st.capture_progress_at_start) \
+					/ int(tick - st.capture_start_tick)
+			if est != st.capture_rate:
+				st.capture_start_tick = tick
+				st.capture_progress_at_start = progress_abs
+				st.capture_rate = est
+		else:
+			st.capture_start_tick = tick
+			st.capture_progress_at_start = progress_abs
+			st.capture_rate = 0
+	st.owner = flags & 3
+	st.contested = ((flags >> 4) & 1) != 0
+	st.captain_alive = ((flags >> 7) & 1) != 0
+	st.gate_health = health
+	var under_attack: bool = ((flags >> 5) & 1) != 0
+	if under_attack:
+		st.under_attack_until_tick = tick + int(_fort_def.under_attack_ticks())
+	else:
+		st.under_attack_until_tick = tick
+
+	var state := NetMessages.ObjectState.new()
+	state.net_id = _fort_net_id
+	state.tick = tick
+	_add_fort_field(state, FortressFields.OWNER, st.owner)
+	_add_fort_field(state, FortressFields.PHASE, st.phase)
+	_add_fort_field(state, FortressFields.PHASE_TICK, st.phase_tick)
+	_add_fort_field(state, FortressFields.CAPTAIN_ALIVE, 1 if st.captain_alive else 0)
+	_add_fort_field(state, FortressFields.GATE_HEALTH, st.gate_health)
+	_add_fort_field(state, FortressFields.GATE_MAX, st.gate_max)
+	_add_fort_field(state, FortressFields.CAPTURE_REALM, st.capture_realm)
+	_add_fort_field(state, FortressFields.CAPTURE_START_TICK, st.capture_start_tick)
+	_add_fort_field(state, FortressFields.CAPTURE_RATE, st.capture_rate)
+	_add_fort_field(state, FortressFields.CAPTURE_PROGRESS_AT_START,
+			st.capture_progress_at_start)
+	_add_fort_field(state, FortressFields.CONTESTED, 1 if st.contested else 0)
+	var ua_changed: bool = under_attack != _fort_under_attack_shown
+	if ua_changed:
+		_fort_under_attack_shown = under_attack
+		_add_fort_field(state, FortressFields.UNDER_ATTACK_UNTIL_TICK,
+				st.under_attack_until_tick, true)
+	if state.fields.is_empty():
+		return
+	var bytes: PackedByteArray = state.encode()
+	if bytes.is_empty():
+		return
+	packet_received.emit(SERVER_PEER, bytes)
+
+
+## Queues the field when its value differs from the last one sent.
+func _add_fort_field(state: NetMessages.ObjectState, field_id: int, value: int,
+		force: bool = false) -> void:
+	if not force and _fort_last_sent.has(field_id) and int(_fort_last_sent[field_id]) == value:
+		return
+	_fort_last_sent[field_id] = value
+	state.add_field(field_id, FortressFields.value_type(field_id), value)
+
+
 func _on_snapshot(packet: PackedByteArray) -> void:
 	if _state != St.CONNECTED and _state != St.LEAVING:
 		return
@@ -414,13 +551,20 @@ func _on_snapshot(packet: PackedByteArray) -> void:
 	snap.respawn_tick = own["respawn_tick"]
 	_track_own_attack(own)
 	for entity: Dictionary in d["entities"]:
+		if _fort_net_id != 0 and int(entity["net_id"]) == _fort_net_id:
+			# The original snapshots carry no STRUCTURE records: the state
+			# travels as OBJECT_STATE (reconstructed above).
+			_update_fort_from_record(entity, int(d["server_tick"]))
+			continue
 		var record := EntityRecord.new()
 		record.net_id = entity["net_id"]
 		record.kind = NetProtocol.EntityKind.PLAYER
 		record.position = Vector3(entity["x"], entity["y"], entity["z"])
 		record.yaw = NetMath.dequantize_yaw16(entity["yaw"])
 		record.velocity = Vector3.ZERO # not replicated by the Go zone slice
-		record.flags = 0
+		# The Go zone's record flags (dead/player bits) reach the client so
+		# the driver can tell a player record from a garrison NPC.
+		record.flags = int(entity["flags"])
 		record.action = entity["action"]
 		# The training dummy keeps its original 300 HP on the zone; players 100.
 		var max_health: int = 300 if entity["net_id"] == _dummy_net_id else 100
@@ -515,11 +659,12 @@ func _on_event(packet: PackedByteArray) -> void:
 					d["attacker"], d["amount"], d["damage_type"], d["hit_flags"],
 					_attack_id_for(d["attacker"], d["attack_id"])))
 		GoProtocol.EVENT_DEATH:
+			# The Go DEATH/KILL payloads carry no attack id (decode omits it).
 			_deliver_event(NetMessages.EntityEvent.death(d["target"], d["tick"],
-					d["killer"], _attack_id_for(d["killer"], d["attack_id"])))
+					d["killer"], _attack_id_for(d["killer"], int(d.get("attack_id", 0)))))
 		GoProtocol.EVENT_KILL:
 			_deliver_event(NetMessages.EntityEvent.kill(d["target"], d["tick"],
-					d["killer"], _attack_id_for(d["killer"], d["attack_id"]),
+					d["killer"], _attack_id_for(d["killer"], int(d.get("attack_id", 0))),
 					PackedInt32Array()))
 		GoProtocol.EVENT_RESPAWN:
 			var respawn := NetMessages.EntityEvent.new()
@@ -546,6 +691,10 @@ func _deliver_event(event: NetMessages.EntityEvent) -> void:
 
 
 func _emit_spawn(d: Dictionary) -> void:
+	var spawn_name: String = String(d["name"])
+	if spawn_name.begins_with("struct:"):
+		_emit_structure_spawn(d, spawn_name.substr(7))
+		return
 	var spawn := NetMessages.EntitySpawn.new()
 	spawn.net_id = d["target"]
 	spawn.kind = NetProtocol.EntityKind.PLAYER
@@ -566,6 +715,15 @@ func _emit_spawn(d: Dictionary) -> void:
 
 
 func _emit_despawn(d: Dictionary) -> void:
+	var target: int = int(d["target"])
+	if _fort_net_id != 0 and target == _fort_net_id:
+		# Packed war notice: reason = code | realm<<4 (FORTRESS_MIGRATION
+		# section 2) -> the original WAR EntityEvent the UI already renders.
+		var reason: int = int(d["reason"])
+		var war: NetMessages.EntityEvent = NetMessages.EntityEvent.war(
+				_fort_net_id, int(d["tick"]), reason & 0x0F, (reason >> 4) & 0x0F)
+		_deliver_event(war)
+		return
 	var despawn := NetMessages.EntityDespawn.new()
 	despawn.net_id = d["target"]
 	despawn.despawn_tick = d["tick"]

@@ -32,6 +32,7 @@ var _dummy_health_q: int = 255
 var _despawn_seen: bool = false
 var _despawn_peer_id: int = 0
 var _peer_spawn_name: String = ""
+var _spawn_names: Dictionary = {} # net_id -> display name (any SPAWN)
 var _dummy_pos: Vector3 = Vector3.ZERO
 var _have_dummy_pos: bool = false
 var _snapshot_count: int = 0
@@ -49,6 +50,22 @@ var _npc_hit_taken: bool = false
 var _npc_returned: bool = false
 var _stats_before_leave: Dictionary = {}
 var _ack_before_leave: int = -1
+## M5 fortress acceptance: the structure spawn, the broadcast WAR notices and
+## the phase results of the capture choreography.
+var _fort_net_id: int = 0
+var _war_events: Array = []
+var _fortress_started: bool = false
+var _fortress_contested: bool = false
+var _fortress_captured: bool = false
+var _fortress_progress_grew: bool = false
+var _fortress_gate_broken: bool = false
+var _fortress_gate_repaired: bool = false
+## Choreography anchors. The bandit post (-14,-14) has a16 m perception
+## radius: every position the attacker holds stays at least16.2 m from it
+## (the kill spot is1.5 m north of the captain), and the passive garrison
+## flag removes the fort's own defenders from the fight.
+const CIRCLE_CENTER_FALLBACK := Vector3(-8.5, 10.2, 0)
+const GATE_FALLBACK := Vector3(-16, 10.2, 0)
 
 
 func begin(config: ClientConfig, online_main: Node) -> void:
@@ -92,9 +109,17 @@ func _on_packet(_peer_id: int, bytes: PackedByteArray) -> void:
 			elif spawn.display_name == NPC_NAME:
 				# The M5 bandit must never be mistaken for the human peer.
 				_npc_net_id = spawn.net_id
-			elif not spawn.is_yours and _peer_net_id == 0:
-				_peer_net_id = spawn.net_id
-				_peer_spawn_name = spawn.display_name
+			elif spawn.kind == NetProtocol.EntityKind.STRUCTURE:
+				# The fortress ("struct:" SPAWN translated by the transport).
+				_fort_net_id = spawn.net_id
+				print("[E2E] FORTRESS net=%d def=%s" % [spawn.net_id,
+						spawn.definition_id])
+			else:
+				# Remember the name; the peer itself is chosen from
+				# player-flagged snapshot records below (the garrison also
+				# spawns with PLAYER kind on the Go wire, so a spawn-based
+				# pick would latch onto a Hollow Guard).
+				_spawn_names[spawn.net_id] = spawn.display_name
 		NetProtocol.MSG_ENTITY_DESPAWN:
 			var despawn: NetMessages.EntityDespawn = NetMessages.EntityDespawn.decode(bytes)
 			if despawn != null and despawn.net_id == _peer_net_id:
@@ -105,6 +130,11 @@ func _on_packet(_peer_id: int, bytes: PackedByteArray) -> void:
 			if event != null and event.event == NetMessages.EntityEvent.Kind.HIT:
 				_hits.append({"tick": event.tick, "amount": event.amount,
 					"target": event.net_id, "attacker": event.attacker})
+			elif event != null and event.event == NetMessages.EntityEvent.Kind.WAR:
+				_war_events.append({"code": int(event.war_event),
+					"realm": int(event.war_realm), "tick": int(event.tick)})
+				print("[E2E] WAR code=%d realm=%d" % [int(event.war_event),
+						int(event.war_realm)])
 		NetProtocol.MSG_SNAPSHOT:
 			var snap: NetMessages.Snapshot = NetMessages.Snapshot.decode(bytes)
 			if snap == null:
@@ -123,8 +153,12 @@ func _on_packet(_peer_id: int, bytes: PackedByteArray) -> void:
 					_peer_positions.append({"x": record.position.x, "z": record.position.z})
 				elif record.net_id == _npc_net_id:
 					_npc_positions.append({"x": record.position.x, "z": record.position.z})
-				elif _peer_net_id == 0 and record.net_id != _dummy_net_id 						and record.net_id != _npc_net_id:
+				elif _peer_net_id == 0 and (int(record.flags) & 2) != 0 						and record.net_id != _dummy_net_id:
+					# Only a player record may be the peer (the Go zone
+					# sets EntFlagPlayer for players only): the fort, the
+					# bandit and the garrison never carry it.
 					_peer_net_id = record.net_id
+					_peer_spawn_name = String(_spawn_names.get(record.net_id, ""))
 				if record.net_id == _dummy_net_id and _dummy_net_id != 0:
 					_dummy_health_q = mini(_dummy_health_q, record.health_q)
 
@@ -278,6 +312,13 @@ func _run_attacker() -> void:
 	if moved < 0.3:
 		_errors.append("sin movimiento: %s m" % str(moved))
 
+	# M5 fortress acceptance: hold the capture circle through the observer's
+	# contest until the fort is ours (after the bandit phase, so every
+	# position stays outside the bandit's perception).
+	if not await _run_fortress_phase():
+		_finish(1)
+		return
+
 	# Forced involuntary drop + automatic reconnect: close the UDP socket with
 	# no LEAVE (what a real network cut looks like), let NetClient's silence
 	# watchdog notice, and let OnlineMain re-run NakamaFlow.join for a fresh
@@ -303,6 +344,75 @@ func _run_attacker() -> void:
 		_errors.append("sin desconexión tras LEAVE")
 
 	_finish(0 if _errors.is_empty() else 1)
+
+
+## M5 fortress acceptance (attacker role): enter the capture circle alone,
+## wait out the observer's contest, let the progress grow to completion and
+## verify the owner switch, the WAR notices and the gate repair.
+func _run_fortress_phase() -> bool:
+	if not await _wait_until(func() -> bool: return _fort_net_id != 0, 10.0):
+		_errors.append("la fortaleza no apareció en el mundo")
+		return false
+	var circle: Dictionary = _capture_circle()
+	var center: Vector3 = circle["center"]
+	var own: int = _own_realm()
+	if own == NetProtocol.Realm.NONE:
+		_errors.append("el atacante no tiene reino configurado")
+		return false
+	# The circle only opens when the garrison captain falls: approach from
+	# 1.5 m north of the spawn (>=16.2 m from the bandit post, see the
+	# constants) and cut it down (the passive garrison stands still).
+	var captain_spot: Vector3 = center + Vector3(0, 0, 1.5)
+	if not await _walk_to(captain_spot, 0.5, 25.0):
+		_errors.append("no llegó al capitán del fuerte")
+		return false
+	# captain_alive is the observable signal: the captain's death and the
+	# capture start land on the same tick when the killer stands inside the
+	# circle, so the VULNERABLE phase never reaches a snapshot.
+	var opened: bool = await _swing_until(center, 30.0, func() -> bool: return _fort_state_latest() != null and not _fort_state_latest().captain_alive)
+	if not opened:
+		_errors.append("el capitán nunca cayó")
+		return false
+	await _shot("07a_fortress_captain.png")
+
+	# Stand in the north-east arc of the circle: inside the radius, but
+	# >=16.2 m from the bandit post (see the constants).
+	var hold: Vector3 = center + Vector3(2.5, 0, 1.8)
+	if not await _walk_to(hold, 0.4, 25.0):
+		_errors.append("no llegó al círculo de captura")
+		return false
+
+	# With us alone inside, our realm starts the capture.
+	var started: bool = await _wait_until(func() -> bool: return _fort_state_latest() != null and _fort_state_latest().phase == FortressState.Phase.CAPTURING and _fort_state_latest().capture_realm == own, 12.0)
+	_fortress_started = started
+	if not started:
+		_errors.append("la captura no comenzó con nuestro reino")
+		return false
+	var progress0: float = _client._fortress_view.get_progress_fraction_now(_fort_net_id)
+
+	# The observer contests (its own role asserts the WAR notice).
+	_fortress_contested = await _wait_until(func() -> bool: return _fort_state_latest() != null and _fort_state_latest().contested, 45.0)
+	if not _fortress_contested:
+		_errors.append("la captura nunca se disputó")
+		await _shot("07_fortress.png")
+		return false
+
+	# After the observer leaves, the progress must grow and complete.
+	_fortress_progress_grew = await _wait_until(func() -> bool: return _client._fortress_view.get_progress_fraction_now(_fort_net_id) > progress0 + 0.01, 20.0)
+	if not _fortress_progress_grew:
+		_errors.append("el progreso no creció tras el abandono del observador")
+	_fortress_captured = await _wait_until(func() -> bool: return _fort_state_latest() != null and _fort_state_latest().owner == own, 45.0)
+	if not _fortress_captured:
+		_errors.append("la captura nunca completó")
+		await _shot("07_fortress.png")
+		return false
+	await _shot("07_fortress_capture.png")
+
+	# The capture repaired the gate (nobody stands in the doorway).
+	_fortress_gate_repaired = await _wait_until(func() -> bool: return _fort_state_latest() != null and _fort_state_latest().gate_health >= _fort_state_latest().gate_max, 10.0)
+	if not _fortress_gate_repaired:
+		_errors.append("la puerta no se reparó tras la captura")
+	return _errors.is_empty()
 
 
 ## M5 acceptance: approach the corner bandit until its attack lands (own
@@ -349,6 +459,85 @@ func _run_npc_phase() -> bool:
 ## Look yaw pointing from a to b (forward = (-sin, -cos)).
 func _aim(a: Vector3, b: Vector3) -> float:
 	return atan2(-(b.x - a.x), -(b.z - a.z))
+
+
+func _own_realm() -> int:
+	return int(_config.realm)
+
+
+func _fort_state_latest() -> FortressState:
+	if _client == null or _fort_net_id == 0:
+		return null
+	return _client._fortress_view.get_latest_state(_fort_net_id)
+
+
+func _war_seen(code: int) -> bool:
+	for w: Dictionary in _war_events:
+		if int(w["code"]) == code:
+			return true
+	return false
+
+
+## CaptureCircle marker of the fort scene (radius metadata), with the
+## served geometry as fallback.
+func _capture_circle() -> Dictionary:
+	for node: Node in get_tree().get_nodes_in_group("capture_points"):
+		var marker := node as Node3D
+		if marker != null:
+			return {"center": marker.global_position,
+				"radius": float(marker.get_meta("radius", 5.0))}
+	return {"center": CIRCLE_CENTER_FALLBACK, "radius": 5.0}
+
+
+func _gate_pos() -> Vector3:
+	for node: Node in get_tree().get_nodes_in_group("fort_gate"):
+		var body := node as Node3D
+		if body != null:
+			return body.global_position
+	return GATE_FALLBACK
+
+
+## Walks toward target (re-aiming every frame) until within stop_dist of it.
+func _walk_to(target: Vector3, stop_dist: float, timeout_s: float) -> bool:
+	var rig = _combat_rig()
+	var deadline: float = Time.get_ticks_msec() / 1000.0 + timeout_s
+	Input.action_press("move_forward")
+	while Time.get_ticks_msec() / 1000.0 < deadline:
+		var ch: Node = _local_character()
+		if ch == null:
+			break
+		var pos: Vector3 = ch.global_position
+		if Vector2(pos.x - target.x, pos.z - target.z).length() <= stop_dist:
+			Input.action_release("move_forward")
+			await get_tree().create_timer(0.2).timeout
+			return true
+		if rig != null:
+			rig.set_look(_aim(pos, target), 0.0)
+		await get_tree().process_frame
+	Input.action_release("move_forward")
+	return false
+
+
+## Swings (short press bursts, re-aiming at target) until cond holds.
+func _swing_until(target: Vector3, timeout_s: float, cond: Callable) -> bool:
+	var rig = _combat_rig()
+	var deadline: float = Time.get_ticks_msec() / 1000.0 + timeout_s
+	while Time.get_ticks_msec() / 1000.0 < deadline:
+		if cond.call():
+			return true
+		var ch: Node = _local_character()
+		if ch == null:
+			break
+		_force_combat_cursor()
+		if rig != null:
+			rig.set_look(_aim(ch.global_position, target), 0.0)
+		Input.action_press("primary_attack")
+		await get_tree().create_timer(0.1).timeout
+		_force_combat_cursor()
+		Input.action_release("primary_attack")
+		await _wait_until(cond, 1.4)
+		await get_tree().create_timer(0.1).timeout
+	return cond.call()
 
 
 func _last_npc_pos() -> Vector3:
@@ -435,19 +624,19 @@ func _run_observer() -> void:
 	await get_tree().create_timer(6.0).timeout
 	await _shot("02_peer_visible.png")
 
-	if _peer_positions.size() < 2:
-		_errors.append("sin snapshots del compañero")
-	else:
-		var first: Dictionary = _peer_positions[0]
-		var last: Dictionary = _peer_positions[_peer_positions.size() - 1]
-		var peer_moved: float = absf(float(last["x"]) - float(first["x"])) \
-				+ absf(float(last["z"]) - float(first["z"]))
-		if peer_moved < 0.3:
-			_errors.append("el compañero no se movió: %s m" % str(peer_moved))
+	# The movement proof runs at the END (before the report): a mid-run
+	# window can land on a stationary slice (attacker aiming at the dummy
+	# or waiting out the leash) and produce a false zero.
 	if _dummy_net_id == 0:
 		_errors.append("no vio el spawn del golem")
 	elif _dummy_health_q >= 255:
 		_errors.append("vida del golem nunca bajó (health_q=%d)" % _dummy_health_q)
+
+	# M5 fortress acceptance: wait for the attacker's capture, contest it
+	# and break the gate while it holds the circle.
+	if not await _run_fortress_observer_phase():
+		_finish(1)
+		return
 
 	# The attacker leaves after its checks: the despawn must replicate.
 	var saw_despawn: bool = await _wait_until(func() -> bool: return _despawn_seen,
@@ -455,6 +644,29 @@ func _run_observer() -> void:
 	await _shot("03_after_despawn.png")
 	if not saw_despawn:
 		_errors.append("sin DESPAWN del compañero")
+
+	if not _war_seen(6):
+		_errors.append("el observador no vio el aviso de captura del fuerte")
+
+	# Whole-trip movement proof (span over every sample ever recorded).
+	if _peer_positions.size() < 2:
+		_errors.append("sin snapshots del compañero")
+	else:
+		var min_x := float(_peer_positions[0]["x"])
+		var max_x := min_x
+		var min_z := float(_peer_positions[0]["z"])
+		var max_z := min_z
+		for p: Dictionary in _peer_positions:
+			var px := float(p["x"])
+			var pz := float(p["z"])
+			min_x = minf(min_x, px)
+			max_x = maxf(max_x, px)
+			min_z = minf(min_z, pz)
+			max_z = maxf(max_z, pz)
+		var peer_moved := (max_x - min_x) + (max_z - min_z)
+		print("[E2E] peer span n=%d moved=%.2f" % [_peer_positions.size(), peer_moved])
+		if peer_moved < 0.3:
+			_errors.append("el compañero no se movió: %s m" % str(peer_moved))
 
 	var report: Dictionary = _base_report()
 	report["peer_net_id"] = _peer_net_id
@@ -464,6 +676,55 @@ func _run_observer() -> void:
 	report["despawn_peer_id"] = _despawn_peer_id
 	_write_report(report)
 	get_tree().quit(0 if _errors.is_empty() else 1)
+
+
+## M5 fortress acceptance (observer role): enter the circle only once the
+## attacker holds it (contesting the capture), leave through the north lane
+## and batter the gate from the north of the opening, all while collecting
+## the broadcast WAR notices (started/contested/gate/captured).
+func _run_fortress_observer_phase() -> bool:
+	if not await _wait_until(func() -> bool: return _fort_net_id != 0, 10.0):
+		_errors.append("la fortaleza no apareció para el observador")
+		return false
+	var circle: Dictionary = _capture_circle()
+	var center: Vector3 = circle["center"]
+	var attacker_realm: int = 3 - _own_realm() # two realms:1 <-> 2
+
+	# Wait until the attacker's realm is capturing (never start it ourselves).
+	var started: bool = await _wait_until(func() -> bool: return _fort_state_latest() != null and _fort_state_latest().phase == FortressState.Phase.CAPTURING and _fort_state_latest().capture_realm == attacker_realm, 120.0)
+	if not started:
+		_errors.append("el atacante nunca comenzó la captura")
+		return false
+	var hold: Vector3 = center + Vector3(2.5, 0, 1.8)
+	if not await _walk_to(hold, 0.4, 25.0):
+		_errors.append("el observador no llegó al círculo")
+		return false
+	_fortress_contested = await _wait_until(func() -> bool: return (_fort_state_latest() != null and _fort_state_latest().contested) or _war_seen(4), 15.0)
+	if not _fortress_contested:
+		_errors.append("el observador nunca disputó la captura")
+
+	# Leave through the north lane (skirting the circle) and go to the gate
+	# from the north of the opening: every point stays >=16.2 m from the
+	# bandit post and outside the capture circle once on the lane.
+	if not await _walk_to(Vector3(0, center.y, 8), 2.0, 20.0):
+		_errors.append("el observador no salió al norte")
+	var gate: Vector3 = _gate_pos()
+	if not await _walk_to(Vector3(gate.x + 1.5, center.y, 8), 1.5, 20.0):
+		_errors.append("el observador no llegó al carril oeste")
+	var gate_spot: Vector3 = Vector3(gate.x + 1.2, center.y, 2.5)
+	if not await _walk_to(gate_spot, 0.8, 20.0):
+		_errors.append("el observador no llegó a la puerta")
+
+	# Batter the gate until it breaks (health0 on the record or the WAR
+	# notice); the fort is neutral while capturing, so any realm may hit it.
+	_fortress_gate_broken = await _swing_until(gate, 40.0, func() -> bool: return (_fort_state_latest() != null and _fort_state_latest().gate_health == 0) or _war_seen(5))
+	if not _fortress_gate_broken:
+		_errors.append("la puerta nunca se rompió")
+	await _shot("08_fortress_gate.png")
+
+	# Step away from the doorway so the capture's repair can run.
+	await _walk_to(Vector3(4, center.y, 8), 2.0, 15.0)
+	return _errors.is_empty()
 
 
 func _base_report() -> Dictionary:
@@ -492,6 +753,14 @@ func _base_report() -> Dictionary:
 		"npc_health_min": _own_health_min,
 		"npc_returned": _npc_returned,
 		"npc_positions_seen": _npc_positions.size(),
+		# M5 fortress acceptance (both roles).
+		"fortress_started": _fortress_started,
+		"fortress_contested": _fortress_contested,
+		"fortress_captured": _fortress_captured,
+		"fortress_progress_grew": _fortress_progress_grew,
+		"fortress_gate_broken": _fortress_gate_broken,
+		"fortress_gate_repaired": _fortress_gate_repaired,
+		"fortress_war": _war_events,
 	}
 
 

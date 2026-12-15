@@ -39,11 +39,13 @@ func main() {
 		npc        = flag.Bool("npc", false, "spawn the M5 courtyard bandit (NPC AI slice)")
 		npcRespawn = flag.Duration("npc-respawn", 120*time.Second,
 			"bandit respawn time (respawn_base_s; the E2E uses a short value)")
-		fortress           = flag.Bool("fortress", false, "enable the M5 fortress slice (capture/gate/garrison)")
-		fortGateHealth     = flag.Int("fort-gate-health", 0, "fortress gate health override (0 = definition default 9000)")
-		fortCaptureS       = flag.Duration("fort-capture-s", 0, "fortress capture seconds override (0 = default 30)")
-		fortGuardRespawn   = flag.Duration("fort-guard-respawn", 0, "garrison guard respawn override (0 = default 180s)")
-		fortCaptainRespawn = flag.Duration("fort-captain-respawn", 0, "fort captain respawn override (0 = default 300s)")
+		fortress            = flag.Bool("fortress", false, "enable the M5 fortress slice (capture/gate/garrison)")
+		fortGateHealth      = flag.Int("fort-gate-health", 0, "fortress gate health override (0 = definition default 9000)")
+		fortCaptureS        = flag.Duration("fort-capture-s", 0, "fortress capture seconds override (0 = default 30)")
+		fortGuardRespawn    = flag.Duration("fort-guard-respawn", 0, "garrison guard respawn override (0 = default 180s)")
+		fortCaptainRespawn  = flag.Duration("fort-captain-respawn", 0, "fort captain respawn override (0 = default 300s)")
+		fortPassiveGarrison = flag.Bool("fort-passive-garrison", false,
+			"fortress defenders neither perceive nor attack and carry 100 HP (graphical E2E knob)")
 	)
 	flag.Parse()
 
@@ -96,6 +98,7 @@ func main() {
 		if *fortCaptainRespawn > 0 {
 			def.CaptainRespawnSec = fortCaptainRespawn.Seconds()
 		}
+		def.PassiveDefenders = *fortPassiveGarrison
 		world.AddFortress(def, game.VadoFortressLayout(), 0)
 		world.SetRespawnTable(game.VadoRespawnTable())
 		log.Info("fortress slice enabled", "id", def.ID, "gate", def.GateHealth,

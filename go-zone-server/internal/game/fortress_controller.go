@@ -320,6 +320,7 @@ func (w *World) spawnFortCaptain(site *FortressSite, tick uint32) {
 	}
 	e := w.SpawnNpc(name, def, site.Layout.CaptainSpawn,
 		yawToward(site.Layout.CaptainSpawn, site.Layout.GateCenter), tick)
+	applyDefenderMode(e, site.Def)
 	e.Side = site.State.Owner
 	site.captainNetID = e.NetID
 	site.defenders[e.NetID] = true
@@ -360,6 +361,7 @@ func (w *World) spawnMissingGuards(site *FortressSite, tick uint32) {
 		}
 		pos := site.Layout.GuardSpawns[marker]
 		e := w.SpawnNpc(name, def, pos, yawToward(pos, site.Layout.CircleCenter), tick)
+		applyDefenderMode(e, site.Def)
 		e.Side = side
 		site.guards[e.NetID] = marker
 		site.defenders[e.NetID] = true
@@ -379,6 +381,19 @@ func (w *World) retireDefenders(site *FortressSite, tick uint32) {
 	site.guards = map[uint16]int{}
 	site.captainNetID = 0
 	site.guardsDueNotified = false
+}
+
+// applyDefenderMode is the PassiveDefenders E2E knob: statue brain and a
+// quick-to-kill body (FORTRESS_MIGRATION section 3).
+func applyDefenderMode(e *Entity, def FortressDefinition) {
+	if !def.PassiveDefenders || e.Npc == nil {
+		return
+	}
+	e.Npc.Def.Passive = true
+	e.Npc.Def.PerceptionRadius = 0
+	e.Npc.Def.AwarenessRadius = 0
+	e.Health = 100
+	e.MaxHealth = 100
 }
 
 func (w *World) livingGuards(site *FortressSite) int {

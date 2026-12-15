@@ -127,7 +127,9 @@ func DefaultArena() Arena { return Arena{HalfX: 30, HalfZ: 30} }
 // fits the plateau (bounded to +/-16 m to stay on it). The fort's tower
 // collision occupies roughly x in [-4,4], z in [-4,4] and is not modeled.
 func VadoCourtyard() Arena {
-	return Arena{HalfX: 16, HalfZ: 16, FloorY: 10.2}
+	// HalfX20: the courtyard reaches the west wall where the FortGate sits
+	// (client scene: Fuerte at origin, gate at x=-20); HalfZ stays16.
+	return Arena{HalfX: 20, HalfZ: 16, FloorY: 10.2}
 }
 
 // ActionOutput is ActionMachine.Output for the subset of actions the Go slice

@@ -61,6 +61,11 @@ type FortressDefinition struct {
 	UnderAttackSeconds   float64
 	GateRepairAfterSec   float64
 	ResetToNeutralSec    float64 // tests only; 0 = never
+	// PassiveDefenders is a slice E2E knob (FORTRESS_MIGRATION section 3):
+	// the garrison neither perceives nor attacks and carries 100 HP, so the
+	// graphical acceptance can play the capture choreography without a fight.
+	// The original has no such flag; combat is covered by the M5 NPC slice.
+	PassiveDefenders bool
 }
 
 func secondsToTicks(s float64) int64 { return int64(math.Round(s * 60)) }

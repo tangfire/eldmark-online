@@ -41,7 +41,8 @@ func TestVadoFortDefinitionMatchesOriginal(t *testing.T) {
 		t.Fatalf("circle = %v r=%v, want (-8.5,10.2,0) r=5", center, radius)
 	}
 	gateCenter, gateHalf := VadoGate()
-	if gateCenter.X != -16 || gateHalf.Z != 2 {
+	// x=-20 matches the client's FortGate node (visual and damage agree).
+	if gateCenter.X != -20 || gateHalf.Z != 2 {
 		t.Fatalf("gate = %v half %v", gateCenter, gateHalf)
 	}
 	if P := int(def.captureTicks()) * ProgressPerCaptureTick; P != 21600 {

@@ -11,7 +11,7 @@
 
 | 原版 | 位置 | Go | 状态 |
 |---|---|---|---|
-| `FortressDefinition`（capture_s=30、decay5、height4、gate9000、consolidation120、captain300/guard180、under_attack30、repair300、reset1800、半径只来自 CaptureCircle 标记=5m） | `fortress_definition.gd` | `game.FortressDefinition`（`fortress.go`，秒→tick 用 `round(s*60)`，capture_ticks 至少1）+ `VadoFortress()`（`vado.go`：圆心 (-8.5,10.2,0)、半径5、城门 (-16,10.2,0)） | 移植（数值同表；reset_to_neutral 默认0=永不，测试自设） |
+| `FortressDefinition`（capture_s=30、decay5、height4、gate9000、consolidation120、captain300/guard180、under_attack30、repair300、reset1800、半径只来自 CaptureCircle 标记=5m） | `fortress_definition.gd` | `game.FortressDefinition`（`fortress.go`，秒→tick 用 `round(s*60)`，capture_ticks 至少1）+ `VadoFortress()`（`vado.go`：圆心 (-8.5,10.2,0)、半径5、城门 (-20,10.2,0)（与客户端 FortGate 节点对齐，庭院 HalfX=20 通到西墙）） | 移植（数值同表；reset_to_neutral 默认0=永不，测试自设） |
 | `FortressState` 纯状态机（§1.4/§1.5 决策表：GARRISONED/VULNERABLE/CAPTURING/CONSOLIDATING、整数进度 P=capture_ticks×12、速率12/16/20/24、空圈−4、非攻方−24、progress(t)=clamp(p0+rate·(t−t0),0,P) 重锚定） | `fortress_state.gd` | `game.FortressState`（同名字段、`Advance/OnCaptainDied/OnGateDamaged/ResetToNeutral/ProgressAt/GuardsRespawnDue/GateRepairDue/RepairGate/ClaimAttackNotice`，NO_TICK=-1 int64，逐 tick 推进） | 移植（逐行对照；`capture_rate_multiplier` 保留为测试钩子） |
 | `FortressPresence`（alive/未倒地/已连接/60s 内真实输入/圆柱 feet.y∈[c−1,c+4)；NPC 不计；每6 tick 重数） | `fortress_presence.gd` | `game.PresenceCandidate` + `countPresence`（`fortress.go`）；`Entity.LastRealInputTick`（输入无 BtnSubstitut 位即真实，`input.go` 不再掩掉该位）；`World.stepFortresses` 每6 tick（`s%6==0`）重数 | 移植（"倒地"切片无→恒 false；"已连接"=实体存在） |
 | `FortressController.step`（4b：重数→advance→效果→通知→OBJECT_STATE） | `fortress_controller.gd` | `World.stepFortresses(tick)`，挂在 `World.Step` 第4步后（原版4b位次） | 移植 |
@@ -50,3 +50,7 @@
 - 城门倍率表同原版；E2E 用 `-fort-gate-health`（默认9000）缩短破坏时间。
 - 占领 `-fort-capture-s`（默认30）、守卫/队长重生 `-fort-guard-respawn`/`-fort-captain-respawn`
   （默认180s/300s）仅服务端 flag，等价于原版 definition 字段。
+- `-fort-passive-garrison`（`FortressDefinition.PassiveDefenders`）：切片 E2E
+  专用——守卫与队长既不感知也不攻击、血量100（原版无此开关；NPC 战斗已由
+  M5 功能域验收）。图形 E2E 同时受几何约束：进攻方站位距 bandit 哨位
+  (-14,-14) ≥16.2m（bandit 感知半径16），由编排路径保证。

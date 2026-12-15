@@ -60,9 +60,11 @@ func VadoFortCircle() (center Vec3, radius float64) {
 }
 
 // VadoGate is the FortGate hit box: the west wall opening, 4 m wide, closed
-// by default (docs/zones/vado_gris.md). Center at wall height.
+// by default (docs/zones/vado_gris.md). The x matches the client scene
+// exactly (Fuerte at the zone origin, FortGate at local x=-20), so the
+// server's damage box and the client's visible gate are the same place.
 func VadoGate() (center Vec3, half Vec3) {
-	return Vec3{X: -16, Y: 10.2 + 1.25, Z: 0}, Vec3{X: 0.25, Y: 1.25, Z: 2}
+	return Vec3{X: -20, Y: 10.2 + 1.25, Z: 0}, Vec3{X: 0.25, Y: 1.25, Z: 2}
 }
 
 // VadoCaptainSpawn is the CaptainSpawn marker (inside the circle; NPCs do
@@ -84,10 +86,13 @@ func VadoGuardSpawns() []Vec3 {
 // their own realm; the original places them in front of the gates, outside
 // the fort).
 func VadoCamps() []RespawnPoint {
+	// East half of the plateau: every camp stays >=16 m from the M5 bandit
+	// post at (-14,-14) (its perception radius), so a respawn never lands
+	// inside its aggro (the original camps sit outside the fort wall).
 	return []RespawnPoint{
-		{Pos: Vec3{X: -2, Y: 10.2, Z: -14}, Yaw: 0, Realm: SideVardheim},
+		{Pos: Vec3{X: 12, Y: 10.2, Z: -12}, Yaw: 0, Realm: SideVardheim},
 		{Pos: Vec3{X: -2, Y: 10.2, Z: 14}, Yaw: math.Pi, Realm: SideSolmarch},
-		{Pos: Vec3{X: -14, Y: 10.2, Z: -14}, Yaw: math.Pi / 2, Realm: SideAskarra},
+		{Pos: Vec3{X: 12, Y: 10.2, Z: 14}, Yaw: math.Pi / 2, Realm: SideAskarra},
 	}
 }
 

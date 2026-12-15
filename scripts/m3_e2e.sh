@@ -32,8 +32,12 @@ done
 sleep 1
 
 echo "== start go-zone =="
+# -fortress: the M5 capture slice; -fort-passive-garrison keeps the
+# defenders out of the choreography (they carry 100 HP and never fight);
+# gate/capture are shortened so the graphical run finishes in minutes.
 /tmp/go-zone.exe -addr 127.0.0.1:24700 -metrics 127.0.0.1:24701 -ticket-key "$KEY" \
   -npc -npc-respawn=6s \
+  -fortress -fort-passive-garrison -fort-gate-health=100 -fort-capture-s=8s \
   "${IMPAIR_ARGS[@]}" > "$RES/zone.log" 2>&1 &
 ZONE_PID=$!
 
@@ -48,20 +52,22 @@ echo "nakama=$st"
 
 echo "== start attacker =="
 "$GODOT" --path "$CLIENT" -- --nakama=127.0.0.1:8450 --device-id=atk-device-0001 \
-  --name=Ana --e2e=attacker --e2e-report="$RES/attacker/report.json" \
+  --name=Ana --realm=vardheim \
+  --e2e=attacker --e2e-report="$RES/attacker/report.json" \
   --e2e-shots="$RES/attacker" > "$RES/attacker/client.log" 2>&1 &
 ATK_PID=$!
 sleep 1
 
 echo "== start observer =="
 "$GODOT" --path "$CLIENT" -- --nakama=127.0.0.1:8450 --device-id=obs-device-0001 \
-  --name=Boris --e2e=observer --e2e-report="$RES/observer/report.json" \
+  --name=Boris --realm=solmarch \
+  --e2e=observer --e2e-report="$RES/observer/report.json" \
   --e2e-shots="$RES/observer" > "$RES/observer/client.log" 2>&1 &
 OBS_PID=$!
 
 # Hard cap: wait until BOTH clients exit (the attacker finishes first); kill
-# anything still alive at 120 s.
-for i in $(seq 1 120); do
+# anything still alive at 300 s (the fortress choreography adds ~2 minutes).
+for i in $(seq 1 300); do
   o=0; a=0
   kill -0 $OBS_PID 2>/dev/null || o=1
   kill -0 $ATK_PID 2>/dev/null || a=1
@@ -80,4 +86,6 @@ echo "== reports =="
 echo "--- attacker (rc=$ATK_RC) ---"; cat "$RES/attacker/report.json" 2>/dev/null || tail -25 "$RES/attacker/client.log"
 echo "--- observer (rc=$OBS_RC) ---"; cat "$RES/observer/report.json" 2>/dev/null || tail -25 "$RES/observer/client.log"
 [ -f "$RES/attacker/report.json" ] && [ -f "$RES/observer/report.json" ] && \
-  grep -q '"ok": true' "$RES/attacker/report.json" && grep -q '"ok": true' "$RES/observer/report.json"
+  grep -q '"ok": true' "$RES/attacker/report.json" && grep -q '"ok": true' "$RES/observer/report.json" && \
+  grep -q '"fortress_captured": true' "$RES/attacker/report.json" && \
+  grep -q '"fortress_gate_broken": true' "$RES/observer/report.json"
