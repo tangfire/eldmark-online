@@ -71,6 +71,11 @@ var _progression_xp: int = 0
 ## flag removes the fort's own defenders from the fight.
 const CIRCLE_CENTER_FALLBACK := Vector3(-8.5, 10.2, 0)
 const GATE_FALLBACK := Vector3(-16, 10.2, 0)
+## Display names that are never the human peer (the Go wire carries no
+## player bit in the record flags, so the peer is chosen from SPAWN names:
+## dummy, bandit and the fortress garrison).
+const NON_PLAYER_SPAWNS: Array = ["training_dummy", "Bandit Swordsman",
+	"Hollow Guard", "Ford Captain", "Garrison Guard", "Garrison Captain"]
 
 
 func begin(config: ClientConfig, online_main: Node) -> void:
@@ -120,11 +125,13 @@ func _on_packet(_peer_id: int, bytes: PackedByteArray) -> void:
 				print("[E2E] FORTRESS net=%d def=%s" % [spawn.net_id,
 						spawn.definition_id])
 			else:
-				# Remember the name; the peer itself is chosen from
-				# player-flagged snapshot records below (the garrison also
-				# spawns with PLAYER kind on the Go wire, so a spawn-based
-				# pick would latch onto a Hollow Guard).
+				# Remember the name and pick the peer from it: the record
+				# flags no longer carry a player bit (bit0 is grounded), so
+				# the human peer is "the spawn that is not a known NPC".
 				_spawn_names[spawn.net_id] = spawn.display_name
+				if _peer_net_id == 0 and not NON_PLAYER_SPAWNS.has(spawn.display_name):
+					_peer_net_id = spawn.net_id
+					_peer_spawn_name = spawn.display_name
 		NetProtocol.MSG_ENTITY_DESPAWN:
 			var despawn: NetMessages.EntityDespawn = NetMessages.EntityDespawn.decode(bytes)
 			if despawn != null and despawn.net_id == _peer_net_id:
@@ -158,12 +165,11 @@ func _on_packet(_peer_id: int, bytes: PackedByteArray) -> void:
 					_peer_positions.append({"x": record.position.x, "z": record.position.z})
 				elif record.net_id == _npc_net_id:
 					_npc_positions.append({"x": record.position.x, "z": record.position.z})
-				elif _peer_net_id == 0 and (int(record.flags) & 2) != 0 						and record.net_id != _dummy_net_id:
-					# Only a player record may be the peer (the Go zone
-					# sets EntFlagPlayer for players only): the fort, the
-					# bandit and the garrison never carry it.
+				elif _peer_net_id == 0 and _spawn_names.has(record.net_id) 						and not NON_PLAYER_SPAWNS.has(String(_spawn_names[record.net_id])):
+					# Fallback when the peer's SPAWN was missed: same name
+					# rule over the remembered spawn names.
 					_peer_net_id = record.net_id
-					_peer_spawn_name = String(_spawn_names.get(record.net_id, ""))
+					_peer_spawn_name = String(_spawn_names[record.net_id])
 				if record.net_id == _dummy_net_id and _dummy_net_id != 0:
 					_dummy_health_q = mini(_dummy_health_q, record.health_q)
 

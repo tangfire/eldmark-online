@@ -34,9 +34,12 @@
   死亡/重生、HMAC 票据验签/防重放（跨 socket 重放拒绝、同地址握手幂等）、
   `-impair-rtt/jitter/loss/dup/seed` 扰动注入、**可重复负载测试**（TestZoneLoad，
   5s 暖机 + 全窗口 tick 分位数（样本环按窗口容量预分配、覆盖断言）、暖机/窗口/进程累计三层指标分开、CPU/内存/网络 JSON 报告）；
-  **M5 功能域**：NPC AI 切片（感知/仇恨/令牌/拴绳/重生）与堡垒/城门/占领切片
-  （状态机+城门+驻军+重生点+奖励，迁移表 architecture/FORTRESS_MIGRATION.md），
-  各配 Go 单测 + wire e2e + 双图形客户端 E2E（堡垒 attacker/observer ok=true）；
+  **M5 功能域**：NPC AI 切片（感知/仇恨/令牌/拴绳/重生）、堡垒/城门/占领切片
+  （状态机+城门+驻军+重生点+奖励，迁移表 architecture/FORTRESS_MIGRATION.md）、
+  **角色进度与持久化**（Nakama runtime 规则：60级曲线/装备/货币/幂等 OCC +
+  Zone HMAC 结算，迁移表 architecture/PROGRESSION_MIGRATION.md），各配 Go 单测
+  + wire/live 集成 + 双图形客户端 E2E（堡垒与 progression 均 attacker/observer
+  ok=true；`scripts/m5_progression_e2e.sh` 含 Nakama/PostgreSQL 重启恢复）；
   `go test ./...` 全绿（含双 bot 端到端、扰动、超时重连、负载、轨迹一致性）。
   见 go-zone-server/README.md。
 - `nakama-server/`：`join_zone` 签票 RPC（黄金向量与 Go Zone 验签端互锁）。
@@ -49,8 +52,9 @@
 
 **未验证/未完成（不作为已交付宣传）**：崩溃后重连的 UI 提示文案（重连流程已实现）、
 斜坡/场景碰撞几何的轨迹一致性、NPC 的巡逻/寻路/LoS 遮挡/heavy-block、
-堡垒持久化与进入/离开事件通知（FortressPersistence/fort_* 命令）、任务/社交/存档迁移、
-多 Zone/切区、`-race`（无 C 编译器）。上游基线在根目录 eldmark-original/（只读）。
+堡垒持久化与进入/离开事件通知（FortressPersistence/fort_* 命令）、任务/社交迁移、
+存档的 lease/seq 信封与60s checkpoint（切片为单对象 OCC 即写即存）、多 Zone/切区、
+`-race`（无 C 编译器）。上游基线在根目录 eldmark-original/（只读）。
 
 ## 启动（控制面 + Zone）
 

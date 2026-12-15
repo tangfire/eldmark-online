@@ -562,9 +562,13 @@ func _on_snapshot(packet: PackedByteArray) -> void:
 		record.position = Vector3(entity["x"], entity["y"], entity["z"])
 		record.yaw = NetMath.dequantize_yaw16(entity["yaw"])
 		record.velocity = Vector3.ZERO # not replicated by the Go zone slice
-		# The Go zone's record flags (dead/player bits) reach the client so
-		# the driver can tell a player record from a garrison NPC.
-		record.flags = int(entity["flags"])
+		# The Go zone's record flags are dead/player bits, but the client
+		# wire uses bit0 = FLAG_GROUNDED and bits1-2 = the teleport counter.
+		# The slice's entities live on the flat floor (jump height is not
+		# replicated either), so every record is grounded: passing the Go
+		# bits through cleared bit0 and made remote bodies play the falling
+		# animation while standing on the ground.
+		record.flags = EntityRecord.FLAG_GROUNDED
 		record.action = entity["action"]
 		# The training dummy keeps its original 300 HP on the zone; players 100.
 		var max_health: int = 300 if entity["net_id"] == _dummy_net_id else 100
