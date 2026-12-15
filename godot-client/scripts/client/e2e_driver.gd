@@ -738,14 +738,41 @@ func _run_fortress_observer_phase() -> bool:
 	return _errors.is_empty()
 
 
+## Creates a fresh Nakama client on a new node when the join's node is
+## gone; the retained session token is reused.
+func _rebuild_nakama_client() -> NakamaClient:
+	var host: String = _config.nakama_address
+	var port: int = NakamaFlow.DEFAULT_PORT
+	var colon: int = host.rfind(":")
+	if colon > 0:
+		port = int(host.substr(colon + 1))
+		host = host.substr(0, colon)
+	if host.is_empty():
+		return null
+	var node: Node = load("res://addons/com.heroiclabs.nakama/Nakama.gd").new()
+	_online.add_child(node)
+	var client: NakamaClient = node.create_client(NakamaFlow.SERVER_KEY, host, port, "http")
+	NakamaFlow.last_nakama = node
+	NakamaFlow.last_client = client
+	print("[E2E] Nakama client rebuilt on a fresh node")
+	return client
+
+
 ## Calls a Nakama RPC over the retained session; returns the parsed inner
 ## payload or null (errors are appended).
 func _rpc_progression(id: String, payload: Dictionary) -> Variant:
 	var session = NakamaFlow.last_session
-	var client = NakamaFlow.last_client
-	if session == null or client == null:
+	if session == null:
 		_errors.append("sin sesión Nakama para " + id)
 		return null
+	var client = NakamaFlow.last_client
+	# Self-heal: a later flow step may have freed the join's Nakama node
+	# (the HTTP adapter is its child); the session token outlives it.
+	if client == null or not is_instance_valid(client) 			or not is_instance_valid(NakamaFlow.last_nakama):
+		client = _rebuild_nakama_client()
+		if client == null:
+			_errors.append("sin cliente Nakama para " + id)
+			return null
 	var resp = await client.rpc_async(session, id, JSON.stringify(payload))
 	if resp == null:
 		_errors.append("%s sin respuesta" % id)

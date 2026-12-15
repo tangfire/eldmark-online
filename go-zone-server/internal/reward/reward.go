@@ -134,7 +134,14 @@ func (s *Settler) settle(g Grant) {
 		s.Log.Error("reward marshal", "err", err)
 		return
 	}
-	backoff := []time.Duration{200 * time.Millisecond, 500 * time.Millisecond, time.Second}
+	// Retryable: network/5xx, expired session (401 + re-auth) and
+	// NOT_FOUND — the kill can beat the client's first get_profile, and the
+	// profile appears moments later; bounded at ~30 s like the original's
+	// save-retry ladder.
+	backoff := []time.Duration{
+		200 * time.Millisecond, 500 * time.Millisecond, time.Second,
+		2 * time.Second, 4 * time.Second, 8 * time.Second, 8 * time.Second, 8 * time.Second,
+	}
 	for attempt := 0; ; attempt++ {
 		status, payload, err := s.postRPC(body)
 		if err == nil && status == http.StatusOK {
@@ -145,18 +152,16 @@ func (s *Settler) settle(g Grant) {
 		}
 		if err == nil && status == http.StatusUnauthorized {
 			s.invalidateToken()
-			if attempt < len(backoff) {
-				time.Sleep(backoff[attempt])
-				continue
-			}
 		}
-		if err != nil || status >= 500 {
+		retryable := err != nil || status >= 500 || status == http.StatusUnauthorized ||
+			status == http.StatusNotFound
+		if retryable {
 			if attempt < len(backoff) {
 				time.Sleep(backoff[attempt])
 				continue
 			}
 			s.Log.Error("reward settle failed", "grant", g.GrantID,
-				"status", status, "err", err)
+				"status", status, "err", err, "payload", payload)
 			return
 		}
 		// Definitive4xx (bad signature/argument): log and drop.

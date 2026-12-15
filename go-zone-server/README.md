@@ -37,6 +37,8 @@ go run ./cmd/go-zone \
   -fort-guard-respawn=180s      # 守卫补员（definition 默认180s）
   -fort-captain-respawn=300s    # 队长重生（definition 默认300s）
   -fort-passive-garrison        # 图形 E2E：守卫/队长不感知不攻击、血量100
+  -nakama-addr=127.0.0.1:8450   # 战斗奖励结算到 Nakama（空=关闭）
+  -nakama-server-key=defaultkey # 结算服务账号的 server key（env NAKAMA_SERVER_KEY）
 ```
 
 metrics: `curl http://127.0.0.1:24701/metrics`（tick p50/p95/p99、快照/事件/输入计数、
@@ -51,6 +53,19 @@ metrics: `curl http://127.0.0.1:24701/metrics`（tick p50/p95/p99、快照/事�
   READY → spawn + 初始快照；INPUT_BATCH（tick 索引 + 冗余副本）→ SNAPSHOT（30Hz）；
   EVENT（有界重传）+ EVENT_ACK；PING/PONG；LEAVE。
 - 客户端不上传坐标、血量、伤害或命中结果；身份只来自验签票据。
+
+## 角色进度与持久化（M5-3）
+
+- **规则在 Nakama Go runtime**（`nakama-server/progression*.go`，模板仓库内）：
+  `get_profile`（读或建，60 级曲线 level 恒由 xp_total 推导）、`equip_item`
+  与 `claim_reward`（客户端只发意图，服务端校验等级/槽位/幂等）、
+  `settle_combat`（Zone→Nakama 的 HMAC 结算，幂等 grant + 单对象 OCC 冲突重试）。
+- **Zone 侧**：`internal/reward`（phase5 固定奖励表 + 后台 Settler：服务账号
+  登录、签名、重试，绝不阻塞 tick），`-nakama-addr` 开启；击杀钩子
+  `World.SetNPCKillSink`。迁移表 `architecture/PROGRESSION_MIGRATION.md`。
+- **验收**：`bash scripts/m5_progression_e2e.sh` —— 登录→读档→进区→击杀→
+  结算→**重启 Nakama/PostgreSQL**→再登录读到一致结果；单测见
+  `nakama-server/progression_test.go`（13项）与 `internal/reward`（6项）。
 
 ## 与原版的差异（诚实清单）
 
@@ -75,6 +90,7 @@ metrics: `curl http://127.0.0.1:24701/metrics`（tick p50/p95/p99、快照/事�
 - `internal/protocol`、`transport`、`internal/zone` 已抽取到项目一 **TickFire**
   （github.com/tangfire/tickfire，go.mod 以明确 tag `v0.2.0` 引用，
   不使用本地 replace）：线路编解码、UDP transport、输入队列、调度器、单写者 actor、metrics。
+- `internal/reward` — 战斗奖励结算客户端（表+签名+Settler，跨仓黄金向量锁定）
 - `internal/game` — Eldmark 玩法适配（移动/战斗/世界状态/NPC/堡垒）+ `zone.Game` 适配器
   （`fortress.go` 状态机、`fortress_controller.go` tick 接线、`faction.go`、
   `respawn_rules.go`、`war_score.go`；迁移表 architecture/FORTRESS_MIGRATION.md）

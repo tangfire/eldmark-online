@@ -10,10 +10,13 @@ extends RefCounted
 ## Nakama server key of the local stack (Nakama's default for development).
 const SERVER_KEY: String = "defaultkey"
 
-## Client/session of the last successful join, kept so later phases (the
-## E2E progression flow) can call RPCs after join() returned.
+## Client/session/node of the last successful join, kept so later phases
+## (the E2E progression flow) can call RPCs after join() returned: the
+## HTTP adapter lives inside the Nakama node, so it must not be freed
+## while last_client is still in use (the next join frees the previous one).
 static var last_client: NakamaClient = null
 static var last_session: NakamaSession = null
+static var last_nakama: Node = null
 ## Default HTTP port of the workspace Nakama (host HTTP 8450).
 const DEFAULT_PORT: int = 8450
 
@@ -35,8 +38,15 @@ static func join(config: ClientConfig, host_node: Node) -> String:
 	host_node.add_child(nakama)
 	var client: NakamaClient = nakama.create_client(SERVER_KEY, host, port, "http")
 	var result: String = await _run(client, config)
-	# Deferred: the SDK's HTTP adapter may still be unwinding its signal chain.
-	nakama.call_deferred("free")
+	if result != "":
+		# Deferred: the SDK's HTTP adapter may still be unwinding its signal chain.
+		nakama.call_deferred("free")
+		return result
+	# Success: retain the node for later RPC phases (the client's HTTP
+	# adapter lives inside it); free the previous join's node instead.
+	if last_nakama != null and is_instance_valid(last_nakama) and last_nakama != nakama:
+		last_nakama.call_deferred("free")
+	last_nakama = nakama
 	return result
 
 
@@ -56,8 +66,7 @@ static func _run(client: NakamaClient, config: ClientConfig) -> String:
 		return "NakamaFlow: device auth sin respuesta (%s:%d)" % [host, port]
 	if session.is_exception():
 		return "NakamaFlow: device auth falló: %s" % str(session.get_exception())
-	last_client = client
-	last_session = session
+
 
 	# The zone keys sessions by character id: derive a stable per-player id so
 	# two clients on one machine do not evict each other.
@@ -84,6 +93,9 @@ static func _run(client: NakamaClient, config: ClientConfig) -> String:
 	config.port = zone_port
 	config.ticket = ticket.to_utf8_buffer()
 	config.use_go_zone = true
+	# Expose the live client/session for later RPC phases (E2E progression).
+	NakamaFlow.last_client = client
+	NakamaFlow.last_session = session
 	return ""
 
 
