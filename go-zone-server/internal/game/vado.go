@@ -23,3 +23,87 @@ func VadoSpawns() []SpawnPoint {
 		{Pos: Vec3{X: 0, Y: 10.2, Z: 10}, Yaw: math.Pi},
 	}
 }
+
+// --- Fortress (M5 second domain) ------------------------------------------------------------
+// Layout follows docs/zones/vado_gris.md relative geometry on the courtyard
+// plateau: the tower at the origin area, the capture circle west of it, the
+// gate in the west wall, guards around the circle, camps at the plateau
+// corners (slice simplification: the original camps sit outside the fort
+// wall, which this slice's bounded courtyard does not model).
+
+// VadoFortID matches data/fortresses/vado_gris.tres (the client resolves the
+// scene node and the display name by this id).
+const VadoFortID = "vado_gris_fort"
+
+// VadoFortDefinition is the .tres table (docs/fortress.md section 1.1).
+func VadoFortDefinition() FortressDefinition {
+	return FortressDefinition{
+		ID:                   VadoFortID,
+		DisplayName:          "Fuerte del Vado Gris",
+		CaptureSeconds:       30,
+		DecayAfterEmptySec:   5,
+		CircleHeightM:        4,
+		GateHealth:           9000,
+		ConsolidationSeconds: 120,
+		CaptainRespawnSec:    300,
+		GuardRespawnSec:      180,
+		UnderAttackSeconds:   30,
+		GateRepairAfterSec:   300,
+		ResetToNeutralSec:    0, // periodic reset is test-only in the original
+	}
+}
+
+// VadoFortCircle is the CaptureCircle marker (radius 5 m, the only place the
+// radius comes from; center x=-8.5 between gate and tower, ground level).
+func VadoFortCircle() (center Vec3, radius float64) {
+	return Vec3{X: -8.5, Y: 10.2, Z: 0}, 5
+}
+
+// VadoGate is the FortGate hit box: the west wall opening, 4 m wide, closed
+// by default (docs/zones/vado_gris.md). Center at wall height.
+func VadoGate() (center Vec3, half Vec3) {
+	return Vec3{X: -16, Y: 10.2 + 1.25, Z: 0}, Vec3{X: 0.25, Y: 1.25, Z: 2}
+}
+
+// VadoCaptainSpawn is the CaptainSpawn marker (inside the circle; NPCs do
+// not count in presence).
+func VadoCaptainSpawn() Vec3 { return Vec3{X: -8.5, Y: 10.2, Z: 0} }
+
+// VadoGuardSpawns are the four GuardSpawn markers (courtyard, outside the
+// circle).
+func VadoGuardSpawns() []Vec3 {
+	return []Vec3{
+		{X: -4.5, Y: 10.2, Z: -5},
+		{X: -4.5, Y: 10.2, Z: 5},
+		{X: -12.5, Y: 10.2, Z: -6},
+		{X: -12.5, Y: 10.2, Z: 6},
+	}
+}
+
+// VadoCamps are the slice's per-realm camp respawn markers (always valid for
+// their own realm; the original places them in front of the gates, outside
+// the fort).
+func VadoCamps() []RespawnPoint {
+	return []RespawnPoint{
+		{Pos: Vec3{X: -2, Y: 10.2, Z: -14}, Yaw: 0, Realm: SideVardheim},
+		{Pos: Vec3{X: -2, Y: 10.2, Z: 14}, Yaw: math.Pi, Realm: SideSolmarch},
+		{Pos: Vec3{X: -14, Y: 10.2, Z: -14}, Yaw: math.Pi / 2, Realm: SideAskarra},
+	}
+}
+
+// VadoFortRespawnPoints tags the courtyard spawn markers as fort markers
+// (valid only while the fort is garrisoned by their realm and not under
+// attack); they sit outside the circle, like FuerteVadoGris1..4.
+func VadoFortRespawnPoints() []RespawnPoint {
+	pts := make([]RespawnPoint, 0, len(VadoSpawns()))
+	for _, sp := range VadoSpawns() {
+		pts = append(pts, RespawnPoint{Pos: sp.Pos, Yaw: sp.Yaw, Fortress: VadoFortID})
+	}
+	return pts
+}
+
+// VadoRespawnTable is camps first, then the fort markers (scene order of the
+// original: camps then FuerteVadoGris1..4).
+func VadoRespawnTable() []RespawnPoint {
+	return append(VadoCamps(), VadoFortRespawnPoints()...)
+}

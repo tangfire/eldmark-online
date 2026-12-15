@@ -518,3 +518,51 @@ func quantizeYaw(v float64) uint16 {
 	q := int(math.Round(wrapped/(2*math.Pi)*65536)) % 65536
 	return uint16(q)
 }
+
+// --- Fortress defenders (M5 fortress slice) -------------------------------------------------
+// The original gives the Hollow, the Ford Captain and the realm garrison
+// their own NpcDefinitions (data/npcs/*); this slice reuses the M5 brain
+// (docs/fortress.md section 4.2 AI is out of scope here) with the figures
+// recorded in architecture/FORTRESS_MIGRATION.md section 3. RespawnTicks is
+// MaxInt32: fortress NPCs do not respawn through the spawner path — the
+// FortressController replenishes them on its own timers.
+
+// HollowGuard is a Hollow of the neutral fort (data/npcs hollow subset).
+func HollowGuard() NpcDefinition {
+	def := BanditSwordsman()
+	def.ID = "hollow_guard"
+	def.MaxHealth = 300
+	def.AlertRadius = 25 // group alert at 25 m (MUN-10)
+	def.LoseRadius = 24
+	def.LeashRadius = 12 // leash to the plateau
+	def.PostRadius = 8
+	def.RespawnTicks = math.MaxInt32
+	return def
+}
+
+// FordCaptain is the neutral fort's captain (MUN-11 subset: no special
+// attacks, telegraphs or reinforcement adds in this slice).
+func FordCaptain() NpcDefinition {
+	def := BanditSwordsman()
+	def.ID = "ford_captain"
+	def.MaxHealth = 500
+	def.PerceptionRadius = 18
+	def.PerceptionConeDeg = 160
+	def.AlertRadius = 25
+	def.LoseRadius = 26
+	def.LeashRadius = 14
+	def.AttackGapMinTicks = 48 // 0.8 s: a wider, readable sweep
+	def.AttackGapMaxTicks = 90
+	def.CircleDistance = 4
+	def.PostRadius = 6
+	def.RespawnTicks = math.MaxInt32
+	return def
+}
+
+// GarrisonGuard is the owning realm's guard (same figures as the Hollow,
+// different identity so clients can tell the garrisons apart by name).
+func GarrisonGuard() NpcDefinition {
+	def := HollowGuard()
+	def.ID = "garrison_guard"
+	return def
+}
