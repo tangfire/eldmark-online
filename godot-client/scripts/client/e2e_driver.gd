@@ -65,6 +65,11 @@ var _progression_read: bool = false
 var _progression_settled: bool = false
 var _progression_equipped: bool = false
 var _progression_xp: int = 0
+## M5-4 quest phase: accept, prerequisite denial, progress and claim.
+var _quest_accepted: bool = false
+var _quest_prereq_denied: bool = false
+var _quest_claimed: bool = false
+var _quest_xp: int = 0
 ## Choreography anchors. The bandit post (-14,-14) has a16 m perception
 ## radius: every position the attacker holds stays at least16.2 m from it
 ## (the kill spot is1.5 m north of the captain), and the passive garrison
@@ -322,6 +327,13 @@ func _run_attacker() -> void:
 	var moved: float = character.global_position.distance_to(spawn_pos)
 	if moved < 0.3:
 		_errors.append("sin movimiento: %s m" % str(moved))
+
+	# M5-4 quests: accept the captain quest BEFORE the fortress phase kills
+	# the captain (server events drive the progress), with the chained quest
+	# refused until its prerequisite is done.
+	if not await _run_quest_phase():
+		_finish(1)
+		return
 
 	# M5 fortress acceptance: hold the capture circle through the observer's
 	# contest until the fort is ours (after the bandit phase, so every
@@ -764,6 +776,61 @@ func _rebuild_nakama_client() -> NakamaClient:
 	return client
 
 
+## Calls a Nakama RPC and returns the parsed inner payload, or the gRPC
+## error code (>0) as a second value when the server refused (the quest
+## prerequisite probe asserts on it).
+func _rpc_quest_code(id: String, payload: Dictionary) -> Dictionary:
+	var session = NakamaFlow.last_session
+	if session == null:
+		_errors.append("sin sesión Nakama para " + id)
+		return {"data": null, "code": -1}
+	var client = NakamaFlow.last_client
+	if client == null or not is_instance_valid(client) \
+			or not is_instance_valid(NakamaFlow.last_nakama):
+		client = _rebuild_nakama_client()
+		if client == null:
+			return {"data": null, "code": -1}
+	var resp = await client.rpc_async(session, id, JSON.stringify(payload))
+	if resp == null:
+		_errors.append("%s sin respuesta" % id)
+		return {"data": null, "code": -1}
+	if resp.is_exception():
+		var exc = resp.get_exception()
+		return {"data": null, "code": int(exc.grpc_status_code)}
+	var inner: Variant = JSON.parse_string(str(resp.payload))
+	if typeof(inner) != TYPE_DICTIONARY:
+		_errors.append("%s payload ilegible: %s" % [id, str(resp.payload)])
+		return {"data": null, "code": -1}
+	return {"data": inner, "code": 0}
+
+
+## M5-4 acceptance (attacker role): accept the closed-loop quest before the
+## fortress phase (its kill drives the progress) and prove the chained quest
+## is refused until the prerequisite is completed.
+func _run_quest_phase() -> bool:
+	var character_id: String = "char-" + _config.display_name
+	var res: Dictionary = await _rpc_quest_code("accept_quest",
+			{"character_id": character_id, "quest_id": "ford_captain_felled"})
+	var code: int = int(res["code"])
+	if code != 0:
+		_errors.append("accept_quest falló con código %d" % code)
+		return false
+	var accepted: Variant = res["data"]
+	_quest_accepted = accepted != null and bool(accepted.get("ok", false))
+	if not _quest_accepted:
+		_errors.append("accept_quest no confirmó")
+		return false
+
+	# The chained fort quest must be refused while the prerequisite is open.
+	res = await _rpc_quest_code("accept_quest",
+			{"character_id": character_id, "quest_id": "fort_conquer"})
+	code = int(res["code"])
+	_quest_prereq_denied = code == 9 # FAILED_PRECONDITION
+	if not _quest_prereq_denied:
+		_errors.append("fort_conquer aceptado sin prerequisito (código %d)" % code)
+	return _errors.is_empty()
+
+
 ## Calls a Nakama RPC over the retained session; returns the parsed inner
 ## payload or null (errors are appended).
 func _rpc_progression(id: String, payload: Dictionary) -> Variant:
@@ -847,6 +914,58 @@ func _run_progression_phase() -> bool:
 	if not _progression_equipped:
 		_errors.append("la equipada no se reflejó en el perfil")
 	await _shot("09_progression.png")
+
+	# M5-4: the fortress phase killed the captain; the server must have
+	# advanced the quest from that authoritative event. Claim it and read
+	# the reward values the SERVER returns (never client-supplied).
+	var quests: Variant = (await _rpc_quest_code("get_quests",
+			{"character_id": character_id}))["data"]
+	if quests == null:
+		return false
+	var complete := false
+	for raw in quests.get("active", []):
+		var entry: Dictionary = raw
+		if entry.get("quest_id") == "ford_captain_felled" and entry.get("complete") == false:
+			# still running: poll briefly for the kill event to land
+			pass
+		elif entry.get("quest_id") == "ford_captain_felled" and entry.get("complete") == true:
+			complete = true
+	if not complete:
+		var questDeadline: float = Time.get_ticks_msec() / 1000.0 + 15.0
+		while Time.get_ticks_msec() / 1000.0 < questDeadline and not complete:
+			await get_tree().create_timer(0.4).timeout
+			quests = (await _rpc_quest_code("get_quests",
+					{"character_id": character_id}))["data"]
+			if quests == null:
+				return false
+			for raw in quests.get("active", []):
+				var entry: Dictionary = raw
+				if entry.get("quest_id") == "ford_captain_felled" and entry.get("complete") == true:
+					complete = true
+	if not complete:
+		_errors.append("la misión nunca completó con el evento de la zona")
+		return false
+
+	var claimRes: Dictionary = await _rpc_quest_code("claim_quest",
+			{"character_id": character_id, "quest_id": "ford_captain_felled"})
+	var claimCode: int = int(claimRes["code"])
+	var claim: Variant = claimRes["data"]
+	if claimCode != 0:
+		_errors.append("claim_quest falló con código %d" % claimCode)
+		return false
+	_quest_xp = int(claim.get("xp_gained", 0))
+	if _quest_xp <= 0 or int(claim.get("gold_gained", 0)) <= 0:
+		_errors.append("recompensa de misión ilegítima: %s" % str(claim))
+		return false
+	_quest_claimed = true
+
+	# Duplicate claim is refused (ALREADY_EXISTS=6).
+	var dupRes: Dictionary = await _rpc_quest_code("claim_quest",
+			{"character_id": character_id, "quest_id": "ford_captain_felled"})
+	claimCode = int(dupRes["code"])
+	if claimCode != 6:
+		_errors.append("claim duplicado aceptado (código %d)" % claimCode)
+	await _shot("09_quest_claim.png")
 	return _errors.is_empty()
 
 
@@ -889,6 +1008,11 @@ func _base_report() -> Dictionary:
 		"progression_settled": _progression_settled,
 		"progression_equipped": _progression_equipped,
 		"progression_xp": _progression_xp,
+		# M5-4 quests (attacker role).
+		"quest_accepted": _quest_accepted,
+		"quest_prereq_denied": _quest_prereq_denied,
+		"quest_claimed": _quest_claimed,
+		"quest_xp": _quest_xp,
 	}
 
 

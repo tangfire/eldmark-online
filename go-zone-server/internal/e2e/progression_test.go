@@ -241,21 +241,35 @@ func startRewardZone(t *testing.T, nakamaHTTP, ticketKey string) *zoneFixture {
 	def.FirstAttackMinTicks = 1 << 20
 	def.FirstAttackMaxTicks = 1 << 20
 	world.SpawnNpc("Bandit Swordsman", def, game.Vec3{X: 0, Y: 10.2, Z: -8}, 0, 0)
+	// A passive fort so the quest's target (Ford Captain) exists and can be
+	// killed without a fight (the -fort-passive-garrison knob).
+	fortDef := game.VadoFortDefinition()
+	fortDef.PassiveDefenders = true
+	fortDef.GateHealth = 100
+	world.AddFortress(fortDef, game.VadoFortressLayout(), 0)
 
 	settler := reward.NewSettler("http://"+nakamaHTTP, "defaultkey",
 		[]byte(ticketKey), "vado_gris", slog.Default())
 	settler.Start()
 	world.SetNPCKillSink(func(killer, victim *game.Entity, tick uint32) {
-		xp, gold, ok := reward.ForVictim(victim.Name)
-		if !ok {
-			return
+		if xp, gold, ok := reward.ForVictim(victim.Name); ok {
+			settler.Submit(reward.Grant{
+				GrantID:     fmt.Sprintf("kill:vado_gris:%d:%d", tick, victim.NetID),
+				CharacterID: killer.CharacterID,
+				UserID:      killer.UserID,
+				XP:          int64(xp),
+				Gold:        int64(gold),
+			})
 		}
-		settler.Submit(reward.Grant{
-			GrantID:     fmt.Sprintf("kill:vado_gris:%d:%d", tick, victim.NetID),
-			CharacterID: killer.CharacterID,
-			UserID:      killer.UserID,
-			XP:          int64(xp),
-			Gold:        int64(gold),
+		// The generic gameplay event that advances quest objectives
+		// (mirrors cmd/go-zone's -nakama-addr wiring).
+		settler.SubmitGameplay(reward.GameplayEvent{
+			EventID: fmt.Sprintf("kill:vado_gris:%d:%d", tick, victim.NetID),
+			Type:    "kill_npc",
+			Target:  victim.Name,
+			Participants: []reward.EventSubject{
+				{UserID: killer.UserID, CharacterID: killer.CharacterID},
+			},
 		})
 	})
 	t.Cleanup(settler.Stop)
@@ -317,7 +331,27 @@ func TestProgressionSettle(t *testing.T) {
 		t.Fatalf("starter items = %d, want3", len(items))
 	}
 
-	//2. join_zone: Nakama issues the zone ticket for the same character.
+	//2. Quest intents: accept the closed-loop quest; the chained fort quest
+	// must be refused until its prerequisite is completed (FAILED_PRECONDITION).
+	accepted := mustRPC(t, nakamaHTTP, token, "accept_quest", map[string]any{
+		"character_id": progCharID(), "quest_id": "ford_captain_felled",
+	})
+	if accepted["ok"] != true {
+		t.Fatalf("accept_quest: %v", accepted)
+	}
+	if _, code := rpc(t, nakamaHTTP, token, "accept_quest", map[string]any{
+		"character_id": progCharID(), "quest_id": "fort_conquer",
+	}); code != 9 {
+		t.Fatalf("prereq quest code = %d, want9", code)
+	}
+	quests := mustRPC(t, nakamaHTTP, token, "get_quests",
+		map[string]any{"character_id": progCharID()})
+	active := quests["active"].([]any)
+	if len(active) != 1 || active[0].(map[string]any)["quest_id"] != "ford_captain_felled" {
+		t.Fatalf("active quests = %v", active)
+	}
+
+	//3. join_zone: Nakama issues the zone ticket for the same character.
 	joined := mustRPC(t, nakamaHTTP, token, "join_zone", map[string]any{
 		"character_id": progCharID(), "character_name": progCharName,
 	})
@@ -357,6 +391,60 @@ func TestProgressionSettle(t *testing.T) {
 	}
 	if after.Level != 1 {
 		t.Fatalf("level = %d, want1 at40 XP", after.Level)
+	}
+
+	//5. Quest progress is event-driven: kill the Ford Captain in the zone
+	// and watch the server advance the objective (no client counter).
+	captainID := func() uint16 {
+		ev, err := b.waitSpawnNamed("Ford Captain", 3*time.Second)
+		if err != nil {
+			t.Fatalf("captain spawn: %v", err)
+		}
+		return ev.Target
+	}()
+	captainPos := game.VadoCaptainSpawn()
+	walkTo(t, b, captainPos, 2.0, 15*time.Second)
+	swingUntil(t, b, captainPos, "captain death", 20*time.Second, func() bool {
+		return deathSeen(b, captainID)
+	})
+	questDone := false
+	deadline = time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		q := mustRPC(t, nakamaHTTP, token, "get_quests",
+			map[string]any{"character_id": progCharID()})
+		for _, raw := range q["active"].([]any) {
+			entry := raw.(map[string]any)
+			if entry["quest_id"] == "ford_captain_felled" && entry["complete"] == true {
+				questDone = true
+			}
+		}
+		if questDone {
+			break
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	if !questDone {
+		t.Fatal("quest objective never completed from the zone event")
+	}
+	// Claim: the reward values come from the server table (100 XP /20 gold).
+	questClaim := mustRPC(t, nakamaHTTP, token, "claim_quest", map[string]any{
+		"character_id": progCharID(), "quest_id": "ford_captain_felled",
+	})
+	if int64(questClaim["xp_gained"].(float64)) != 100 ||
+		int64(questClaim["gold_gained"].(float64)) != 20 {
+		t.Fatalf("quest reward from server table: %v", questClaim)
+	}
+	// Duplicate claim is refused.
+	if _, code := rpc(t, nakamaHTTP, token, "claim_quest", map[string]any{
+		"character_id": progCharID(), "quest_id": "ford_captain_felled",
+	}); code != 6 {
+		t.Fatalf("duplicate quest claim code = %d, want6", code)
+	}
+	// The chained quest becomes acceptable only now.
+	if _, code := rpc(t, nakamaHTTP, token, "accept_quest", map[string]any{
+		"character_id": progCharID(), "quest_id": "fort_conquer",
+	}); code != 0 {
+		t.Fatalf("fort_conquer after prereq code = %d, want0", code)
 	}
 
 	//5. Live idempotency: the same grant id twice applies exactly once.
@@ -472,8 +560,21 @@ func TestProgressionVerify(t *testing.T) {
 	if len(final.Equipped) != len(want.Equipped) {
 		t.Fatalf("after restart: equipped %v, want %v", final.Equipped, want.Equipped)
 	}
-	t.Logf("verify phase ok: xp=%d gold=%d level=%d equipped=%v",
-		final.XP, final.Gold, final.Level, final.Equipped)
+	// Quest state persists too: the captain quest is completed, the fort
+	// quest is active (accepted right after the restart of the claim flow).
+	q := mustRPC(t, nakamaHTTP, token, "get_quests",
+		map[string]any{"character_id": progCharID()})
+	completed := false
+	for _, raw := range q["completed"].([]any) {
+		if raw.(map[string]any)["quest_id"] == "ford_captain_felled" {
+			completed = true
+		}
+	}
+	if !completed {
+		t.Fatalf("after restart: completed quests = %v", q["completed"])
+	}
+	t.Logf("verify phase ok: xp=%d gold=%d level=%d equipped=%v quests completed=%v",
+		final.XP, final.Gold, final.Level, final.Equipped, completed)
 }
 
 // signProbeGrant signs a test grant the way the zone does (shared key).

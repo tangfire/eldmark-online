@@ -295,25 +295,25 @@ type QuestView struct {
 	Gold     int64          `json:"gold"`
 }
 
-// QuestSnapshot builds the get_quests response: active + completed states
-// plus every acceptable (available) definition. Daily quests are reset
-// first (04:00 UTC roll-over).
-func (s *CharacterState) QuestSnapshot(now int64) (active []QuestView, available []QuestView) {
+// QuestSnapshot builds the get_quests response: active states, completed
+// entries and every acceptable (available) definition. Daily quests are
+// reset first (04:00 UTC roll-over).
+func (s *CharacterState) QuestSnapshot(now int64) (active, completed, available []QuestView) {
 	s.Quests.resetExpiredDaily(now)
 	for _, a := range s.Quests.Active {
 		def, ok := questDef(a.QuestID)
 		if !ok {
 			continue
 		}
-		complete := true
+		done := true
 		for _, obj := range def.Objectives {
 			if a.Progress[obj.ID] < obj.Count {
-				complete = false
+				done = false
 			}
 		}
 		active = append(active, QuestView{
 			QuestID: def.ID, Title: def.Title, State: "active",
-			Progress: a.Progress, Complete: complete, XP: def.XP, Gold: def.Gold,
+			Progress: a.Progress, Complete: done, XP: def.XP, Gold: def.Gold,
 		})
 	}
 	for _, id := range s.Quests.Completed {
@@ -321,7 +321,7 @@ func (s *CharacterState) QuestSnapshot(now int64) (active []QuestView, available
 		if !ok {
 			continue
 		}
-		available = append(available, QuestView{
+		completed = append(completed, QuestView{
 			QuestID: def.ID, Title: def.Title, State: "completed",
 			Complete: true, XP: def.XP, Gold: def.Gold,
 		})
@@ -334,7 +334,7 @@ func (s *CharacterState) QuestSnapshot(now int64) (active []QuestView, available
 			})
 		}
 	}
-	return active, available
+	return active, completed, available
 }
 
 // GameplayEvent is the zone -> Nakama authoritative event (the zone knows

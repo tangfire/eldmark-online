@@ -207,9 +207,12 @@ func TestQuestDailyResetAndSnapshot(t *testing.T) {
 	if err := st.Quests.Accept(main, nextDay); err != nil {
 		t.Fatal(err)
 	}
-	active, available := st.QuestSnapshot(nextDay)
+	active, completed, available := st.QuestSnapshot(nextDay)
 	if len(active) != 1 || active[0].State != "active" || active[0].XP != 100 {
 		t.Fatalf("active view = %+v", active)
+	}
+	if len(completed) != 0 {
+		t.Fatalf("completed view = %+v, want empty", completed)
 	}
 	// The daily is acceptable again; fort_conquer is NOT (prereq missing).
 	var seenDaily, seenFort bool

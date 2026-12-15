@@ -96,4 +96,6 @@ echo "--- observer (rc=$OBS_RC) ---"; cat "$RES/observer/report.json" 2>/dev/nul
   grep -q '"fortress_captured": true' "$RES/attacker/report.json" && \
   grep -q '"fortress_gate_broken": true' "$RES/observer/report.json" && \
   grep -q '"progression_settled": true' "$RES/attacker/report.json" && \
-  grep -q '"progression_equipped": true' "$RES/attacker/report.json"
+  grep -q '"progression_equipped": true' "$RES/attacker/report.json" && \
+  grep -q '"quest_claimed": true' "$RES/attacker/report.json" && \
+  grep -q '"quest_prereq_denied": true' "$RES/attacker/report.json"

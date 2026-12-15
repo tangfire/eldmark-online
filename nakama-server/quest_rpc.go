@@ -53,6 +53,7 @@ type questIDRequest struct {
 
 type getQuestsResponse struct {
 	Active    []QuestView `json:"active"`
+	Completed []QuestView `json:"completed"`
 	Available []QuestView `json:"available"`
 }
 
@@ -85,8 +86,10 @@ func rpcGetQuests(io storageIO) nakamaRpcFunc {
 			logger.Error("get_quests: %v", err)
 			return "", mapQuestErr(err)
 		}
-		active, available := st.QuestSnapshot(nowTick())
-		out, err := json.Marshal(getQuestsResponse{Active: active, Available: available})
+		active, completed, available := st.QuestSnapshot(nowTick())
+		out, err := json.Marshal(getQuestsResponse{
+			Active: active, Completed: completed, Available: available,
+		})
 		if err != nil {
 			return "", errMarshal
 		}
