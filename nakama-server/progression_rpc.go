@@ -252,6 +252,8 @@ func rpcSettleCombat(io storageIO, ticketKey []byte) nakamaRpcFunc {
 			UserID: req.UserID, XP: req.XP, Gold: req.Gold, Sig: req.Sig,
 		}
 		if grant.GrantID == "" || grant.CharacterID == "" || grant.UserID == "" {
+			logger.Error("settle_combat malformed grant: id=%q char=%q user=%q xp=%d gold=%d",
+				grant.GrantID, grant.CharacterID, grant.UserID, grant.XP, grant.Gold)
 			return "", mapProgressionErr(ErrBadAmount)
 		}
 		// Trust boundary: only the zone (shared ZONE_TICKET_KEY) may settle.

@@ -44,14 +44,15 @@ func ForVictim(victimName string) (xp, gold int, ok bool) {
 	return row[0], row[1], true
 }
 
-// Grant is one settle attempt (Sig filled by the settler).
+// Grant is one settle attempt (Sig filled by the settler). The json tags
+// are the wire contract with nakama-server's settleRequest.
 type Grant struct {
-	GrantID     string
-	CharacterID string
-	UserID      string
-	XP          int64
-	Gold        int64
-	Sig         string
+	GrantID     string `json:"grant_id"`
+	CharacterID string `json:"character_id"`
+	UserID      string `json:"user_id"`
+	XP          int64  `json:"xp"`
+	Gold        int64  `json:"gold"`
+	Sig         string `json:"sig"`
 }
 
 // sigInput mirrors nakama-server progression.go settleSigInput exactly; the

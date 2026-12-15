@@ -9,6 +9,11 @@ extends RefCounted
 
 ## Nakama server key of the local stack (Nakama's default for development).
 const SERVER_KEY: String = "defaultkey"
+
+## Client/session of the last successful join, kept so later phases (the
+## E2E progression flow) can call RPCs after join() returned.
+static var last_client: NakamaClient = null
+static var last_session: NakamaSession = null
 ## Default HTTP port of the workspace Nakama (host HTTP 8450).
 const DEFAULT_PORT: int = 8450
 
@@ -51,6 +56,8 @@ static func _run(client: NakamaClient, config: ClientConfig) -> String:
 		return "NakamaFlow: device auth sin respuesta (%s:%d)" % [host, port]
 	if session.is_exception():
 		return "NakamaFlow: device auth falló: %s" % str(session.get_exception())
+	last_client = client
+	last_session = session
 
 	# The zone keys sessions by character id: derive a stable per-player id so
 	# two clients on one machine do not evict each other.

@@ -346,6 +346,21 @@ func TestSettleSignature(t *testing.T) {
 	}
 }
 
+// goldenSettleSignature is the cross-repo contract with go-zone-server
+// internal/reward (same vector pinned there): both sides must agree on the
+// canonical string and HMAC.
+func TestGoldenSettleSignature(t *testing.T) {
+	g := SettleGrant{GrantID: "g1", CharacterID: "c1", UserID: "u1", XP: 10, Gold: 1}
+	g.Sig = SignSettle(g, []byte("shared-zone-key-0123456789abcdef"))
+	const want = "eE8pjKGdqByy6t3Mhxq_Ecrzz2aisLxBWRXVX8l0uW4"
+	if g.Sig != want {
+		t.Fatalf("golden settle signature changed: got %s want %s", g.Sig, want)
+	}
+	if !VerifySettle(g, []byte("shared-zone-key-0123456789abcdef")) {
+		t.Fatal("golden signature does not verify")
+	}
+}
+
 func TestPayloadUserGuard(t *testing.T) {
 	if err := checkPayloadUser("u1", ""); err != nil {
 		t.Fatalf("absent user_id: %v", err)

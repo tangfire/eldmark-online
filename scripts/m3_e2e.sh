@@ -38,6 +38,7 @@ echo "== start go-zone =="
 /tmp/go-zone.exe -addr 127.0.0.1:24700 -metrics 127.0.0.1:24701 -ticket-key "$KEY" \
   -npc -npc-respawn=6s \
   -fortress -fort-passive-garrison -fort-gate-health=100 -fort-capture-s=8s \
+  -nakama-addr=127.0.0.1:8450 \
   "${IMPAIR_ARGS[@]}" > "$RES/zone.log" 2>&1 &
 ZONE_PID=$!
 
@@ -49,6 +50,11 @@ for i in $(seq 1 40); do
 done
 echo "nakama=$st"
 [ "$st" = "healthy" ] || { kill $ZONE_PID; exit 1; }
+
+# Fresh progression profiles: the volume persists between runs and the
+# driver asserts a pristine level-1/0-XP baseline.
+echo "== reset progression profiles =="
+docker exec template_nk_postgres psql -U postgres -d nakama   -c "DELETE FROM storage WHERE collection='eldmark';" >/dev/null 2>&1 || true
 
 echo "== start attacker =="
 "$GODOT" --path "$CLIENT" -- --nakama=127.0.0.1:8450 --device-id=atk-device-0001 \
@@ -88,4 +94,6 @@ echo "--- observer (rc=$OBS_RC) ---"; cat "$RES/observer/report.json" 2>/dev/nul
 [ -f "$RES/attacker/report.json" ] && [ -f "$RES/observer/report.json" ] && \
   grep -q '"ok": true' "$RES/attacker/report.json" && grep -q '"ok": true' "$RES/observer/report.json" && \
   grep -q '"fortress_captured": true' "$RES/attacker/report.json" && \
-  grep -q '"fortress_gate_broken": true' "$RES/observer/report.json"
+  grep -q '"fortress_gate_broken": true' "$RES/observer/report.json" && \
+  grep -q '"progression_settled": true' "$RES/attacker/report.json" && \
+  grep -q '"progression_equipped": true' "$RES/attacker/report.json"

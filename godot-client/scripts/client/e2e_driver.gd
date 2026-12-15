@@ -60,6 +60,11 @@ var _fortress_captured: bool = false
 var _fortress_progress_grew: bool = false
 var _fortress_gate_broken: bool = false
 var _fortress_gate_repaired: bool = false
+## M5-3 progression phase: profile read, settle visibility and equip intent.
+var _progression_read: bool = false
+var _progression_settled: bool = false
+var _progression_equipped: bool = false
+var _progression_xp: int = 0
 ## Choreography anchors. The bandit post (-14,-14) has a16 m perception
 ## radius: every position the attacker holds stays at least16.2 m from it
 ## (the kill spot is1.5 m north of the captain), and the passive garrison
@@ -316,6 +321,12 @@ func _run_attacker() -> void:
 	# contest until the fort is ours (after the bandit phase, so every
 	# position stays outside the bandit's perception).
 	if not await _run_fortress_phase():
+		_finish(1)
+		return
+
+	# M5-3 progression: read the profile, watch the zone's kill settlement
+	# land in Nakama Storage and equip the starter weapon (intent only).
+	if not await _run_progression_phase():
 		_finish(1)
 		return
 
@@ -727,6 +738,85 @@ func _run_fortress_observer_phase() -> bool:
 	return _errors.is_empty()
 
 
+## Calls a Nakama RPC over the retained session; returns the parsed inner
+## payload or null (errors are appended).
+func _rpc_progression(id: String, payload: Dictionary) -> Variant:
+	var session = NakamaFlow.last_session
+	var client = NakamaFlow.last_client
+	if session == null or client == null:
+		_errors.append("sin sesión Nakama para " + id)
+		return null
+	var resp = await client.rpc_async(session, id, JSON.stringify(payload))
+	if resp == null:
+		_errors.append("%s sin respuesta" % id)
+		return null
+	if resp.is_exception():
+		_errors.append("%s falló: %s" % [id, str(resp.get_exception())])
+		return null
+	var inner: Variant = JSON.parse_string(str(resp.payload))
+	if typeof(inner) != TYPE_DICTIONARY:
+		_errors.append("%s payload ilegible: %s" % [id, str(resp.payload)])
+		return null
+	return inner
+
+
+## M5-3 acceptance (attacker role): get_profile (server-created defaults),
+## wait until the zone's kill grants settle into Storage, submit the equip
+## intent and read the result back — the client never sends XP/gold/level.
+func _run_progression_phase() -> bool:
+	var character_id: String = "char-" + _config.display_name
+	var prof: Variant = await _rpc_progression("get_profile",
+			{"character_id": character_id, "character_name": _config.display_name,
+				"realm": int(_config.realm)})
+	if prof == null:
+		return false
+	_progression_read = true
+	if int(prof.get("level", 0)) != 1 or int(prof.get("xp_total", -1)) != 0:
+		_errors.append("perfil inicial inesperado: level=%s xp=%s" % [
+				str(prof.get("level")), str(prof.get("xp_total"))])
+
+	# The captain kill (and any guard) must reach Storage through the zone's
+	# HMAC settle path.
+	var deadline: float = Time.get_ticks_msec() / 1000.0 + 20.0
+	while Time.get_ticks_msec() / 1000.0 < deadline:
+		prof = await _rpc_progression("get_profile", {"character_id": character_id})
+		if prof != null and int(prof.get("xp_total", 0)) > 0:
+			break
+		await get_tree().create_timer(0.5).timeout
+	if prof == null or int(prof.get("xp_total", 0)) <= 0:
+		_errors.append("las recompensas de combate nunca llegaron a Storage")
+		await _shot("09_progression_fail.png")
+		return false
+	_progression_settled = true
+	_progression_xp = int(prof["xp_total"])
+
+	# Equip intent: only the item uid travels; the server validates level,
+	# slot and ownership and decides the outcome.
+	var sword_uid: int = -1
+	for raw in prof.get("items", []):
+		var item: Dictionary = raw
+		if item.get("def_id") == "rusty_sword":
+			sword_uid = int(item.get("uid", -1))
+	if sword_uid < 0:
+		_errors.append("sin espata inicial en la bolsa")
+		return false
+	var equipped: Variant = await _rpc_progression("equip_item",
+			{"character_id": character_id, "item_uid": sword_uid})
+	if equipped == null:
+		return false
+	prof = await _rpc_progression("get_profile", {"character_id": character_id})
+	if prof == null:
+		return false
+	for raw in prof.get("items", []):
+		var item: Dictionary = raw
+		if item.get("def_id") == "rusty_sword" and int(item.get("container", 0)) == 1:
+			_progression_equipped = true
+	if not _progression_equipped:
+		_errors.append("la equipada no se reflejó en el perfil")
+	await _shot("09_progression.png")
+	return _errors.is_empty()
+
+
 func _base_report() -> Dictionary:
 	# Prefer the live session; after a leave/teardown fall back to the stats
 	# captured just before it.
@@ -761,6 +851,11 @@ func _base_report() -> Dictionary:
 		"fortress_gate_broken": _fortress_gate_broken,
 		"fortress_gate_repaired": _fortress_gate_repaired,
 		"fortress_war": _war_events,
+		# M5-3 progression (attacker role).
+		"progression_read": _progression_read,
+		"progression_settled": _progression_settled,
+		"progression_equipped": _progression_equipped,
+		"progression_xp": _progression_xp,
 	}
 
 
