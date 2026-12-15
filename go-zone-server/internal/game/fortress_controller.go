@@ -254,7 +254,7 @@ func (w *World) stepSite(site *FortressSite, tick uint32, t int64) {
 		}
 	}
 	if containsWar(events, WarFortCaptured) {
-		w.onCaptured(site)
+		w.onCaptured(site, tick)
 	}
 	for _, ev := range events {
 		w.emitWarNotice(site, ev, tick, SideNeutral)
@@ -274,11 +274,9 @@ func (w *World) stepSite(site *FortressSite, tick uint32, t int64) {
 
 // onCaptured pays the capture reward: everyone of the new owner who was in
 // the circle at the completing tick (score_keeper.add_capture + the
-// fortress_captured signal of docs/platform.md section 8).
-func (w *World) onCaptured(site *FortressSite) {
-	if w.score == nil {
-		return
-	}
+// fortress_captured signal of docs/platform.md section 8) and reports them
+// to the capture sink (quest progress on the Nakama side).
+func (w *World) onCaptured(site *FortressSite, tick uint32) {
 	owner := site.State.Owner
 	ids := make([]uint16, 0, len(site.lastPresent))
 	for _, c := range site.lastPresent {
@@ -286,7 +284,12 @@ func (w *World) onCaptured(site *FortressSite) {
 			ids = append(ids, c.NetID)
 		}
 	}
-	w.score.AwardCaptures(ids)
+	if w.score != nil {
+		w.score.AwardCaptures(ids)
+	}
+	if w.onFortCapture != nil && len(ids) > 0 {
+		w.onFortCapture(site.ID, ids, tick)
+	}
 }
 
 // --- NPCs of the fort ------------------------------------------------------------------------

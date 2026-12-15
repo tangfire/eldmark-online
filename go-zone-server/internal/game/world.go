@@ -150,6 +150,9 @@ type World struct {
 	// onNPCKill is the combat reward sink (nil = off): fired when a player
 	// kills an NPC; the main package maps it to the Nakama settler.
 	onNPCKill func(killer, victim *Entity, tick uint32)
+	// onFortCapture reports the capture's in-circle capturers (M5-4 quest
+	// progress); nil = off.
+	onFortCapture func(fortID string, capturerIDs []uint16, tick uint32)
 
 	// Counters surfaced through metrics.
 	AttacksStarted uint64
@@ -513,6 +516,12 @@ func (w *World) applyHit(attacker, target *Entity, atk *AttackDef, tick uint32) 
 // the Nakama settler; nil disables settlement).
 func (w *World) SetNPCKillSink(fn func(killer, victim *Entity, tick uint32)) {
 	w.onNPCKill = fn
+}
+
+// SetFortCaptureSink installs the capture callback with the in-circle
+// capturers of the new owner (main package maps it to quest progress).
+func (w *World) SetFortCaptureSink(fn func(fortID string, capturerIDs []uint16, tick uint32)) {
+	w.onFortCapture = fn
 }
 
 func (w *World) stepLifecycle(tick uint32) {

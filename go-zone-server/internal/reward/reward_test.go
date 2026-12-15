@@ -29,6 +29,81 @@ func TestGoldenSettleSignature(t *testing.T) {
 	}
 }
 
+// goldenGameplay is the cross-repo contract with nakama-server quest_test.go.
+const goldenGameplay = "qg-2DvTsq9ZZ-VRshDTzznvh1Dhf22YjoGPOFKfU740"
+
+func TestGoldenGameplaySignature(t *testing.T) {
+	e := GameplayEvent{
+		EventID: "kill:z:1:9", Type: "kill_npc", Target: "Bandit Swordsman",
+		Participants: []EventSubject{{UserID: "u1", CharacterID: "c1"}},
+	}
+	got := SignGameplay(e, []byte("shared-zone-key-0123456789abcdef"))
+	if got != goldenGameplay {
+		t.Fatalf("golden gameplay signature changed: got %s want %s", got, goldenGameplay)
+	}
+	e.Target = "Ford Captain"
+	if SignGameplay(e, []byte("shared-zone-key-0123456789abcdef")) == goldenGameplay {
+		t.Fatal("tampered event produced the golden signature")
+	}
+}
+
+func TestSubmitGameplayPostsProgressEvent(t *testing.T) {
+	key := []byte("shared-zone-key-0123456789abcdef")
+	var gotEvent map[string]any
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v2/account/authenticate/device", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"token":"tok"}`)
+	})
+	mux.HandleFunc("/v2/rpc/progress_event", func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var wrapped string
+		if err := json.Unmarshal(raw, &wrapped); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_ = json.Unmarshal([]byte(wrapped), &gotEvent)
+		body, _ := json.Marshal(map[string]any{"payload": `{"applied":1}`})
+		_, _ = w.Write(body)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	s := newTestSettler(srv.URL)
+	s.TicketKey = key
+	s.Start()
+	t.Cleanup(s.Stop)
+	e := GameplayEvent{
+		EventID: "kill:z:5:3", Type: "kill_npc", Target: "Hollow Guard",
+		Participants: []EventSubject{{UserID: "u1", CharacterID: "c1"}},
+	}
+	s.SubmitGameplay(e)
+	// The worker posts asynchronously; poll briefly.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && gotEvent == nil {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if gotEvent == nil {
+		t.Fatal("progress_event never arrived")
+	}
+	if gotEvent["event_id"] != "kill:z:5:3" || gotEvent["type"] != "kill_npc" ||
+		gotEvent["target"] != "Hollow Guard" {
+		t.Fatalf("event payload = %v", gotEvent)
+	}
+	sig, _ := gotEvent["sig"].(string)
+	if sig == "" {
+		t.Fatal("signature missing from the posted event")
+	}
+	pl := GameplayEvent{
+		EventID: "kill:z:5:3", Type: "kill_npc", Target: "Hollow Guard",
+		Participants: []EventSubject{{UserID: "u1", CharacterID: "c1"}},
+		Sig:          sig,
+	}
+	mac := SignGameplay(pl, key)
+	if mac != sig {
+		t.Fatal("posted signature does not verify with the shared key")
+	}
+}
+
 func TestForVictimTable(t *testing.T) {
 	cases := map[string][2]int{
 		"Hollow Guard":     {40, 2},

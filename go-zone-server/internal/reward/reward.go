@@ -2,8 +2,9 @@
 // Storage. The zone is the kill authority: it computes XP/gold per the
 // original fixed table (progression.md phase5) and posts an HMAC-signed
 // grant to Nakama's settle_combat RPC over a service session. The client
-// never submits rewards; Nakama re-validates amounts, re-derives the level
-// and applies the grant idempotently (nakama-server/progression*.go).
+// never submits rewards or progress; Nakama re-validates amounts, re-derives
+// the level and applies everything idempotently (nakama-server
+// progression*.go and quest*.go).
 package reward
 
 import (
@@ -55,6 +56,52 @@ type Grant struct {
 	Sig         string `json:"sig"`
 }
 
+// GameplayEvent is the zone's generic authoritative event (QUEST_MIGRATION
+// section2): the zone knows nothing about quests - Nakama maps type/target
+// to objectives. The json tags are the wire contract with progress_event.
+type GameplayEvent struct {
+	EventID      string         `json:"event_id"`
+	Type         string         `json:"type"`
+	Target       string         `json:"target"`
+	Participants []EventSubject `json:"participants"`
+	Sig          string         `json:"sig"`
+}
+
+// EventSubject is one affected character of an event.
+type EventSubject struct {
+	UserID      string `json:"user_id"`
+	CharacterID string `json:"character_id"`
+}
+
+// gameplaySigInput mirrors nakama-server quest.go gameplaySigInput exactly
+// (golden tests on both sides pin the encoding - cross-repo contract).
+func gameplaySigInput(e GameplayEvent) string {
+	out := "evt|" + e.EventID + "|" + e.Type + "|" + e.Target + "|"
+	for i, p := range e.Participants {
+		if i > 0 {
+			out += ","
+		}
+		out += p.UserID + ":" + p.CharacterID
+	}
+	return out
+}
+
+// SignGameplay is the base64url HMAC-SHA256 of the canonical event string.
+func SignGameplay(e GameplayEvent, key []byte) string {
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(gameplaySigInput(e)))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+// MarshalGameplay wraps the signed event as the JSON-string RPC body.
+func MarshalGameplay(e GameplayEvent) ([]byte, error) {
+	inner, err := json.Marshal(e)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(string(inner))
+}
+
 // sigInput mirrors nakama-server progression.go settleSigInput exactly; the
 // golden test on both sides pins the encoding (cross-repo contract).
 func sigInput(g Grant) string {
@@ -75,7 +122,7 @@ type Settler struct {
 	Log       *slog.Logger
 
 	client *http.Client
-	queue  chan Grant
+	queue  chan postItem
 	done   chan struct{}
 	once   sync.Once
 
@@ -88,7 +135,7 @@ func NewSettler(addr, serverKey string, ticketKey []byte, zoneID string, log *sl
 	return &Settler{
 		Addr: addr, ServerKey: serverKey, TicketKey: ticketKey, ZoneID: zoneID, Log: log,
 		client: &http.Client{Timeout: 5 * time.Second},
-		queue:  make(chan Grant, 64),
+		queue:  make(chan postItem, 64),
 		done:   make(chan struct{}),
 	}
 }
@@ -103,14 +150,42 @@ func (s *Settler) Stop() {
 	s.once.Do(func() { close(s.done) })
 }
 
-// Submit queues a grant without blocking the tick; a full queue drops with
-// a log (the client's next profile read simply shows less — matches the
-// original's "zone kill -9 loses the tail" durability bound).
+// postItem is one queued HTTP RPC call.
+type postItem struct {
+	rpc  string // "settle_combat" | "progress_event"
+	body []byte
+	note string // log context
+}
+
+// Submit queues a combat reward grant without blocking the tick; a full
+// queue drops with a log (the zone kill -9 durability bound of the original).
 func (s *Settler) Submit(g Grant) {
+	g.Sig = Sign(g, s.TicketKey)
+	body, err := MarshalBody(g)
+	if err != nil {
+		s.Log.Error("reward marshal", "err", err)
+		return
+	}
+	s.enqueue(postItem{rpc: "settle_combat", body: body, note: "grant " + g.GrantID})
+}
+
+// SubmitGameplay queues a generic authoritative event (quest progress on
+// the Nakama side); same non-blocking contract as Submit.
+func (s *Settler) SubmitGameplay(e GameplayEvent) {
+	e.Sig = SignGameplay(e, s.TicketKey)
+	body, err := MarshalGameplay(e)
+	if err != nil {
+		s.Log.Error("gameplay marshal", "err", err)
+		return
+	}
+	s.enqueue(postItem{rpc: "progress_event", body: body, note: "event " + e.EventID})
+}
+
+func (s *Settler) enqueue(item postItem) {
 	select {
-	case s.queue <- g:
+	case s.queue <- item:
 	default:
-		s.Log.Warn("reward queue full, dropping grant", "grant", g.GrantID)
+		s.Log.Warn("reward queue full, dropping", "item", item.note)
 	}
 }
 
@@ -119,14 +194,13 @@ func (s *Settler) worker() {
 		select {
 		case <-s.done:
 			return
-		case g := <-s.queue:
-			s.settle(g)
+		case item := <-s.queue:
+			s.post(item)
 		}
 	}
 }
 
-// settle posts the grant with retries: re-auth on401, retry5xx/network,
-// drop on definitive4xx.
+// settle is the test-facing entry for one grant (signs and posts it).
 func (s *Settler) settle(g Grant) {
 	g.Sig = Sign(g, s.TicketKey)
 	body, err := MarshalBody(g)
@@ -134,6 +208,13 @@ func (s *Settler) settle(g Grant) {
 		s.Log.Error("reward marshal", "err", err)
 		return
 	}
+	s.post(postItem{rpc: "settle_combat", body: body, note: "grant " + g.GrantID})
+}
+
+// post delivers one item with retries: re-auth on401, retry5xx/network and
+// NOT_FOUND (the profile may appear after the kill), drop on definitive4xx.
+func (s *Settler) post(item postItem) {
+	body := item.body
 	// Retryable: network/5xx, expired session (401 + re-auth) and
 	// NOT_FOUND — the kill can beat the client's first get_profile, and the
 	// profile appears moments later; bounded at ~30 s like the original's
@@ -143,11 +224,9 @@ func (s *Settler) settle(g Grant) {
 		2 * time.Second, 4 * time.Second, 8 * time.Second, 8 * time.Second, 8 * time.Second,
 	}
 	for attempt := 0; ; attempt++ {
-		status, payload, err := s.postRPC(body)
+		status, payload, err := s.postRPC(item.rpc, body)
 		if err == nil && status == http.StatusOK {
-			s.Log.Info("reward settled",
-				"grant", g.GrantID, "char", g.CharacterID, "xp", g.XP, "gold", g.Gold,
-				"result", payload)
+			s.Log.Info("reward settled", "item", item.note, "result", payload)
 			return
 		}
 		if err == nil && status == http.StatusUnauthorized {
@@ -160,12 +239,12 @@ func (s *Settler) settle(g Grant) {
 				time.Sleep(backoff[attempt])
 				continue
 			}
-			s.Log.Error("reward settle failed", "grant", g.GrantID,
+			s.Log.Error("reward settle failed", "item", item.note,
 				"status", status, "err", err, "payload", payload)
 			return
 		}
 		// Definitive4xx (bad signature/argument): log and drop.
-		s.Log.Error("reward settle rejected", "grant", g.GrantID,
+		s.Log.Error("reward settle rejected", "item", item.note,
 			"status", status, "payload", payload)
 		return
 	}
@@ -221,9 +300,9 @@ func (s *Settler) ensureToken(ctx context.Context) (string, error) {
 	return out.Token, nil
 }
 
-// postRPC calls /v2/rpc/settle_combat with the JSON-string body Nakama's
-// HTTP gateway expects.
-func (s *Settler) postRPC(body []byte) (int, string, error) {
+// postRPC calls /v2/rpc/<id> with the JSON-string body Nakama's HTTP
+// gateway expects.
+func (s *Settler) postRPC(id string, body []byte) (int, string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 	token, err := s.ensureToken(ctx)
@@ -231,7 +310,7 @@ func (s *Settler) postRPC(body []byte) (int, string, error) {
 		return 0, "", err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		strings.TrimRight(s.Addr, "/")+"/v2/rpc/settle_combat", bytes.NewReader(body))
+		strings.TrimRight(s.Addr, "/")+"/v2/rpc/"+id, bytes.NewReader(body))
 	if err != nil {
 		return 0, "", err
 	}

@@ -119,16 +119,43 @@ func main() {
 			[]byte(*ticketKey), *zoneID, log)
 		settler.Start()
 		world.SetNPCKillSink(func(killer, victim *game.Entity, tick uint32) {
-			xp, gold, ok := reward.ForVictim(victim.Name)
-			if !ok {
+			// Combat reward (when the victim pays) + the generic gameplay
+			// event Nakama maps to quest objectives (every NPC kill).
+			if xp, gold, ok := reward.ForVictim(victim.Name); ok {
+				settler.Submit(reward.Grant{
+					GrantID:     fmt.Sprintf("kill:%s:%d:%d", *zoneID, tick, victim.NetID),
+					CharacterID: killer.CharacterID,
+					UserID:      killer.UserID,
+					XP:          int64(xp),
+					Gold:        int64(gold),
+				})
+			}
+			settler.SubmitGameplay(reward.GameplayEvent{
+				EventID: fmt.Sprintf("kill:%s:%d:%d", *zoneID, tick, victim.NetID),
+				Type:    "kill_npc",
+				Target:  victim.Name,
+				Participants: []reward.EventSubject{
+					{UserID: killer.UserID, CharacterID: killer.CharacterID},
+				},
+			})
+		})
+		world.SetFortCaptureSink(func(fortID string, capturerIDs []uint16, tick uint32) {
+			subjects := make([]reward.EventSubject, 0, len(capturerIDs))
+			for _, id := range capturerIDs {
+				if e := world.Entity(id); e != nil && e.UserID != "" {
+					subjects = append(subjects, reward.EventSubject{
+						UserID: e.UserID, CharacterID: e.CharacterID,
+					})
+				}
+			}
+			if len(subjects) == 0 {
 				return
 			}
-			settler.Submit(reward.Grant{
-				GrantID:     fmt.Sprintf("kill:%s:%d:%d", *zoneID, tick, victim.NetID),
-				CharacterID: killer.CharacterID,
-				UserID:      killer.UserID,
-				XP:          int64(xp),
-				Gold:        int64(gold),
+			settler.SubmitGameplay(reward.GameplayEvent{
+				EventID:      fmt.Sprintf("capture:%s:%d:%s", *zoneID, tick, fortID),
+				Type:         "fort_capture",
+				Target:       fortID,
+				Participants: subjects,
 			})
 		})
 		log.Info("combat reward settlement enabled", "nakama", *nakamaAddr)
