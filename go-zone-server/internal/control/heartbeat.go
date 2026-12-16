@@ -1,0 +1,264 @@
+// Package control is the M6-1 zone→Nakama control-plane client: it pushes
+// the zone_heartbeat RPC (status, capacity, endpoint) on a fixed interval so
+// the Nakama registry can allocate join_zone targets and mark silent zones
+// lost. Trust model matches the settle channel: a service device session
+// plus an HMAC over the canonical heartbeat with the shared ZONE_TICKET_KEY.
+package control
+
+import (
+	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Golden heartbeat vector — MUST equal the nakama-server
+// zone_registry_test.go TestGoldenHeartbeat value. Any change to the
+// canonical input breaks one of the two suites.
+const GoldenHeartbeat = "v0eiMwgEVBKexL0WP7CuwAghXqxdatPQyhrHIvvOvLg"
+
+// Heartbeat is the signed payload pushed every interval.
+type Heartbeat struct {
+	ZoneID     string `json:"zone_id"`
+	Host       string `json:"host"`
+	Port       int    `json:"port"`
+	Protocol   uint8  `json:"protocol"`
+	MaxPlayers int    `json:"max_players"`
+	Sessions   int    `json:"sessions"`
+	Tick       uint32 `json:"tick"`
+	State      string `json:"state"` // "live" | "draining"
+	TS         int64  `json:"ts"`
+	Sig        string `json:"sig"`
+}
+
+// SigInput is the cross-repo canonical string:
+//
+//	zone|zone_id|host|port|proto|max|sessions|tick|state|ts
+func SigInput(h Heartbeat) string {
+	return fmt.Sprintf("zone|%s|%s|%d|%d|%d|%d|%d|%s|%d",
+		h.ZoneID, h.Host, h.Port, int(h.Protocol), h.MaxPlayers,
+		h.Sessions, h.Tick, h.State, h.TS)
+}
+
+// Sign returns base64url(HMAC-SHA256(key, SigInput)).
+func Sign(h Heartbeat, key []byte) string {
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(SigInput(h)))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+// Status is what the reporter samples from the running actor each beat.
+type Status struct {
+	Sessions int
+	Tick     uint32
+	Draining bool
+}
+
+// Reporter pushes heartbeats until stopped. The first beat fires immediately
+// so a zone is allocatable as soon as Nakama is up; later beats are
+// best-effort (a failed POST just means the registry may mark the zone lost
+// until the next success — self-healing).
+type Reporter struct {
+	nakamaHTTP string // host:port
+	serverKey  string
+	key        []byte
+	hb         Heartbeat // template; Sessions/Tick/State filled per beat
+	interval   time.Duration
+	status     func() Status
+	log        *slog.Logger
+	client     *http.Client
+
+	mu      sync.Mutex
+	token   string
+	stop    chan struct{}
+	running bool
+}
+
+// New creates a reporter. interval <=0 defaults to2 s (the registry's
+// ZONE_HEARTBEAT_SECONDS default; both sides must agree on the cadence
+// for the3× lost rule to hold).
+func New(nakamaHTTP, serverKey string, ticketKey []byte, zoneID, host string,
+	port int, protocol uint8, maxPlayers int, interval time.Duration,
+	status func() Status, log *slog.Logger) *Reporter {
+	if interval <= 0 {
+		interval = 2 * time.Second
+	}
+	return &Reporter{
+		nakamaHTTP: nakamaHTTP,
+		serverKey:  serverKey,
+		key:        ticketKey,
+		hb: Heartbeat{
+			ZoneID: zoneID, Host: host, Port: port, Protocol: protocol,
+			MaxPlayers: maxPlayers, State: "live",
+		},
+		interval: interval,
+		status:   status,
+		log:      log,
+		client:   &http.Client{Timeout: 5 * time.Second},
+		stop:     make(chan struct{}),
+	}
+}
+
+// Start launches the beat loop (idempotent).
+func (r *Reporter) Start() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.running {
+		return
+	}
+	r.running = true
+	r.stop = make(chan struct{})
+	go r.loop(r.stop)
+}
+
+// Stop terminates the beat loop (idempotent).
+func (r *Reporter) Stop() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.running {
+		return
+	}
+	r.running = false
+	close(r.stop)
+}
+
+func (r *Reporter) loop(stop chan struct{}) {
+	r.beat()
+	ticker := time.NewTicker(r.interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+			r.beat()
+		}
+	}
+}
+
+func (r *Reporter) beat() {
+	h := r.hb
+	if r.status != nil {
+		st := r.status()
+		h.Sessions = st.Sessions
+		h.Tick = st.Tick
+		if st.Draining {
+			h.State = "draining"
+		} else {
+			h.State = "live"
+		}
+	}
+	h.TS = time.Now().Unix()
+	h.Sig = Sign(h, r.key)
+	inner, err := json.Marshal(h)
+	if err != nil {
+		r.log.Error("zone_heartbeat marshal failed", "err", err)
+		return
+	}
+	// Nakama's HTTP RPC endpoint wants the payload as a JSON *string*.
+	body, err := json.Marshal(string(inner))
+	if err != nil {
+		r.log.Error("zone_heartbeat wrap failed", "err", err)
+		return
+	}
+	status, raw, err := r.post("zone_heartbeat", body)
+	if err != nil {
+		r.log.Debug("zone_heartbeat failed", "err", err)
+		return
+	}
+	if status == http.StatusUnauthorized {
+		// Re-authenticate once and retry (the settle channel's rule).
+		r.mu.Lock()
+		r.token = ""
+		r.mu.Unlock()
+		if status, raw, err = r.post("zone_heartbeat", body); err != nil || status != http.StatusOK {
+			r.log.Debug("zone_heartbeat retry failed", "status", status, "err", err)
+			return
+		}
+	} else if status != http.StatusOK {
+		r.log.Debug("zone_heartbeat rejected", "status", status, "body", truncate(raw, 200))
+		return
+	}
+	r.log.Debug("zone_heartbeat ok", "zone", h.ZoneID, "sessions", h.Sessions, "tick", h.Tick)
+}
+
+// post calls /v2/rpc/<id> with the service device session (re-authing once
+// if there is no token yet).
+func (r *Reporter) post(id string, body []byte) (int, []byte, error) {
+	r.mu.Lock()
+	token := r.token
+	r.mu.Unlock()
+	if token == "" {
+		var err error
+		if token, err = r.auth(); err != nil {
+			return 0, nil, err
+		}
+	}
+	url := fmt.Sprintf("http://%s/v2/rpc/%s", r.nakamaHTTP, id)
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	return resp.StatusCode, raw, nil
+}
+
+// auth obtains the service device session (same flow as the settle channel).
+func (r *Reporter) auth() (string, error) {
+	url := fmt.Sprintf("http://%s/v2/account/authenticate/device?create=true", r.nakamaHTTP)
+	payload, err := json.Marshal(map[string]string{"id": "zone-control-" + r.hb.ZoneID})
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(payload))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.SetBasicAuth(r.serverKey, "")
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("device auth status %d: %s", resp.StatusCode, truncate(raw, 200))
+	}
+	var out struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return "", err
+	}
+	if out.Token == "" {
+		return "", fmt.Errorf("device auth returned no token: %s", truncate(raw, 200))
+	}
+	r.mu.Lock()
+	r.token = out.Token
+	r.mu.Unlock()
+	return out.Token, nil
+}
+
+func truncate(b []byte, n int) string {
+	s := string(b)
+	if len(s) > n {
+		return s[:n] + "…"
+	}
+	return strings.TrimSpace(s)
+}

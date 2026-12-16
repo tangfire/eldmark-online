@@ -5,17 +5,22 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log/slog"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/tangfire/eldmark-online/go-zone-server/internal/auth"
+	"github.com/tangfire/eldmark-online/go-zone-server/internal/control"
 	"github.com/tangfire/eldmark-online/go-zone-server/internal/game"
 	"github.com/tangfire/eldmark-online/go-zone-server/internal/reward"
 	"github.com/tangfire/tickfire/testkit/netsim"
@@ -51,6 +56,10 @@ func main() {
 			"Nakama HTTP base for combat reward settlement, e.g. 127.0.0.1:8450 (empty = off)")
 		nakamaServerKey = flag.String("nakama-server-key", nakamaKeyFromEnv(),
 			"Nakama server key for the settle service session")
+		heartbeat = flag.Duration("heartbeat", 2*time.Second,
+			"zone_heartbeat interval toward the Nakama registry (0 = off; needs -nakama-addr)")
+		publicHost = flag.String("public-host", "",
+			"host advertised to clients in heartbeats (default: host part of -addr)")
 	)
 	flag.Parse()
 
@@ -171,6 +180,32 @@ func main() {
 		Logger:      log,
 	}, adapter, wire)
 
+	// M6-1 control plane: register/refresh this instance in Nakama's zone
+	// registry (status, capacity, endpoint) so join_zone can allocate to it.
+	advertiseHost := *publicHost
+	if advertiseHost == "" {
+		advertiseHost = hostFromAddr(*addr)
+	}
+	_, advertisePort, _ := net.SplitHostPort(*addr)
+	advPort, _ := strconv.Atoi(advertisePort)
+	var reporter *control.Reporter
+	if *nakamaAddr != "" && *heartbeat > 0 {
+		reporter = control.New(*nakamaAddr, *nakamaServerKey, []byte(*ticketKey),
+			*zoneID, advertiseHost, advPort, auth.ProtocolVersion, *maxPlayers,
+			*heartbeat, func() control.Status {
+				rep := metricsSet.Snapshot(time.Second / time.Duration(*tickRate))
+				return control.Status{
+					Sessions: rep.Sessions,
+					Tick:     actor.CurrentTick(),
+					Draining: actor.Draining(),
+				}
+			}, log)
+		reporter.Start()
+		defer reporter.Stop()
+		log.Info("zone heartbeat enabled", "zone", *zoneID, "endpoint",
+			fmt.Sprintf("%s:%d", advertiseHost, advPort), "interval", *heartbeat)
+	}
+
 	stop := make(chan struct{})
 	go zone.ReadLoop(wire, actor, stop)
 	go actor.Run(stop)
@@ -214,6 +249,22 @@ func main() {
 			fmt.Fprintf(w, "game_hits_rejected %d\n", adapter.World().HitsRejected)
 			fmt.Fprintf(w, "game_deaths %d\n", adapter.World().Deaths)
 		})
+		// M6-1: JSON capacity/tick snapshot for scripts and tests
+		// (requirement8: record every zone's tick, sessions and capacity).
+		mux.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
+			rep := metricsSet.Snapshot(time.Second / time.Duration(*tickRate))
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"zone_id":      *zoneID,
+				"protocol":     auth.ProtocolVersion,
+				"endpoint":     fmt.Sprintf("%s:%d", advertiseHost, advPort),
+				"tick":         actor.CurrentTick(),
+				"sessions":     rep.Sessions,
+				"max_sessions": *maxPlayers,
+				"draining":     actor.Draining(),
+				"uptime_sec":   rep.Uptime.Seconds(),
+			})
+		})
 		srv := &http.Server{Addr: *metrics, Handler: mux}
 		go func() {
 			if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -244,4 +295,17 @@ func nakamaKeyFromEnv() string {
 		return v
 	}
 	return "defaultkey"
+}
+
+// hostFromAddr extracts the host part of a listen address ("127.0.0.1:24700"
+// → "127.0.0.1"); a bare port or unparsable value yields "127.0.0.1".
+func hostFromAddr(addr string) string {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil || host == "" {
+		if strings.HasPrefix(addr, ":") {
+			return "127.0.0.1"
+		}
+		return addr
+	}
+	return host
 }
