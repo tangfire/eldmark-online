@@ -27,6 +27,17 @@
   本地生成，不入库）。Go bot 级另有 100ms+10%+5% 与 60ms±30ms 乱序链路测试。
 - **地形高度对齐**：Go Zone 实体使用真实地图内院高度（y=10.2 平台，实测
   10.14–10.26），画面地面正常、预测校正从 100–235/局降到 0–27（architecture/SIMULATION.md）。
+- **多 Zone 切区（M6-1）**：两个真实 Go Zone 进程（`vado_gris_a` 24700 / `vado_gris_b`
+  24702，各自向 Nakama `zone_heartbeat` 注册、`/status` 暴露 tick/sessions/capacity）。
+  双客户端图形 E2E（`scripts/m6_zone_switch_e2e.sh`，本地 `test-results/m6-zone-switch/`）
+  实测：`handoff_save` 同 save_id 二次→`duplicate=true` 同回执 → `get_zones` 选 B →
+  `join_zone(zone_id=B)` → **两次回滚探针**（票据翻转→B 拒、不可达端点→AUTH 超时，
+  均恢复同一旧会话）→ 新区 AUTH/WELCOME/READY/spawn **之后**才向 A 发 LEAVE →
+  observer 见 A 侧 DESPAWN → 切后 `get_profile/get_quests` 与切前逐字段一致 →
+  B 内移动+攻击（input ack 前进、新 HIT）→ 双方互证在 B（`zone_switch_*` 报告键
+  全 true、`zone_switch_target=vado_gris_b`）。Go bot 侧 `switch_test.go`4 项
+  （全序列/重放/满载/旧区死亡）与控制面 live（`multizone_live_test.go`：注册、
+  分配、kill→lost→restart→恢复）同绿；**TickFire v0.2.0 零改动**。
 
 **代码与单测**：
 
@@ -55,7 +66,8 @@
 **未验证/未完成（不作为已交付宣传）**：崩溃后重连的 UI 提示文案（重连流程已实现）、
 斜坡/场景碰撞几何的轨迹一致性、NPC 的巡逻/寻路/LoS 遮挡/heavy-block、
 堡垒持久化与进入/离开事件通知（FortressPersistence/fort_* 命令）、任务/社交迁移、
-存档的 lease/seq 信封与60s checkpoint（切片为单对象 OCC 即写即存）、多 Zone/切区、
+存档的 lease/seq 信封与60s checkpoint（切片为单对象 OCC 即写即存）、
+聊天/队伍/好友、任务完整目标类型与编辑器、完整装备系统、大规模自动扩缩、
 `-race`（无 C 编译器）。上游基线在根目录 eldmark-original/（只读）。
 
 ## 启动（控制面 + Zone）
@@ -90,6 +102,13 @@ ZONE_TICKET_KEY='m3-e2e-key-2026' bash scripts/m3_e2e.sh
 ZONE_TICKET_KEY='m3-e2e-key-2026' ZONE_IMPAIR_RTT=100ms ZONE_IMPAIR_JITTER=20ms \
   ZONE_IMPAIR_LOSS=0.05 ZONE_IMPAIR_DUP=0.03 ZONE_IMPAIR_SEED=7 \
   E2E_RESULTS="$PWD/test-results/m3-impair" bash scripts/m3_e2e.sh
+
+# M6-1 多 Zone 切区（Nakama --build + Zone A/B + 控制面 live 测试 + 双客户端
+# A→B 切换；报告/日志//status 快照/截图写入 test-results/m6-zone-switch/）：
+ZONE_TICKET_KEY='m6-e2e-key-2026' bash scripts/m6_zone_switch_e2e.sh
+# 仅控制面 live 测试（需 compose 已起、ZONE_TICKET_KEY 一致）：
+cd go-zone-server && MULTI_ZONE_E2E=1 NAKAMA_HTTP=127.0.0.1:8450 \
+  ZONE_TICKET_KEY='m6-e2e-key-2026' go test -count=1 -v -run TestMultiZoneLive ./internal/e2e/
 
 # Go Zone 负载（报告写 test-results/load/*.json）：
 # 分位数覆盖整个测量窗口；口径分层见根目录 TEST_RESULTS.md §m4.3

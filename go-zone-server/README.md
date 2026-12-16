@@ -81,6 +81,31 @@ metrics: `curl http://127.0.0.1:24701/metrics`（tick p50/p95/p99、快照/事�
   结算→**重启 Nakama/PostgreSQL**→再登录读到一致结果；单测见
   `nakama-server/progression_test.go`（13项）与 `internal/reward`（6项）。
 
+## 多 Zone 切区（M6-1）
+
+- **Zone 注册与心跳**：`-nakama-addr` 开启后，`internal/control` 的 Reporter
+  每2s向 Nakama `zone_heartbeat` 上报 `{zone_id, endpoint, protocol, tick,
+  sessions, max, state, ts, sig}`（HMAC-SHA256，共享 `ZONE_TICKET_KEY`，
+  canonical `zone|zone_id|host|port|proto|max|sessions|tick|state|ts`，±60s 窗，
+  401 自动重认证一次）；黄金向量与 Nakama 侧跨仓同钉。
+- **`/status`**（metrics 端口旁）：`{zone_id, protocol, endpoint, tick, sessions,
+  max_sessions, draining, uptime_sec}` —— 需求8的每 Zone Tick/连接数/容量记录。
+- **双 Zone 进程**：`vado_gris_a`（UDP24700/metrics24701）、`vado_gris_b`
+  （24702/24703）；分配与切区业务全在 Nakama（`zone_registry.go`/
+  `zone_control.go`/`join_zone(zone_id)`），Zone 只验票（现有 AdmissionVerifier，
+  **无改动**）。
+- **验收（三层）**：
+  - Go bot：`internal/e2e/switch_test.go`4项——A→B 全序列（观察方 DESPAWN、
+    /status 断言、重复切换收敛单实体）、同票重放/错区拒、目标满载、旧 Zone
+    死亡不影响 B。
+  - 控制面 live：`MULTI_ZONE_E2E=1 NAKAMA_HTTP=… ZONE_TICKET_KEY=… go test -run
+    TestMultiZoneLive ./internal/e2e/`——起两个**真实 cmd/go-zone** 进程，
+    注册/分配/handoff_save 幂等/真实会话计数/kill→lost→restart→恢复（9.78s）。
+  - 双真实 Godot 图形 E2E：`scripts/m6_zone_switch_e2e.sh`（含上面的 live 测试），
+    连续两次 `SCRIPT_EXIT=0`；迁移表 `architecture/MULTI_ZONE_MIGRATION.md`。
+- **本阶段不做**（防过度宣称）：Zone 间直连/实体迁移、跨区组队、多于两 Zone
+  的编排、大规模自动扩缩——两个本地 Zone 的切换不是完整 MMO 分片系统。
+
 ## 与原版的差异（诚实清单）
 
 - 碰撞为简化模型：平地（内院 y=10.2，与客户端地形对齐）+ 竞技场边界墙

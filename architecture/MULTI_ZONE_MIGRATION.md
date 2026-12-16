@@ -1,6 +1,6 @@
 # 多 Zone 与切区 迁移表（M6-1 切片）
 
-日期：2026-12-15　分支：`m6/multi-zone-handoff`　TickFire 依赖：**v0.2.0（本切片零改动）**
+日期：2026-12-15（初稿）/ 2026-12-16（实现与验收完成）　分支：`m6/multi-zone-handoff`　TickFire 依赖：**v0.2.0（本切片零改动）**
 原版依据：`eldmark-original/docs/platform.md`（enter/ticket 一次性 claim、zone 实例
 注册与5s心跳/30s lease、容量与 FULL 失败面）、`networking.md`（进区序列
 HELLO→claim→WELCOME→CLIENT_READY、`MSG_HANDOFF=0x31` 仅 phase 6 预留）、
@@ -28,7 +28,7 @@ character_saver (lease_id,seq) 幂等）。
 
 | 原规则 | 位置 | 切片实现 | 状态 |
 |---|---|---|---|
-| `POST /v1/characters/{id}/enter` 选实例：`LastZoneID` 优先→entry zone→channel 最少负载，满/无→503 `zone_unavailable` | platform.md §、enter.go:176-222 | `join_zone` 扩展可选 `zone_id`：**注册表内选目标**（显式指定或缺省=最少负载），不可用/满→gRPC 码 9；注册表为空时回退静态 env 配置（存量脚本/测试兼容） | **适配**（平台 REST→Nakama RPC；LastZoneID/entry-zone 策略→最少负载） |
+| `POST /v1/characters/{id}/enter` 选实例：`LastZoneID` 优先→entry zone→channel 最少负载，满/无→503 `zone_unavailable` | platform.md §、enter.go:176-222 | `join_zone` 扩展可选 `zone_id`：**注册表内选目标**（显式指定或缺省=最少负载，平局按字典序），未知→码5、满→码8、失联/不可用→码14；注册表为空时回退静态 env 配置（存量脚本/测试兼容） | **适配**（平台 REST→Nakama RPC；LastZoneID/entry-zone 策略→最少负载） |
 | zone 实例注册 `POST /internal/v1/zone-instances` +5s 心跳（players/characters）+3×失联标 `lost`；区侧2×失联即 fenced | platform.md §、zone_platform.gd:255,372,425、service.go:87-91 | Zone 进程启动即注册、每2s `zone_heartbeat` RPC（HMAC `ZONE_TICKET_KEY` 签名 + 服务账号 device-auth，同 settle 通道模式）；Nakama 内存注册表 **3×周期未见→lost（不参与分配）**；区侧不 fence（简化） | **适配**（同语义换 Nakama RPC 载体；fence 跳过） |
 | endpoint 只能来自 enter 响应 `{zone:{zone_id,host,port}, ticket, expires_in_s:10}` | enter.go:19-47、platform.md:628-636 | `join_zone` 响应既有 `zone_id/host/port/protocol_version/sim_version` + 新增 `get_zones` 查询（id/endpoint/protocol/sessions/capacity/status） | 适配（字段等价） |
 | 票据一次性：平台 claim 事务 `consumed_at`；区侧30s重放窗；10s 有效期 | store.go:205-227、ticket_auth_provider.gd:30,81-84、tickets.go:25 | Zone 侧 **NonceCache 一次性**（M5 已有）+ exp 短 TTL（默认30s、下限5s，配置项）；无平台 claim 事务（单 zone 校验即终局） | **简化**（一次性语义保留在 Zone 校验层） |
@@ -36,7 +36,7 @@ character_saver (lease_id,seq) 幂等）。
 | **切区 handoff：`MSG_HANDOFF=0x31` reserved(phase 6)、`DespawnReason.HANDOFF=3` 未用；world.md §6.1 "平台存状态并发票→连目标区" 仅设计** | net_protocol.gd:105,230、world.md:299-320 | **本切片首次实现**：客户端驱动四步——① `handoff_save`（幂等保存回执）→ ② `join_zone(zone_id=B)` 取目标票 → ③ 对 B AUTH→WELCOME→SPAWN → ④ 对旧 A 发 LEAVE。顺序保证新区就绪后才离开旧区 | **适配**（原版未实现的设计落成客户端序列；Zone 间零直连） |
 | 切区前保存：checkpoint60s/critical/最终保存；`(lease_id,seq)` 幂等，同 seq 同体→duplicate | character_saver.gd:17-33、store.go:97-101 | `handoff_save` RPC（client 意图 + `save_id` 幂等键）：OCC 读改写记回执，**同 save_id 重放返回同一回执、零状态分歧**；权威状态本就逐写落库，本步是切区屏障+回执 | **适配**（lease/seq→save_id；checkpoint 体系→逐写落库+切区屏障） |
 | 容量：`max_players_per_channel` + 两处 FULL 检查 | zone_sessions.gd:75-81,204-307 | 分配时查注册表 `sessions<max`；AUTH 时 TickFire `MaxSessions` 兜底（竞态时 RejectFull） | 移植（双层检查同原版） |
-| 目标区不可用/满→503 `zone_unavailable`；claim 超时→UNAVAILABLE；重复用票→TICKET 拒且不可重试 | enter.go:184-221、zone_sessions.gd:324-329、online_main.gd:1104 | 分配 RPC：未知 zone→码5、**lost/满→码9**、参数错→码3；Zone AUTH 拒：Replay/Expired/WrongZone/Version→码16；**切区重复**：同 save_id 幂等回执、同票重放 Zone 拒、已就绪后再取票=新票新会话（旧会话被同角色踢旧逻辑收敛为单实体） | **适配**（错误面等价、载体换 gRPC 码） |
+| 目标区不可用/满→503 `zone_unavailable`；claim 超时→UNAVAILABLE；重复用票→TICKET 拒且不可重试 | enter.go:184-221、zone_sessions.gd:324-329、online_main.gd:1104 | 分配 RPC：未知 zone→码5、满→码8、lost/不可用→码14、参数错→码3；Zone AUTH 拒：Replay/Expired/WrongZone/Version→码16；**切区重复**：同 save_id 幂等回执、同票重放 Zone 拒（nonce）、已就绪后再取票=新票新会话（旧会话被同角色踢旧逻辑收敛为单实体，广播 DESPAWN） | **适配**（错误面等价、载体换 gRPC 码） |
 | 旧区实例丢失→lease_lost 不保存丢身体/其余 kick+最终保存 | zone_sessions.gd:336-377 | **旧 Zone 断开**：注册表标 lost 停止分配；已在新区的会话零影响（权威状态全在 Nakama）；未完成切换的客户端由 auto_reconnect 重试分配 | **简化**（无 lease 吊销广播） |
 | 一进程一 zone 一 channel，UDP 默认24600，多进程 `--port` | networking.md:65-76 | 两个本地进程：`vado_gris_a`（UDP 24700/metrics 24701）、`vado_gris_b`（UDP 24702/metrics 24703） | 移植（端口号沿用本仓惯例） |
 | 心跳带 characters+lease 续约、响应 revoked/mutes | platform.md:871 | 心跳只带状态/容量（`zone_id,endpoint,protocol,tick,sessions,max,state`），无 lease/吊销 | **简化** |
@@ -63,13 +63,37 @@ Nakama RPC：
                   quest 计数）供切区后比对
   zone_heartbeat (server-to-server, HMAC) 注册/心跳（服务账号 device-auth）
 
-客户端切区序列（driver 权威步骤，Zone A → Zone B）：
-  1. handoff_save(save_id=uuid, from_zone=A)        → 回执（重复=同回执）
-  2. join_zone(zone_id="vado_gris_b")               → 票B（zone claim=B）
-  3. 新建 GoZoneTransport → AUTH(票B) → WELCOME(zone_id=B) → READY → SPAWN/快照
-  4. 对旧连接发 LEAVE → 关闭 A                       → A 侧会话移除、观察方见 DESPAWN
-  5. 在 B 读 get_quests/get_profile（服务端数值）→ B 内击杀（settle 正常）
+客户端切区序列（driver `_run_zone_switch_phase` 权威步骤，Zone A → Zone B）：
+  1. handoff_save(save_id, from_zone=A) ×2          → 第1次 duplicate=false、
+     第2次 duplicate=true 且 level/xp/gold 回执逐字段相同（幂等屏障）
+  2. get_profile/get_quests 快照（切前基线）
+  3. get_zones → 选另一个 status=live 的 zone（单 zone 运行则整段跳过，
+     m3/m5 兼容：报告键保持 false）
+  4. join_zone(zone_id=B)                           → 票B（zone claim=B）
+  5. 回滚探针（两次注定失败的切换，必须回滚到同一会话）：
+     a. 票面翻转一字节 → B 拒（REJECT）→ abort 恢复
+     b. 不可达端点127.0.0.1:9 → 传输层10s AUTH 超时 → connection_failed
+        → disconnected → abort 恢复
+  6. begin_zone_switch：暂存旧会话（信号摘除、节点改名 Old*）→ 新建
+     Transport/Controller/Entities/NetClient → AUTH(票B) → WELCOME(zone_id=B)
+     → READY → SPAWN/快照
+  7. 只在新 spawn 成功后（_on_local_spawned 内）才对旧 A 发 LEAVE →
+     旧会话延迟释放（one-shot disconnected +2s 兜底）
+  8. 断言：zone_id=B、自有 SPAWN 计数增长、快照增长、旧会话节点已释放、
+     get_profile/get_quests 与切前逐字段相同
+  9. B 内移动+攻击一次（input ack 前进、_hits 增长）→ 截图10_zone_switch.png
+ 10. 等对方客户端进入 B（互证可达，任一顺序）→ observer 见 A 侧 DESPAWN
 ```
+
+**客户端侧配套**：
+- `--zone=<id>` 参数（`ClientConfig.from_args`）→ `join_zone` 载荷带 zone_id；
+  两客户端都显式指定 A，避免最少负载把 observer 先放进 B。
+- Zone 实例别名 `ZoneCatalog.INSTANCE_ALIAS`（`vado_gris_a/b → vado_gris`）：
+  场景路径与查询走同一份数据。
+- 断线重连粘滞 `config.zone_id`（切到 B 后的重连回 B）。
+- 失败回滚 `_abort_zone_switch`：释放新会话、恢复旧 refs/节点名/信号/config，
+  旧会话从未 LEAVE → 无双实体；信号处理器内一律 `call_deferred`（节点不能
+  在自身信号发射中被释放）。
 
 **一致性不变量（需求6）**：
 - 切区顺序（新就绪→旧 LEAVE）保证完成态**只有一个 Zone 持有效实体**；切换窗口内的短暂双存在是客户端序列的中间态，崩溃时两侧都由会话超时/重连收敛到单实体。
@@ -83,23 +107,39 @@ Nakama RPC：
 | `vado_gris_a` | 127.0.0.1:24700 | 127.0.0.1:24701 | vado_gris（主，存量脚本迁移到此 id） | 32 |
 | `vado_gris_b` | 127.0.0.1:24702 | 127.0.0.1:24703 | vado_gris（第二实例，切区目标） | 32 |
 
-## 4. 测试计划（需求5/6/7/8）
+## 4. 测试（实际落地，需求5/6/7/8）
 
-- **Nakama 单测**：注册表注册/心跳/3×失联→lost、分配（显式/最少负载/空表回退）、
-  错误码（未知5/满9/不可用9/参数3）、`handoff_save` 同 save_id 幂等与越权、
-  `join_zone(zone_id)` 票据 zone claim 正确、黄金向量不回归。
-- **Zone/Nakama 集成（live，脚本门控）**：两 Zone 注册→`get_zones` 可见→
-  指定切票→AUTH WELCOME zone_id=B→LEAVE A→A sessions 归零；重启两 Zone→
-  心跳重注册恢复（重启恢复测试）。
-- **双 Zone UDP E2E（Go）**：直接签票（auth.Sign）覆盖失败面——**切区重复**
-  （同票重放→Replay 拒）、**旧 ticket 重放**（nonce 拒）、**目标满载**
-  （MaxSessions RejectFull）、**目标不可用**（分配层拒）、**旧 Zone 断开**
-  （A 进程死后 B 会话与 settle 不受影响、注册表标 lost）、LEAVE 后 A 观察方
-  收 DESPAWN；全程记录两 Zone 的 tick/sessions/capacity。
-- **双客户端图形 E2E**：attacker 与 observer 依次 A→B 切换（save→票→AUTH→
-  WELCOME→SPAWN→LEAVE），互证 B 内互相可见、切后 `quest_claimed`/进度与
-  `get_profile` 数值一致（=服务端）、B 内击杀 settle 正常、A 观察方见 DESPAWN。
-- **Godot 全套回归**：4 分片基线 3,479。
+- **Nakama 单测**（`nakama-server/zone_registry_test.go` 等，`go test` 全绿）：
+  注册表显式/最少负载分配（平局字典序）、3×心跳失联→lost（可注入时钟）、
+  黄金心跳向量（与 zone 侧 `internal/control/heartbeat_test.go` 跨仓同钉）、
+  `handoff_save` 同 save_id 幂等与缺参拒绝、错误码映射（未知5/满8/不可用14/参数3）。
+- **Zone 单测**（`internal/control/heartbeat_test.go`）：心跳签名输入形状、
+  确定性与密钥敏感性、跨仓黄金向量。
+- **双 Zone UDP E2E（Go bot）**（`internal/e2e/switch_test.go`，4 测试）：
+  `TestZoneSwitchHandoff`（A→B 全序列 + 观察方 DESPAWN + /status tick/
+  sessions/capacity 断言 + 重复切换收敛单实体）、`TestZoneSwitchTicketReplayAndWrongZone`
+  （同票重放→nonce 拒、A 票进 B→zone 拒）、`TestZoneSwitchTargetFull`
+  （max=1 RejectFull、sessions≤1）、`TestZoneSwitchOldZoneDies`（A 死后 B 会话
+  与输入快照不受影响）。
+- **控制面 live 测试**（`internal/e2e/multizone_live_test.go`，门控
+  `MULTI_ZONE_E2E=1` + `NAKAMA_HTTP` + `ZONE_TICKET_KEY`）：起两个真实
+  `cmd/go-zone` 进程（自带心跳 reporter 与 /status）→ 注册可见 → /status 断言
+  （zone id/tick/sessions/max/draining/endpoint）→ 显式/最少负载/未知分配 →
+  handoff_save 幂等 → 真实会话使 sessions=1 → kill→lost→join 拒→同端口重启
+  →重新注册→join 恢复。测试自身用 `mz_live_a/b` 端口24710-24713，与图形脚本的
+  `vado_gris_a/b` 不抢注册表记录。
+- **双客户端图形 E2E（真实 Godot）**（`scripts/m6_zone_switch_e2e.sh`）：
+  compose 起 Nakama（--build 新 RPC）+ Zone A（24700/24701，m3 同款 npc/fortress
+  切片）+ Zone B（24702/24703，dummy）→ 跑上面的控制面 live 测试 → 两个真实
+  Godot 客户端（都 `--zone=vado_gris_a`）走完整 m3 旅程（fortress/progression/
+  quest/reconnect）→ 双方执行 `_run_zone_switch_phase`（save 屏障、双回滚探针、
+  A→B 切换、切后状态比对、attacker 切后战斗、peer 互证）→ 报告/日志//status
+  快照/截图落 `test-results/m6-zone-switch/`（git 忽略），grep 全部报告键。
+- **报告键**（`e2e_driver` `_base_report`，两角色均带）：`handoff_dup`、
+  `zone_switched`、`zone_switch_target`、`zone_switch_state_match`、
+  `zone_switch_rollback`、`zone_switch_combat`（仅 attacker）、`zone_switch_peer`；
+  单 zone 运行时除 `zone_switch_target` 空串外全部 false（跳过不误报）。
+- **Godot 全套回归**：4 分片基线 3,479（与切换改动无关的既有套件）。
 
 ## 5. 明确不做（防过度宣称）
 
