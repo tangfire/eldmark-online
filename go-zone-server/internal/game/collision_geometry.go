@@ -224,15 +224,27 @@ func LoadCollisionGeometry(data []byte) (*Geometry, error) {
 			if len(points) < 3 {
 				continue
 			}
+			// Shape points are local: transform them to world space with
+			// the entry's origin+basis before taking the bounds (skipping
+			// this planted the tents' local boxes at the world origin,
+			// inside the fort — the m6 fortress route caught it).
+			col := [3]Vec3{
+				{e.BasisCols[0], e.BasisCols[1], e.BasisCols[2]},
+				{e.BasisCols[3], e.BasisCols[4], e.BasisCols[5]},
+				{e.BasisCols[6], e.BasisCols[7], e.BasisCols[8]},
+			}
 			minPt := [3]float64{math.Inf(1), math.Inf(1), math.Inf(1)}
 			maxPt := [3]float64{math.Inf(-1), math.Inf(-1), math.Inf(-1)}
 			for _, pt := range points {
-				for c := 0; c < 3; c++ {
-					if pt[c] < minPt[c] {
-						minPt[c] = pt[c]
+				lp := Vec3{pt[0], pt[1], pt[2]}
+				wp := Vec3{e.Origin[0], e.Origin[1], e.Origin[2]}.
+					Add(col[0].Scale(lp.X)).Add(col[1].Scale(lp.Y)).Add(col[2].Scale(lp.Z))
+				for c, v := range [3]float64{wp.X, wp.Y, wp.Z} {
+					if v < minPt[c] {
+						minPt[c] = v
 					}
-					if pt[c] > maxPt[c] {
-						maxPt[c] = pt[c]
+					if v > maxPt[c] {
+						maxPt[c] = v
 					}
 				}
 			}
