@@ -38,6 +38,19 @@
   全 true、`zone_switch_target=vado_gris_b`）。Go bot 侧 `switch_test.go`4 项
   （全序列/重放/满载/旧区死亡）与控制面 live（`multizone_live_test.go`：注册、
   分配、kill→lost→restart→恢复）同绿；**TickFire v0.2.0 零改动**。
+- **真实地图碰撞与移动（M6-1B，依赖 TickFire v0.3.0 协议 v2）**：
+  `tools/export_collision_geometry.gd` 从场景导出版本化 `tickfire-collision v1`
+  JSON（624 形状 + Terrain3D 高度场 321×321），Go `collision_geometry.go` 加载后
+  **玩家与 NPC 共用同一套查询**（`World.Step`→`Char.Simulate` 同路径，城门按
+  owner/broken/realm 挡人）。城墙按原版实测为**单面**（Godot 探针：四面墙外侧进
+  一律停 ≈4.89m、内侧出全部穿出），Go 以前面门（front=-(v1-v0)×(v2-v0)）+面法线
+  滑动复刻；视线改精确线段求交（0.5m 采样会跨过 x=0 处仅 ≈0.26m 的薄墙，导致
+  NPC 隔墙永不放弃）。北坡/南坡真实爬上 y=13.55 步道；NPC lost-target/拴绳/LoS
+  与移动同源。验收：5 路线逐 tick Go↔Godot parity、`TestKeepWallsOneSided`
+  （8 条对齐 Godot 探针）、`TestFortressApproachRoute`；**m6 图形 RC=0**
+  （全部键 true 含双 ramp 键 `zone_switch_ramp`/`zone_switch_ramp_seen`）、
+  **m3 图形 RC=0**（npc 拴绳不回归）。未做（不宣称）：导航/寻路、逐接收者
+  AOI 进出事件、增量复制。
 
 **代码与单测**：
 
