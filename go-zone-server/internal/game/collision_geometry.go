@@ -140,13 +140,26 @@ func (g *GateBlocker) blocks(realm int) bool {
 	return owner == 0 || owner != realm
 }
 
+// wallTriangle is one near-vertical triangle of a concave mesh (the keep
+// tower), transformed to world space: the capsule collides against its XZ
+// projection while the capsule segment overlaps the triangle's height
+// range. Horizontal triangles (mesh floors/ceilings) are not blockers —
+// the doorway openings of the mesh stay open, which an AABB proxy got
+// wrong (it filled the tower door and ejected the spawn point).
+type wallTriangle struct {
+	v                      [3]Vec3
+	minX, maxX, minZ, maxZ float64
+	minY, maxY             float64
+}
+
 // Geometry is the queryable static collision of one map.
 type Geometry struct {
 	boxes       []orientedBox
 	cylinders   []verticalCylinder
+	wallTris    []wallTriangle
 	heightfield *heightfieldDoc
-	// concave/convex shapes (keep tower, bridges, hulls) are counted for
-	// phase C; the queries do not consume them yet.
+	// convex hulls are counted and consumed as their AABB (tents: convex,
+	// no openings); concave meshes become wall triangles.
 	convexCount, concaveCount int
 }
 
@@ -211,34 +224,18 @@ func LoadCollisionGeometry(data []byte) (*Geometry, error) {
 				worldBlock: e.Layer&(1|4) != 0,
 				path:       e.Path,
 			})
-		case "convex", "concave":
-			// Hull/mesh shapes become their axis-aligned bounds: a capsule
-			// proxy that blocks at the mesh envelope (the keep tower's AABB
-			// face sits within ~0.4 m of Godot's exact surface at x=0 — the
-			// tower route test pins that window). Exact triangle pushout is
-			// the documented follow-up; bounds never tunnel.
+		case "convex":
+			// Convex hulls (tents) become their world-space AABB: solid
+			// props without openings, the envelope never fills a doorway.
 			points := e.Shape.Points
-			if e.Shape.Type == "concave" {
-				points = e.Shape.Vertices
-			}
 			if len(points) < 3 {
 				continue
 			}
-			// Shape points are local: transform them to world space with
-			// the entry's origin+basis before taking the bounds (skipping
-			// this planted the tents' local boxes at the world origin,
-			// inside the fort — the m6 fortress route caught it).
-			col := [3]Vec3{
-				{e.BasisCols[0], e.BasisCols[1], e.BasisCols[2]},
-				{e.BasisCols[3], e.BasisCols[4], e.BasisCols[5]},
-				{e.BasisCols[6], e.BasisCols[7], e.BasisCols[8]},
-			}
+			col := hullBasis(e)
 			minPt := [3]float64{math.Inf(1), math.Inf(1), math.Inf(1)}
 			maxPt := [3]float64{math.Inf(-1), math.Inf(-1), math.Inf(-1)}
 			for _, pt := range points {
-				lp := Vec3{pt[0], pt[1], pt[2]}
-				wp := Vec3{e.Origin[0], e.Origin[1], e.Origin[2]}.
-					Add(col[0].Scale(lp.X)).Add(col[1].Scale(lp.Y)).Add(col[2].Scale(lp.Z))
+				wp := hullToWorld(e, col, pt)
 				for c, v := range [3]float64{wp.X, wp.Y, wp.Z} {
 					if v < minPt[c] {
 						minPt[c] = v
@@ -259,11 +256,41 @@ func LoadCollisionGeometry(data []byte) (*Geometry, error) {
 			hb.aabbMin = Vec3{hb.center.X - hb.half.X, hb.center.Y - hb.half.Y, hb.center.Z - hb.half.Z}
 			hb.aabbMax = Vec3{hb.center.X + hb.half.X, hb.center.Y + hb.half.Y, hb.center.Z + hb.half.Z}
 			g.boxes = append(g.boxes, hb)
-			if e.Shape.Type == "convex" {
-				g.convexCount++
-			} else {
-				g.concaveCount++
+			g.convexCount++
+		case "concave":
+			// Concave meshes (keep tower, bridges) become their near-vertical
+			// wall triangles in world space: the capsule collides against the
+			// XZ projection, so mesh openings (the tower door at the spawn
+			// recess) stay open — an AABB proxy filled the door and ejected
+			// the spawn point every tick (m6:448 corrections, max20 m).
+			verts := e.Shape.Vertices
+			if len(verts) < 3 || len(verts)%3 != 0 {
+				continue
 			}
+			col := hullBasis(e)
+			world := make([]Vec3, len(verts))
+			for i, pt := range verts {
+				world[i] = hullToWorld(e, col, pt)
+			}
+			for i := 0; i+2 < len(world); i += 3 {
+				v0, v1, v2 := world[i], world[i+1], world[i+2]
+				n := v1.Sub(v0).Cross(v2.Sub(v0))
+				if n.Length() == 0 {
+					continue
+				}
+				if math.Abs(n.Y)/n.Length() >= 0.5 {
+					continue // horizontal (mesh floor/ceiling): not a wall
+				}
+				tr := wallTriangle{v: [3]Vec3{v0, v1, v2}}
+				tr.minX = math.Min(v0.X, math.Min(v1.X, v2.X))
+				tr.maxX = math.Max(v0.X, math.Max(v1.X, v2.X))
+				tr.minZ = math.Min(v0.Z, math.Min(v1.Z, v2.Z))
+				tr.maxZ = math.Max(v0.Z, math.Max(v1.Z, v2.Z))
+				tr.minY = math.Min(v0.Y, math.Min(v1.Y, v2.Y))
+				tr.maxY = math.Max(v0.Y, math.Max(v1.Y, v2.Y))
+				g.wallTris = append(g.wallTris, tr)
+			}
+			g.concaveCount++
 		default:
 			// planes/spheres: unused on this map; skip.
 		}
@@ -312,6 +339,15 @@ func (v Vec3) Comp(i int) float64 {
 	}
 }
 
+// Cross returns the cross product v x o.
+func (v Vec3) Cross(o Vec3) Vec3 {
+	return Vec3{
+		v.Y*o.Z - v.Z*o.Y,
+		v.Z*o.X - v.X*o.Z,
+		v.X*o.Y - v.Y*o.X,
+	}
+}
+
 // Normalize returns the unit-length vector (zero vector stays zero).
 func (v Vec3) Normalize() Vec3 {
 	l := v.Length()
@@ -319,6 +355,23 @@ func (v Vec3) Normalize() Vec3 {
 		return v
 	}
 	return v.Scale(1 / l)
+}
+
+// hullBasis reads the entry's three basis vectors (local axes in world
+// space) for transforming hull points.
+func hullBasis(e geomEntry) [3]Vec3 {
+	return [3]Vec3{
+		{e.BasisCols[0], e.BasisCols[1], e.BasisCols[2]},
+		{e.BasisCols[3], e.BasisCols[4], e.BasisCols[5]},
+		{e.BasisCols[6], e.BasisCols[7], e.BasisCols[8]},
+	}
+}
+
+// hullToWorld maps a local hull point to world space: origin + X*px + Y*py + Z*pz.
+func hullToWorld(e geomEntry, col [3]Vec3, pt [3]float64) Vec3 {
+	lp := Vec3{pt[0], pt[1], pt[2]}
+	return Vec3{e.Origin[0], e.Origin[1], e.Origin[2]}.
+		Add(col[0].Scale(lp.X)).Add(col[1].Scale(lp.Y)).Add(col[2].Scale(lp.Z))
 }
 
 // ---- floor queries --------------------------------------------------------
@@ -450,10 +503,123 @@ func (g *Geometry) SlideCapsuleEx(pos *Vec3, vel *Vec3, realm int, gate *GateBlo
 				hi = Vec3{pos.X + CapsuleRadius, pos.Y + CapsuleHeight, pos.Z + CapsuleRadius}
 			}
 		}
+		for i := range g.wallTris {
+			if push, ok := capsuleTrianglePush(*pos, &g.wallTris[i]); ok {
+				*pos = pos.Add(push)
+				cancelVelocity(vel, push)
+				moved = true
+				lo = Vec3{pos.X - CapsuleRadius, pos.Y, pos.Z - CapsuleRadius}
+				hi = Vec3{pos.X + CapsuleRadius, pos.Y + CapsuleHeight, pos.Z + CapsuleRadius}
+			}
+		}
 		if !moved {
 			break
 		}
 	}
+}
+
+// capsuleTrianglePush separates the capsule from one wall triangle: the
+// segment must overlap the triangle's height range, then the XZ circle
+// (radius CapsuleRadius) is pushed out of the projected triangle. Inside
+// the projection the escape runs through the nearest edge, outward.
+func capsuleTrianglePush(pos Vec3, tr *wallTriangle) (Vec3, bool) {
+	segLo := pos.Y + CapsuleRadius
+	segHi := pos.Y + CapsuleHeight - CapsuleRadius
+	if segLo >= tr.maxY || segHi <= tr.minY {
+		return Vec3{}, false
+	}
+	cx, cz := pos.X, pos.Z
+	// Broadphase: circle AABB vs triangle XZ bbox.
+	if cx+CapsuleRadius < tr.minX || cx-CapsuleRadius > tr.maxX ||
+		cz+CapsuleRadius < tr.minZ || cz-CapsuleRadius > tr.maxZ {
+		return Vec3{}, false
+	}
+	a := [2]float64{tr.v[0].X, tr.v[0].Z}
+	b := [2]float64{tr.v[1].X, tr.v[1].Z}
+	c := [2]float64{tr.v[2].X, tr.v[2].Z}
+	if pointInTriangle([2]float64{cx, cz}, a, b, c) {
+		// Inside: exit through the nearest edge, outward (away from the
+		// third vertex), by the edge distance plus the radius.
+		bestDist := math.Inf(1)
+		var bestPush [2]float64
+		edges := [][3][2]float64{{{a[0], a[1]}, {b[0], b[1]}, c},
+			{{b[0], b[1]}, {c[0], c[1]}, a},
+			{{c[0], c[1]}, {a[0], a[1]}, b}}
+		for _, e := range edges {
+			cp := closest2D([2]float64{cx, cz}, e[0], e[1])
+			dx, dz := cx-cp[0], cz-cp[1]
+			d := math.Hypot(dx, dz)
+			// Outward normal: edge direction rotated, oriented away from
+			// the opposite vertex.
+			ex, ez := e[1][0]-e[0][0], e[1][1]-e[0][1]
+			nx, nz := -ez, ex
+			ox, oy := e[2][0]-cp[0], e[2][1]-cp[1]
+			if nx*ox+nz*oy > 0 {
+				nx, nz = -nx, -nz
+			}
+			_ = dx
+			_ = dz
+			if d < bestDist {
+				bestDist = d
+				bestPush = [2]float64{nx, nz}
+			}
+		}
+		nLen := math.Hypot(bestPush[0], bestPush[1])
+		if nLen == 0 {
+			return Vec3{}, false
+		}
+		pen := bestDist + CapsuleRadius
+		return Vec3{bestPush[0] / nLen * pen, 0, bestPush[1] / nLen * pen}, true
+	}
+	// Outside: push out of the nearest edge if the circle touches it.
+	var bestDist float64 = math.Inf(1)
+	var bestDelta [2]float64
+	edges := [][2][2]float64{{{a[0], a[1]}, {b[0], b[1]}}, {{b[0], b[1]}, {c[0], c[1]}}, {{c[0], c[1]}, {a[0], a[1]}}}
+	for _, e := range edges {
+		cp := closest2D([2]float64{cx, cz}, e[0], e[1])
+		dx, dz := cx-cp[0], cz-cp[1]
+		d := math.Hypot(dx, dz)
+		if d < bestDist {
+			bestDist = d
+			bestDelta = [2]float64{dx, dz}
+		}
+	}
+	if bestDist >= CapsuleRadius || bestDist == 0 {
+		return Vec3{}, false
+	}
+	push := (CapsuleRadius - bestDist) / bestDist
+	return Vec3{bestDelta[0] * push, 0, bestDelta[1] * push}, true
+}
+
+// pointInTriangle: same-side barycentric test in XZ.
+func pointInTriangle(p, a, b, c [2]float64) bool {
+	d1 := sign2D(p, a, b)
+	d2 := sign2D(p, b, c)
+	d3 := sign2D(p, c, a)
+	hasNeg := d1 < 0 || d2 < 0 || d3 < 0
+	hasPos := d1 > 0 || d2 > 0 || d3 > 0
+	return !(hasNeg && hasPos)
+}
+
+func sign2D(p1, p2, p3 [2]float64) float64 {
+	return (p1[0]-p3[0])*(p2[1]-p3[1]) - (p2[0]-p3[0])*(p1[1]-p3[1])
+}
+
+// closest2D returns the closest point on segment p0-p1 to c.
+func closest2D(c, p0, p1 [2]float64) [2]float64 {
+	dx, dy := p1[0]-p0[0], p1[1]-p0[1]
+	lenSq := dx*dx + dy*dy
+	if lenSq == 0 {
+		return p0
+	}
+	t := ((c[0]-p0[0])*dx + (c[1]-p0[1])*dy) / lenSq
+	if t < 0 {
+		t = 0
+	}
+	if t > 1 {
+		t = 1
+	}
+	return [2]float64{p0[0] + dx*t, p0[1] + dy*t}
 }
 
 // capsuleBoxPush returns the world push that separates the capsule segment
