@@ -1,19 +1,34 @@
 class_name GoProtocol
 extends RefCounted
-## GDScript codec for the Eldmark Online Go Zone protocol DRAFT v1.
+## GDScript codec for the Eldmark Online Go Zone protocol DRAFT v2.
 ##
 ## Byte-for-byte port of tickfire/protocol (github.com/tangfire/tickfire): 26-byte
-## little-endian header, AUTH/WELCOME/REJECT/INPUT_BATCH/SNAPSHOT/EVENT/EVENT_ACK/
-## READY/LEAVE/PING/PONG. The GoZoneTransport uses it to talk to the Go Dedicated
-## Zone and translates to/from the original NetMessages formats for NetClient.
+## little-endian header, AUTH/WELCOME/REJECT/INPUT_BATCH/SNAPSHOT/
+## SNAPSHOT_PART/EVENT/EVENT_ACK/READY/LEAVE/PING/PONG. The GoZoneTransport
+## uses it to talk to the Go Dedicated Zone and translates to/from the
+## original NetMessages formats for NetClient.
 ## Any layout change must be mirrored in the Go package and covered by both test
 ## suites (golden vectors live in each repo).
+##
+## v2 (tickfire v0.3.0): MSG_SNAPSHOT_PART shards a snapshot frame whose
+## records exceed the single-datagram budget (see MAX_SNAPSHOT_ENTITIES),
+## and EVENT_ACK is per-seq (every arrival — including retransmitted
+## duplicates — is acked; the GoZoneTransport already does this).
 
 const MAGIC: int = 0x5A45
-const VERSION: int = 1
+const VERSION: int = 2
 const HEADER_SIZE: int = 26
 const MAX_DATAGRAM: int = 1200
 const INPUT_RECORD_SIZE: int = 12
+
+# Snapshot wire budget (mirror of tickfire protocol.go): a MsgSnapshot is
+# header(26) + fixed block(57) + count(1) +20 B/record ->84+20n <=1200
+# gives55 records per datagram; parts add2 B of meta and keep the same
+# per-record budget.
+const SNAPSHOT_FIXED_BYTES: int = 84
+const ENTITY_RECORD_BYTES: int = 20
+const MAX_SNAPSHOT_ENTITIES: int = (MAX_DATAGRAM - SNAPSHOT_FIXED_BYTES) / ENTITY_RECORD_BYTES
+const SNAPSHOT_PART_TIMEOUT_TICKS: int =6
 
 # Message types.
 const MSG_AUTH: int = 0x01
@@ -23,6 +38,7 @@ const MSG_INPUT_BATCH: int = 0x10
 const MSG_SNAPSHOT: int = 0x11
 const MSG_EVENT: int = 0x12
 const MSG_EVENT_ACK: int = 0x13
+const MSG_SNAPSHOT_PART: int = 0x14
 const MSG_READY: int = 0x20
 const MSG_LEAVE: int = 0x21
 const MSG_PING: int = 0x30
@@ -210,8 +226,11 @@ static func stamp_header(b: PackedByteArray, session_id: int, sequence: int, ack
 
 ## SNAPSHOT -> Dictionary:
 ## {server_tick, input_ack_tick, input_margin, substitutions, own: {...}, entities: [...]}
-static func decode_snapshot(b: PackedByteArray) -> Dictionary:
-	var off: int = HEADER_SIZE
+## Reads the snapshot fixed block (server tick..own state) starting at the
+## payload offset [param off]. Returns {} when truncated; otherwise the block
+## fields plus "off" pointing past the block. Shared by decode_snapshot and
+## decode_snapshot_part (the part meta sits between the block and the count).
+static func _decode_snapshot_fixed(b: PackedByteArray, off: int) -> Dictionary:
 	if b.size() < off + 4 + 4 + 1 + 2 + 1:
 		return {}
 	var out := {
@@ -219,7 +238,9 @@ static func decode_snapshot(b: PackedByteArray) -> Dictionary:
 		"input_margin": int(b.decode_s8(off + 8)), "substitutions": b.decode_u16(off + 9),
 	}
 	off += 11
-	var flags: int = b.decode_u8(off)
+	if b.size() < off + 1:
+		return {}
+	out["flags"] = b.decode_u8(off)
 	off += 1
 	var own := {}
 	# OwnState: x,y,z,vx,vy,vz f32(24) yaw u16 pitch s16 flags u8 action u8
@@ -244,23 +265,66 @@ static func decode_snapshot(b: PackedByteArray) -> Dictionary:
 	own["jump_buffer"] = b.decode_u8(off + 40)
 	own["respawn_tick"] = b.decode_u32(off + 41)
 	off += 45
-	out["flags"] = flags
 	out["own"] = own
+	out["off"] = off
+	return out
+
+static func decode_snapshot(b: PackedByteArray) -> Dictionary:
+	var fixed := _decode_snapshot_fixed(b, HEADER_SIZE)
+	if fixed.is_empty():
+		return {}
+	var off: int = fixed["off"]
+	fixed.erase("off")
+	if b.size() < off + 1:
+		return {}
 	var count: int = b.decode_u8(off)
 	off += 1
-	if b.size() != off + count * 20:
+	if b.size() != off + count * ENTITY_RECORD_BYTES:
 		return {}
 	var entities: Array = []
 	for i in count:
-		entities.append({
-			"net_id": b.decode_u16(off), "x": b.decode_float(off + 2),
-			"y": b.decode_float(off + 6), "z": b.decode_float(off + 10),
-			"yaw": b.decode_u16(off + 14), "health": b.decode_u16(off + 16),
-			"flags": b.decode_u8(off + 18), "action": b.decode_u8(off + 19),
-		})
-		off += 20
-	out["entities"] = entities
-	return out
+		entities.append(_decode_entity_record(b, off))
+		off += ENTITY_RECORD_BYTES
+	fixed["entities"] = entities
+	return fixed
+
+## decode_snapshot_part parses MSG_SNAPSHOT_PART: the fixed block, then the
+## part meta (partIndex/partCount, PartCount >= 2 and PartIndex < PartCount),
+## then the usual count + records. Same entity bytes as decode_snapshot.
+static func decode_snapshot_part(b: PackedByteArray) -> Dictionary:
+	var fixed := _decode_snapshot_fixed(b, HEADER_SIZE)
+	if fixed.is_empty():
+		return {}
+	var off: int = fixed["off"]
+	fixed.erase("off")
+	if b.size() < off + 3:
+		return {}
+	var part_index: int = b.decode_u8(off)
+	var part_count: int = b.decode_u8(off + 1)
+	off += 2
+	if part_count < 2 or part_index >= part_count:
+		return {}
+	var count: int = b.decode_u8(off)
+	off += 1
+	if b.size() != off + count * ENTITY_RECORD_BYTES:
+		return {}
+	var entities: Array = []
+	for i in count:
+		entities.append(_decode_entity_record(b, off))
+		off += ENTITY_RECORD_BYTES
+	fixed["part_index"] = part_index
+	fixed["part_count"] = part_count
+	fixed["entities"] = entities
+	return fixed
+
+## One20 B EntityRecord at [param off] (shared by both snapshot decoders).
+static func _decode_entity_record(b: PackedByteArray, off: int) -> Dictionary:
+	return {
+		"net_id": b.decode_u16(off), "x": b.decode_float(off + 2),
+		"y": b.decode_float(off + 6), "z": b.decode_float(off + 10),
+		"yaw": b.decode_u16(off + 14), "health": b.decode_u16(off + 16),
+		"flags": b.decode_u8(off + 18), "action": b.decode_u8(off + 19),
+	}
 
 
 ## EVENT -> Dictionary {seq, tick, kind, ...fields per kind}.

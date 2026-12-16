@@ -61,6 +61,8 @@ var _last_event_seq: int = 0
 ## one (the reliable ENet channel used to guarantee order). Bounded: only the
 ## most recent window is remembered, older retransmits are re-acked anyway.
 var _seen_event_seqs: Dictionary = {}
+## Reassembles sharded snapshot frames (v2 MSG_SNAPSHOT_PART).
+var _snapshot_asm := GoSnapshotAssembler.new()
 const SEEN_EVENT_CAP: int = 256
 var _own_net_id: int = 0
 var _dummy_net_id: int = 0
@@ -283,6 +285,7 @@ func _reset_session() -> void:
 	_last_ping_tick = -999999
 	_last_event_seq = 0
 	_seen_event_seqs.clear()
+	_snapshot_asm.reset()
 	_own_net_id = 0
 	_own_attack_catalog_id = 0
 	_rtt_ms = 0.0
@@ -338,6 +341,8 @@ func _read_packets() -> void:
 				_on_reject(packet)
 			GoProtocol.MSG_SNAPSHOT:
 				_on_snapshot(packet)
+			GoProtocol.MSG_SNAPSHOT_PART:
+				_on_snapshot_part(packet)
 			GoProtocol.MSG_EVENT:
 				_on_event(packet)
 			GoProtocol.MSG_PONG:
@@ -534,6 +539,28 @@ func _on_snapshot(packet: PackedByteArray) -> void:
 	if d.is_empty():
 		_malformed += 1
 		return
+	_apply_snapshot(d)
+
+
+## One datagram of a sharded frame: feed the assembler and apply the frame
+## only once every part arrived (never a partial entity set).
+func _on_snapshot_part(packet: PackedByteArray) -> void:
+	if _state != St.CONNECTED and _state != St.LEAVING:
+		return
+	var p: Dictionary = GoProtocol.decode_snapshot_part(packet)
+	if p.is_empty():
+		_malformed += 1
+		return
+	var frame: Dictionary = _snapshot_asm.push_part(p)
+	if frame.is_empty():
+		return
+	_apply_snapshot(frame)
+
+
+## Applies an assembled (or single) snapshot dictionary: translates the Go
+## wire block into the original NetMessages.Snapshot the rest of the client
+## already consumes.
+func _apply_snapshot(d: Dictionary) -> void:
 	_note_snapshot_gap(d["server_tick"])
 	var snap := NetMessages.Snapshot.new()
 	snap.server_tick = d["server_tick"]
