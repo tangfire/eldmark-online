@@ -108,15 +108,22 @@ type CharState struct {
 }
 
 // Arena is the simplified collision world: a flat floor at FloorY and
-// rectangular walls.
+// rectangular walls — or, when Geometry is set, the exported static
+// collision of the real map (heightfield + shapes; collision_geometry.go).
 type Arena struct {
 	// HalfX/ halfZ bound the walkable area (walls at +/-HalfX, +/-HalfZ).
+	// Ignored when Geometry is set: the map's own limit shapes bound it.
 	HalfX, HalfZ float64
 	// FloorY is the height of the flat ground plane. The test arenas use 0;
 	// the real vado_gris fort courtyard plateau sits at y=10.2 (measured,
 	// see architecture/SIMULATION.md), so gameplay there must not run at y=0
 	// or everything spawns below the visible terrain.
 	FloorY float64
+	// Geometry, when non-nil, replaces the flat floor and rectangular
+	// bounds with the exported collision of the real map (M6-1B): floor
+	// probes query the heightfield + box top faces, and the capsule slides
+	// along the real walls/crates instead of the +/-HalfX rectangle.
+	Geometry *Geometry
 }
 
 // DefaultArena is the first playable arena: a 60 x 60 m flat square at y=0.
@@ -278,13 +285,17 @@ func (c *CharState) Simulate(in Input, action ActionOutput, arena Arena) {
 }
 
 // moveAndSlide replaces Godot's CharacterBody3D.move_and_slide with the
-// simplified collision model: integrate, keep the floor at y=0, slide along
-// the arena walls.
+// simplified collision model: integrate, then either slide along the real
+// exported shapes (Geometry) or keep the floor at FloorY and clamp to the
+// arena rectangle.
 func (c *CharState) moveAndSlide(arena Arena) {
 	c.Pos.X += c.Vel.X * TickDelta
 	c.Pos.Y += c.Vel.Y * TickDelta
 	c.Pos.Z += c.Vel.Z * TickDelta
-
+	if arena.Geometry != nil {
+		arena.Geometry.SlideCapsule(&c.Pos, &c.Vel)
+		return
+	}
 	// Walls: clamp the axis and zero its velocity component (slide).
 	if c.Pos.X > arena.HalfX {
 		c.Pos.X = arena.HalfX
@@ -307,9 +318,17 @@ func (c *CharState) moveAndSlide(arena Arena) {
 // falling within the snap distance. Godot's move_and_slide snaps a body that
 // never left the floor (step-downs within floor_snap_length) but never snaps
 // a jumping body back mid-air; snapping unconditionally would land jumps up to
-// 0.35 m early.
+// 0.35 m early. With Geometry the floor is the exported surface under the
+// capsule (heightfield, walkway slabs, ramp slopes...) probed at the feet.
 func (c *CharState) computeGrounded(wasGrounded bool, arena Arena) bool {
 	floor := arena.FloorY
+	if arena.Geometry != nil {
+		f, _, ok := arena.Geometry.FloorAt(c.Pos.X, c.Pos.Z, c.Pos.Y, FloorSnap)
+		if !ok {
+			return false // no surface in reach: falling
+		}
+		floor = f
+	}
 	if c.Pos.Y <= floor {
 		if c.Pos.Y < floor {
 			c.Pos.Y = floor

@@ -86,7 +86,15 @@ func main() {
 	}
 
 	metricsSet := zone.NewMetrics()
-	world := game.NewWorld(game.VadoCourtyard())
+	// Real-map collision exported from the Godot scene (M6-1B): heightfield
+	// + shapes instead of the flat courtyard rectangle. Refuse to start on
+	// corrupt map data rather than silently falling back.
+	arena, err := game.VadoArena()
+	if err != nil {
+		log.Error("collision geometry", "err", err)
+		os.Exit(1)
+	}
+	world := game.NewWorld(arena)
 	if *dummy {
 		world.SpawnDummy(game.VadoDummyPos(), 0, 0)
 	}
