@@ -139,6 +139,7 @@ type CharacterState struct {
 	ClaimedRewards []string      `json:"claimed_rewards"` // claim idempotency keys
 	SettledGrants  []string      `json:"settled_grants"`  // combat settle ids (bounded)
 	Quests         QuestProgress `json:"quests"`          // M5-4 quest section (same OCC domain)
+	HandoffSaves   []string      `json:"handoff_saves"`   // M6-1 save receipts (bounded idempotency keys)
 	UpdatedAt      int64         `json:"updated_at"`
 }
 

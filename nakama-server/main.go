@@ -52,18 +52,33 @@ func InitModule(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runti
 	}
 
 	// Eldmark Online control plane: issues short-lived HMAC tickets that the
-	// Go Dedicated Zone verifies (shared ZONE_TICKET_KEY).
+	// Go Dedicated Zone verifies (shared ZONE_TICKET_KEY). M6-1 adds the
+	// multi-zone registry: zones heartbeat their status/capacity/endpoint,
+	// join_zone allocates from it (static config while the registry is empty).
 	zoneCfg, err := loadZoneConfig()
 	if err != nil {
 		return err
 	}
-	if err := initializer.RegisterRpc(rpcIdJoinZone, rpcJoinZone(zoneCfg)); err != nil {
+	heartbeatTTL := time.Duration(envOrInt("ZONE_HEARTBEAT_SECONDS", zoneHeartbeatDefaultS)) *
+		zoneHeartbeatLost * time.Second
+	zoneReg := newZoneRegistry(heartbeatTTL)
+	if err := initializer.RegisterRpc(rpcIdJoinZone, rpcJoinZone(zoneCfg, zoneReg)); err != nil {
+		return err
+	}
+	if err := initializer.RegisterRpc(rpcIdZoneHeartbeat, rpcZoneHeartbeat(zoneReg, zoneCfg.TicketKey)); err != nil {
+		return err
+	}
+	if err := initializer.RegisterRpc(rpcIdGetZones, rpcGetZones(zoneReg)); err != nil {
 		return err
 	}
 
 	// M5-3 character progression & persistence: profile/equip/claim are
 	// client intents; settle_combat is the zone's HMAC-signed reward path.
 	progIO := &nkStorage{nk: nk}
+	// M6-1 pre-switch save barrier (idempotent intent, same OCC store).
+	if err := initializer.RegisterRpc(rpcIdHandoffSave, rpcHandoffSave(progIO)); err != nil {
+		return err
+	}
 	if err := initializer.RegisterRpc(rpcIdGetProfile, rpcGetProfile(progIO)); err != nil {
 		return err
 	}

@@ -117,11 +117,14 @@ func randomNonce() (string, error) {
 	return hex.EncodeToString(b[:]), nil
 }
 
-// joinZoneRequest is the RPC payload: the character the player wants to play.
+// joinZoneRequest is the RPC payload: the character the player wants to play
+// and, for a zone switch, the target zone (empty = let the registry pick the
+// least-loaded live zone; with an empty registry the static config wins).
 // The user id always comes from the authenticated session, never the payload.
 type joinZoneRequest struct {
 	CharacterID   string `json:"character_id"`
 	CharacterName string `json:"character_name"`
+	ZoneID        string `json:"zone_id"`
 }
 
 // joinZoneResponse tells the client where and how to join the Go Zone.
@@ -135,7 +138,7 @@ type joinZoneResponse struct {
 	ExpiresAt       int64  `json:"expires_at"`
 }
 
-func rpcJoinZone(cfg zoneConfig) nakamaRpcFunc {
+func rpcJoinZone(cfg zoneConfig, reg *zoneRegistry) nakamaRpcFunc {
 	return func(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runtime.NakamaModule, payload string) (string, error) {
 		userID, ok := ctx.Value(runtime.RUNTIME_CTX_USER_ID).(string)
 		if !ok || userID == "" {
@@ -148,6 +151,33 @@ func rpcJoinZone(cfg zoneConfig) nakamaRpcFunc {
 				return "", errUnmarshal
 			}
 		}
+		if req.ZoneID != "" && !zoneIDPattern.MatchString(req.ZoneID) {
+			return "", errZoneBadArgRPC
+		}
+
+		// Allocation: the registry wins when it knows usable zones; an empty
+		// request falls back to the static single-zone configuration whenever
+		// the registry cannot serve it (empty or all-lost) so single-zone
+		// scripts keep working. An explicit zone_id is strict: unknown/full/
+		// unavailable are hard errors (the switch must see a clear result).
+		zoneID, host, port, protocol := cfg.ZoneID, cfg.Host, cfg.Port, cfg.Protocol
+		rec, found, allocErr := reg.Allocate(req.ZoneID)
+		if req.ZoneID != "" {
+			if allocErr != nil {
+				logger.Debug("join_zone allocation refused zone=%s err=%v", req.ZoneID, allocErr)
+				return "", mapZoneErr(allocErr)
+			}
+			if !found && req.ZoneID != cfg.ZoneID {
+				// Registry empty: only the statically configured zone can be honoured.
+				return "", errZoneUnknownRPC
+			}
+		}
+		if found {
+			zoneID, host, port, protocol = rec.ZoneID, rec.Host, rec.Port, rec.Protocol
+		} else if req.ZoneID != "" {
+			zoneID = req.ZoneID
+		}
+
 		// MVP: no server-side character catalogue yet; default identity.
 		if req.CharacterID == "" {
 			req.CharacterID = "char-1"
@@ -166,11 +196,11 @@ func rpcJoinZone(cfg zoneConfig) nakamaRpcFunc {
 			UserID:        userID,
 			CharacterID:   req.CharacterID,
 			CharacterName: req.CharacterName,
-			ZoneID:        cfg.ZoneID,
+			ZoneID:        zoneID,
 			IssuedAt:      now.Unix(),
 			ExpiresAt:     now.Add(cfg.TTL).Unix(),
 			Nonce:         nonce,
-			Protocol:      cfg.Protocol,
+			Protocol:      protocol,
 		}
 		ticket, err := signTicket(claims, cfg.TicketKey)
 		if err != nil {
@@ -179,19 +209,19 @@ func rpcJoinZone(cfg zoneConfig) nakamaRpcFunc {
 		}
 
 		resp, err := json.Marshal(joinZoneResponse{
-			ZoneID:          cfg.ZoneID,
-			Host:            cfg.Host,
-			Port:            cfg.Port,
+			ZoneID:          zoneID,
+			Host:            host,
+			Port:            port,
 			Ticket:          ticket,
-			ProtocolVersion: cfg.Protocol,
+			ProtocolVersion: protocol,
 			SimVersion:      cfg.SimVer,
 			ExpiresAt:       claims.ExpiresAt,
 		})
 		if err != nil {
 			return "", errMarshal
 		}
-		logger.Info("join_zone issued ticket user=%s char=%s zone=%s exp=%d",
-			userID, req.CharacterID, cfg.ZoneID, claims.ExpiresAt)
+		logger.Info("join_zone issued ticket user=%s char=%s zone=%s:%d exp=%d",
+			userID, req.CharacterID, zoneID, port, claims.ExpiresAt)
 		return string(resp), nil
 	}
 }
