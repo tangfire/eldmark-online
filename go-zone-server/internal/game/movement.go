@@ -97,6 +97,10 @@ type CharState struct {
 	Yaw float64
 	// Grounded is whether the character was on the ground when the last tick ended.
 	Grounded bool
+	// Realm is the character's faction (0 = NPC/neutral,1..3 = realm),
+	// copied from Entity.Side each step so the shared collision query can
+	// apply the fort gate's per-realm rule (fort_gate.gd layers_for).
+	Realm int
 	// PrevButtons is the button mask of the last applied input (rising edges).
 	PrevButtons uint16
 	// LastInputTick is the tick of the last applied input.
@@ -124,6 +128,10 @@ type Arena struct {
 	// probes query the heightfield + box top faces, and the capsule slides
 	// along the real walls/crates instead of the +/-HalfX rectangle.
 	Geometry *Geometry
+	// GateState is the fort gate's movement state for this tick (owner and
+	// breakage); nil treats the gate as neutral-closed. The world refreshes
+	// it from its fortress before each movement step.
+	GateState *GateBlocker
 }
 
 // DefaultArena is the first playable arena: a 60 x 60 m flat square at y=0.
@@ -293,7 +301,7 @@ func (c *CharState) moveAndSlide(arena Arena) {
 	c.Pos.Y += c.Vel.Y * TickDelta
 	c.Pos.Z += c.Vel.Z * TickDelta
 	if arena.Geometry != nil {
-		arena.Geometry.SlideCapsule(&c.Pos, &c.Vel)
+		arena.Geometry.SlideCapsuleEx(&c.Pos, &c.Vel, c.Realm, arena.GateState)
 		return
 	}
 	// Walls: clamp the axis and zero its velocity component (slide).

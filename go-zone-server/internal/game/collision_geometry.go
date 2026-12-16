@@ -90,18 +90,54 @@ type orientedBox struct {
 	// vertical is true when the box's Y axis is world-up: those bodies are
 	// the walls/crates/palisade/gate the capsule must not pass through.
 	vertical bool
-	// gate marks group "fort_gate" (dynamic per-owner layers: phase C).
-	gate             bool
+	// worldBlock: the box sits on the movement layers (WORLD1 |
+	// PLAYER_BLOCKER4) — it always blocks, matching Godot's player mask.
+	worldBlock bool
+	// realmGate: the box carries realm layers (the fort gate's112): it
+	// blocks per owner/broken state through GateBlocker (fort_gate.gd
+	// layers_for). Boxes with only other layers (the gate's Vista view
+	// body, structure layer8) never block movement — the player mask
+	// does not include them.
+	realmGate        bool
 	path             string
 	aabbMin, aabbMax Vec3
 }
 
 // verticalCylinder is a cylinder with a world-up axis (tree posts, banners).
 type verticalCylinder struct {
-	center Vec3
-	radius float64
-	halfY  float64
-	path   string
+	center     Vec3
+	radius     float64
+	halfY      float64
+	worldBlock bool
+	path       string
+}
+
+// GateBlocker is the movement-blocking state of a realm-layered gate box,
+// mirroring FortGate.layers_for(owner, broken): broken = open to everyone;
+// neutral (owner0) closed blocks every realm; an owned gate blocks the
+// other realms and lets its owner through. Realm-less characters (NPCs,
+// realm0) carry no realm bit in the player mask, so a closed gate never
+// stops them — exactly what the Godot mask computes.
+type GateBlocker struct {
+	Owner  int
+	Broken bool
+}
+
+// blocks reports whether the gate stops a character of the given realm
+// (0 = NPC/neutral). A nil state means "no fort knowledge": treat the
+// gate as neutral-closed (blocks realms), the safe default.
+func (g *GateBlocker) blocks(realm int) bool {
+	if g != nil && g.Broken {
+		return false
+	}
+	if realm < 1 || realm > 3 {
+		return false
+	}
+	owner := 0
+	if g != nil {
+		owner = g.Owner
+	}
+	return owner == 0 || owner != realm
 }
 
 // Geometry is the queryable static collision of one map.
@@ -146,11 +182,10 @@ func LoadCollisionGeometry(data []byte) (*Geometry, error) {
 				path: e.Path,
 			}
 			b.vertical = math.Abs(b.axes[1].Y-1) < verticalEps
-			for _, group := range e.Groups {
-				if group == "fort_gate" {
-					b.gate = true
-				}
-			}
+			// Movement-layer classification (Godot player mask =
+			// WORLD|PLAYER_BLOCKER|realm bits).
+			b.worldBlock = e.Layer&(1|4) != 0
+			b.realmGate = e.Layer&(16|32|64) != 0
 			// World AABB: extent of each axis summed per component.
 			ext := [3]float64{}
 			for axis := 0; axis < 3; axis++ {
@@ -170,15 +205,53 @@ func LoadCollisionGeometry(data []byte) (*Geometry, error) {
 				continue
 			}
 			g.cylinders = append(g.cylinders, verticalCylinder{
-				center: Vec3{e.Origin[0], e.Origin[1], e.Origin[2]},
-				radius: e.Shape.Radius,
-				halfY:  e.Shape.Height / 2,
-				path:   e.Path,
+				center:     Vec3{e.Origin[0], e.Origin[1], e.Origin[2]},
+				radius:     e.Shape.Radius,
+				halfY:      e.Shape.Height / 2,
+				worldBlock: e.Layer&(1|4) != 0,
+				path:       e.Path,
 			})
-		case "convex":
-			g.convexCount++
-		case "concave":
-			g.concaveCount++
+		case "convex", "concave":
+			// Hull/mesh shapes become their axis-aligned bounds: a capsule
+			// proxy that blocks at the mesh envelope (the keep tower's AABB
+			// face sits within ~0.4 m of Godot's exact surface at x=0 — the
+			// tower route test pins that window). Exact triangle pushout is
+			// the documented follow-up; bounds never tunnel.
+			points := e.Shape.Points
+			if e.Shape.Type == "concave" {
+				points = e.Shape.Vertices
+			}
+			if len(points) < 3 {
+				continue
+			}
+			minPt := [3]float64{math.Inf(1), math.Inf(1), math.Inf(1)}
+			maxPt := [3]float64{math.Inf(-1), math.Inf(-1), math.Inf(-1)}
+			for _, pt := range points {
+				for c := 0; c < 3; c++ {
+					if pt[c] < minPt[c] {
+						minPt[c] = pt[c]
+					}
+					if pt[c] > maxPt[c] {
+						maxPt[c] = pt[c]
+					}
+				}
+			}
+			hb := orientedBox{
+				center:     Vec3{(minPt[0] + maxPt[0]) / 2, (minPt[1] + maxPt[1]) / 2, (minPt[2] + maxPt[2]) / 2},
+				axes:       [3]Vec3{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}},
+				half:       Vec3{(maxPt[0] - minPt[0]) / 2, (maxPt[1] - minPt[1]) / 2, (maxPt[2] - minPt[2]) / 2},
+				vertical:   true,
+				worldBlock: e.Layer&(1|4) != 0,
+				path:       e.Path,
+			}
+			hb.aabbMin = Vec3{hb.center.X - hb.half.X, hb.center.Y - hb.half.Y, hb.center.Z - hb.half.Z}
+			hb.aabbMax = Vec3{hb.center.X + hb.half.X, hb.center.Y + hb.half.Y, hb.center.Z + hb.half.Z}
+			g.boxes = append(g.boxes, hb)
+			if e.Shape.Type == "convex" {
+				g.convexCount++
+			} else {
+				g.concaveCount++
+			}
 		default:
 			// planes/spheres: unused on this map; skip.
 		}
@@ -311,18 +384,34 @@ func (g *Geometry) FloorAt(x, z, probeY, snap float64) (y float64, n Vec3, ok bo
 // ---- horizontal blocking --------------------------------------------------
 
 // SlideCapsule pushes the capsule (feet at *pos, radius CapsuleRadius,
-// height CapsuleHeight) out of the static solids after a horizontal move and
-// cancels the velocity into the contact. Contacts whose push direction is
-// vertical (floors, ceilings) are skipped — the floor probe owns them, so
-// standing on a ramp never ejects the capsule. Two deterministic passes
-// handle corners; the box order is the export order (stable).
+// height CapsuleHeight) out of the static solids after a horizontal move
+// with no fort knowledge: world-layer shapes block, the gate blocks as
+// neutral-closed, structure/view bodies pass. Contacts whose push
+// direction is vertical (floors, ceilings) are skipped — the floor probe
+// owns them, so standing on a ramp never ejects the capsule. Two
+// deterministic passes handle corners; the box order is the export order
+// (stable).
 func (g *Geometry) SlideCapsule(pos *Vec3, vel *Vec3) {
+	g.SlideCapsuleEx(pos, vel, 0, nil)
+}
+
+// SlideCapsuleEx is SlideCapsule with the character's realm and the fort's
+// gate state: the gate box stops enemy realms, opens for its owner, is
+// open when broken and never stops realm-less NPCs (fort_gate.gd
+// layers_for — the same rule the Godot character mask applies).
+func (g *Geometry) SlideCapsuleEx(pos *Vec3, vel *Vec3, realm int, gate *GateBlocker) {
 	lo := Vec3{pos.X - CapsuleRadius, pos.Y, pos.Z - CapsuleRadius}
 	hi := Vec3{pos.X + CapsuleRadius, pos.Y + CapsuleHeight, pos.Z + CapsuleRadius}
 	for pass := 0; pass < 2; pass++ {
 		moved := false
 		for i := range g.boxes {
 			b := &g.boxes[i]
+			if !b.worldBlock && !b.realmGate {
+				continue // structure/view bodies never block movement
+			}
+			if b.realmGate && !gate.blocks(realm) {
+				continue // gate open for this realm
+			}
 			if b.aabbMax.X < lo.X || b.aabbMin.X > hi.X ||
 				b.aabbMax.Y < lo.Y || b.aabbMin.Y > hi.Y ||
 				b.aabbMax.Z < lo.Z || b.aabbMin.Z > hi.Z {
@@ -338,6 +427,9 @@ func (g *Geometry) SlideCapsule(pos *Vec3, vel *Vec3) {
 		}
 		for i := range g.cylinders {
 			c := &g.cylinders[i]
+			if !c.worldBlock {
+				continue
+			}
 			if push, ok := capsuleCylinderPush(*pos, c); ok {
 				*pos = pos.Add(push)
 				cancelVelocity(vel, push)

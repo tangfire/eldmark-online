@@ -342,6 +342,10 @@ func (w *World) Step(tick uint32, inputs map[uint16]Input) {
 		if e.Combat.Action == ActionLight && e.Combat.ActionTick == tick {
 			w.AttacksStarted++
 		}
+		// One shared simulation path for players and NPCs: the realm feeds
+		// the gate rule, the refreshed gate state feeds the collision
+		// query (M6-1B phase C — nobody walks the flat-model world).
+		e.Char.Realm = e.Side
 		e.Char.Simulate(in, action, w.Arena)
 		e.LastPitch = in.Pitch
 	}
@@ -360,6 +364,11 @@ func (w *World) Step(tick uint32, inputs map[uint16]Input) {
 
 	// 4b. Fortress step (docs/fortress.md1.7): presence, advance, effects.
 	w.stepFortresses(tick)
+
+	// Refresh the shared gate state from the fortress result, so the next
+	// movement step sees this tick's breakage/ownership (deterministic:
+	// written once per step, after the fortress step).
+	w.Arena.GateState = w.gateBlocker()
 }
 
 // resolveHits ports the active-window hit test of CombatResolver (simplified:
@@ -761,4 +770,18 @@ func QuantizeYaw(yaw float64) uint16 {
 // UnquantizeYaw is the inverse of QuantizeYaw (client-side prediction mirror).
 func UnquantizeYaw(q uint16) float64 {
 	return float64(q) / 65536 * 2 * math.Pi
+}
+
+// gateBlocker projects the first fort's gate state onto the shared
+// collision query. vado_gris has a single fort; mapping per-gate boxes to
+// their fort is future work for multi-fort maps.
+func (w *World) gateBlocker() *GateBlocker {
+	if len(w.fortOrder) == 0 {
+		return nil
+	}
+	st := w.fortOrder[0].State
+	if st == nil {
+		return nil
+	}
+	return &GateBlocker{Owner: st.Owner, Broken: st.GateHealth <= 0}
 }
