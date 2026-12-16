@@ -25,6 +25,7 @@ type zoneFixture struct {
 	metrics *zone.Metrics
 	wire    transport.Transport
 	world   *game.World
+	actor   *zone.Actor
 	stop    func()
 }
 
@@ -32,9 +33,23 @@ func startZone(t *testing.T) *zoneFixture {
 	return startZoneImpaired(t, nil)
 }
 
+// startZoneID starts a fixture for an arbitrary zone id (M6-1 runs two
+// instances: vado_gris_a / vado_gris_b).
+func startZoneID(t *testing.T, zoneID string) *zoneFixture {
+	t.Helper()
+	return startZoneNamed(t, zoneID, nil, 64)
+}
+
 // startZoneImpaired starts the zone with an optional netsim impairment
 // wrapper (delay/jitter/loss/duplication) between the clients and the zone.
 func startZoneImpaired(t *testing.T, cfg *netsim.Config) *zoneFixture {
+	t.Helper()
+	return startZoneNamed(t, "vado_gris", cfg, 64)
+}
+
+// startZoneNamed is the full constructor: zone id, optional impairment and
+// an explicit session cap (the M6-1 capacity tests use small caps).
+func startZoneNamed(t *testing.T, zoneID string, cfg *netsim.Config, maxSessions int) *zoneFixture {
 	t.Helper()
 	tx, err := transport.ListenUDP("127.0.0.1:0")
 	if err != nil {
@@ -49,23 +64,22 @@ func startZoneImpaired(t *testing.T, cfg *netsim.Config) *zoneFixture {
 	world.SpawnDummy(game.VadoDummyPos(), 0, 0)
 	adapter := game.NewAdapter(world, game.VadoSpawns())
 	actor := zone.NewActor(zone.Config{
-		ZoneID:   "vado_gris",
+		ZoneID:   zoneID,
 		TickRate: 60,
 		// Headroom above the load test's client count (the default cap is 32).
-		MaxSessions: 64,
-		Verifier:    auth.NewVerifier(testKey, "vado_gris"),
+		MaxSessions: maxSessions,
+		Verifier:    auth.NewVerifier(testKey, zoneID),
 		Metrics:     metrics,
 	}, adapter, wire)
 	stop := make(chan struct{})
+	var stopOnce sync.Once
+	stopFn := func() { stopOnce.Do(func() { close(stop); _ = tx.Close() }) }
 	go zone.ReadLoop(wire, actor, stop)
 	go actor.Run(stop)
-	t.Cleanup(func() {
-		close(stop)
-		_ = tx.Close()
-	})
+	t.Cleanup(stopFn)
 	local := tx.LocalAddr()
 	return &zoneFixture{addr: local, metrics: metrics, wire: wire, world: world,
-		stop: func() { close(stop); tx.Close() }}
+		actor: actor, stop: stopFn}
 }
 
 // bot is a minimal protocol client: it owns one UDP socket and records every
