@@ -374,6 +374,229 @@ func hullToWorld(e geomEntry, col [3]Vec3, pt [3]float64) Vec3 {
 		Add(col[0].Scale(lp.X)).Add(col[1].Scale(lp.Y)).Add(col[2].Scale(lp.Z))
 }
 
+// SegmentBlocked reports whether the straight line between two eye points
+// crosses static geometry — the NPC line of sight against the same shapes
+// the movement query uses (walls, closed gate, posts). Sight is blocked
+// from either face of a wall (unlike movement's one-sided pushout) and by
+// a closed gate regardless of realm; a broken gate is see-through.
+//
+// Exact crossings, not point sampling: the keep's north wall is ~0.26 m
+// thick, so a 0.5 m sample stride stepped over it and the bandit saw its
+// target straight through the wall (m6: the chase never gave up).
+func (g *Geometry) SegmentBlocked(a, b Vec3, gate *GateBlocker) bool {
+	if g == nil {
+		return false
+	}
+	dir := b.Sub(a)
+	length := dir.Length()
+	if length < 0.01 {
+		return false
+	}
+	dirN := dir.Scale(1 / length)
+	for k := range g.boxes {
+		bx := &g.boxes[k]
+		if !bx.worldBlock && !bx.realmGate {
+			continue
+		}
+		if !segAABB(a, b, bx.aabbMin, bx.aabbMax) {
+			continue
+		}
+		if !segBoxHits(a, b, bx) {
+			continue
+		}
+		if bx.realmGate {
+			if gate != nil && gate.Broken {
+				continue // open: sight passes
+			}
+			return true // closed gate (segment enters its box) blocks sight
+		}
+		return true
+	}
+	for k := range g.wallTris {
+		tr := &g.wallTris[k]
+		if !segAABB(a, b, Vec3{tr.minX, tr.minY, tr.minZ}, Vec3{tr.maxX, tr.maxY, tr.maxZ}) {
+			continue
+		}
+		p, ok := segTriCrossing(a, b, tr)
+		if !ok {
+			continue
+		}
+		// Deep inside the triangle: genuinely through the wall. Within the
+		// graze margin of an edge: probe just past the surface — entering
+		// the wall's union (an internal seam or T-junction, m6: the bandit
+		// saw through the keep's north wall exactly at a seam) still
+		// blocks, while a true corner graze passes (the m5 fight at the
+		// keep's corner).
+		if triEdgeMinDist(p, tr) >= grazeMargin {
+			return true
+		}
+		if g.probeInWallTri(p.Add(dirN.Scale(grazeProbe))) {
+			return true
+		}
+	}
+	for k := range g.cylinders {
+		c := &g.cylinders[k]
+		if !c.worldBlock {
+			continue
+		}
+		if segCylinderHits(a, b, c) {
+			return true
+		}
+	}
+	return false
+}
+
+// segAABB: segment vs axis-aligned box overlap (slab method on the
+// segment's own AABB — a cheap broadphase before the exact tests).
+func segAABB(a, b, lo, hi Vec3) bool {
+	return math.Min(a.X, b.X) <= hi.X && math.Max(a.X, b.X) >= lo.X &&
+		math.Min(a.Y, b.Y) <= hi.Y && math.Max(a.Y, b.Y) >= lo.Y &&
+		math.Min(a.Z, b.Z) <= hi.Z && math.Max(a.Z, b.Z) >= lo.Z
+}
+
+// segBoxHits: segment vs oriented box (slab method in box-local space).
+func segBoxHits(a, b Vec3, bx *orientedBox) bool {
+	la := a.Sub(bx.center)
+	lb := b.Sub(bx.center)
+	tMin, tMax := 0.0, 1.0
+	half := [3]float64{bx.half.X, bx.half.Y, bx.half.Z}
+	for i := 0; i < 3; i++ {
+		ax := bx.axes[i]
+		da := la.Dot(ax)
+		db := lb.Dot(ax)
+		d := db - da
+		if math.Abs(d) < 1e-12 {
+			if da < -half[i] || da > half[i] {
+				return false
+			}
+			continue
+		}
+		t1 := (-half[i] - da) / d
+		t2 := (half[i] - da) / d
+		if t1 > t2 {
+			t1, t2 = t2, t1
+		}
+		if t1 > tMin {
+			tMin = t1
+		}
+		if t2 < tMax {
+			tMax = t2
+		}
+		if tMin > tMax {
+			return false
+		}
+	}
+	return true
+}
+
+// Graze rule for sight: a crossing within grazeMargin of the silhouette
+// edge is only blocked if the line actually continues into the wall (the
+// probe at grazeProbe past the surface); a true corner graze passes —
+// the m5 fight at the keep's corner.
+const (
+	grazeMargin = 0.1
+	grazeProbe  = 0.15
+)
+
+// segTriCrossing: where the segment crosses the triangle's plane, if that
+// point lies inside the triangle (XZ) and within its height span.
+func segTriCrossing(a, b Vec3, tr *wallTriangle) (Vec3, bool) {
+	u := tr.v[1].Sub(tr.v[0])
+	w := tr.v[2].Sub(tr.v[0])
+	n := u.Cross(w)
+	dir := b.Sub(a)
+	denom := n.Dot(dir)
+	if math.Abs(denom) < 1e-9 {
+		return Vec3{}, false // parallel to the wall plane: no clean crossing
+	}
+	t := n.Dot(tr.v[0].Sub(a)) / denom
+	if t < 0 || t > 1 {
+		return Vec3{}, false
+	}
+	p := a.Add(dir.Scale(t))
+	if p.Y < tr.minY || p.Y > tr.maxY {
+		return Vec3{}, false
+	}
+	if !pointInTriangle([2]float64{p.X, p.Z},
+		[2]float64{tr.v[0].X, tr.v[0].Z},
+		[2]float64{tr.v[1].X, tr.v[1].Z},
+		[2]float64{tr.v[2].X, tr.v[2].Z}) {
+		return Vec3{}, false
+	}
+	return p, true
+}
+
+// triEdgeMinDist: the crossing point's XZ distance to the nearest of the
+// triangle's three edges (small = on the silhouette or an internal seam).
+func triEdgeMinDist(p Vec3, tr *wallTriangle) float64 {
+	xz := [3][2]float64{
+		{tr.v[0].X, tr.v[0].Z},
+		{tr.v[1].X, tr.v[1].Z},
+		{tr.v[2].X, tr.v[2].Z},
+	}
+	pt := [2]float64{p.X, p.Z}
+	m := math.Inf(1)
+	for i := 0; i < 3; i++ {
+		cp := closest2D(pt, xz[i], xz[(i+1)%3])
+		if d := math.Hypot(pt[0]-cp[0], pt[1]-cp[1]); d < m {
+			m = d
+		}
+	}
+	return m
+}
+
+// probeInWallTri: is q inside any wall triangle (union of the wall's
+// surfaces at q's height)? Used to tell a corner graze from a crossing
+// over an internal seam.
+func (g *Geometry) probeInWallTri(q Vec3) bool {
+	for k := range g.wallTris {
+		tr := &g.wallTris[k]
+		if q.Y < tr.minY || q.Y > tr.maxY {
+			continue
+		}
+		if q.X < tr.minX || q.X > tr.maxX || q.Z < tr.minZ || q.Z > tr.maxZ {
+			continue
+		}
+		if pointInTriangle([2]float64{q.X, q.Z},
+			[2]float64{tr.v[0].X, tr.v[0].Z},
+			[2]float64{tr.v[1].X, tr.v[1].Z},
+			[2]float64{tr.v[2].X, tr.v[2].Z}) {
+			return true
+		}
+	}
+	return false
+}
+
+// segCylinderHits: segment vs finite cylinder (XZ circle + y slab).
+func segCylinderHits(a, b Vec3, c *verticalCylinder) bool {
+	dir := b.Sub(a)
+	loY, hiY := c.center.Y-c.halfY, c.center.Y+c.halfY
+	dx, dz := dir.X, dir.Z
+	rx, rz := a.X-c.center.X, a.Z-c.center.Z
+	A := dx*dx + dz*dz
+	B := 2 * (rx*dx + rz*dz)
+	C := rx*rx + rz*rz - c.radius*c.radius
+	if A < 1e-12 {
+		// No horizontal motion: inside the circle and within the slab.
+		return C <= 0 && a.Y >= loY && a.Y <= hiY
+	}
+	disc := B*B - 4*A*C
+	if disc < 0 {
+		return false
+	}
+	sq := math.Sqrt(disc)
+	for _, t := range [2]float64{(-B - sq) / (2 * A), (-B + sq) / (2 * A)} {
+		if t < 0 || t > 1 {
+			continue
+		}
+		p := a.Add(dir.Scale(t))
+		if p.Y >= loY && p.Y <= hiY {
+			return true
+		}
+	}
+	return C <= 0 && a.Y >= loY && a.Y <= hiY
+}
+
 // ---- floor queries --------------------------------------------------------
 
 // heightAt bilinearly samples the heightfield at (x, z); ok=false outside.
@@ -520,8 +743,15 @@ func (g *Geometry) SlideCapsuleEx(pos *Vec3, vel *Vec3, realm int, gate *GateBlo
 
 // capsuleTrianglePush separates the capsule from one wall triangle: the
 // segment must overlap the triangle's height range, then the XZ circle
-// (radius CapsuleRadius) is pushed out of the projected triangle. Inside
-// the projection the escape runs through the nearest edge, outward.
+// (radius CapsuleRadius) is pushed out of the projected triangle.
+//
+// The keep's concave shape is ONE-SIDED, like the original scene's
+// ConcavePolygonShape3D with backface_collision=false and outward faces
+// (route probes: all four walls block an outside approach at ≈4.89 m and
+// pass an inside exit — the spawn at (0,-4) walks out through the north
+// wall). Front = -(v1-v0)×(v2-v0): the mesh winds its wall faces with
+// the cross product pointing inward. A capsule whose center is on the
+// back side passes through instead of being pinned inside the tower.
 func capsuleTrianglePush(pos Vec3, tr *wallTriangle) (Vec3, bool) {
 	segLo := pos.Y + CapsuleRadius
 	segHi := pos.Y + CapsuleHeight - CapsuleRadius
@@ -534,61 +764,94 @@ func capsuleTrianglePush(pos Vec3, tr *wallTriangle) (Vec3, bool) {
 		cz+CapsuleRadius < tr.minZ || cz-CapsuleRadius > tr.maxZ {
 		return Vec3{}, false
 	}
+	u := tr.v[1].Sub(tr.v[0])
+	w := tr.v[2].Sub(tr.v[0])
+	n := u.Cross(w)
+	nLen := n.Length()
+	if nLen == 0 {
+		return Vec3{}, false
+	}
+	front := n.Scale(-1 / nLen)
+	mid := Vec3{cx, pos.Y + CapsuleHeight*0.5, cz}
+	if mid.Sub(tr.v[0]).Dot(front) < 0 {
+		return Vec3{}, false // back side: pass through (one-sided wall)
+	}
+	frontH := Vec3{front.X, 0, front.Z}
+	fhLen := frontH.Length()
+	if fhLen < 1e-9 {
+		return Vec3{}, false
+	}
+	frontH = frontH.Scale(1 / fhLen)
 	a := [2]float64{tr.v[0].X, tr.v[0].Z}
 	b := [2]float64{tr.v[1].X, tr.v[1].Z}
 	c := [2]float64{tr.v[2].X, tr.v[2].Z}
 	if pointInTriangle([2]float64{cx, cz}, a, b, c) {
-		// Inside: exit through the nearest edge, outward (away from the
-		// third vertex), by the edge distance plus the radius.
-		bestDist := math.Inf(1)
-		var bestPush [2]float64
-		edges := [][3][2]float64{{{a[0], a[1]}, {b[0], b[1]}, c},
-			{{b[0], b[1]}, {c[0], c[1]}, a},
-			{{c[0], c[1]}, {a[0], a[1]}, b}}
-		for _, e := range edges {
-			cp := closest2D([2]float64{cx, cz}, e[0], e[1])
-			dx, dz := cx-cp[0], cz-cp[1]
-			d := math.Hypot(dx, dz)
-			// Outward normal: edge direction rotated, oriented away from
-			// the opposite vertex.
-			ex, ez := e[1][0]-e[0][0], e[1][1]-e[0][1]
-			nx, nz := -ez, ex
-			ox, oy := e[2][0]-cp[0], e[2][1]-cp[1]
-			if nx*ox+nz*oy > 0 {
-				nx, nz = -nx, -nz
-			}
-			_ = dx
-			_ = dz
-			if d < bestDist {
-				bestDist = d
-				bestPush = [2]float64{nx, nz}
-			}
-		}
-		nLen := math.Hypot(bestPush[0], bestPush[1])
-		if nLen == 0 {
+		// Inside the footprint on the front side: eject through the face
+		// along the front normal — Godot pushes a penetrator out the front
+		// (the m6 walk-out was ejected north through the wall), not
+		// sideways through a nearest edge.
+		d := mid.Sub(tr.v[0]).Dot(front)
+		pen := CapsuleRadius - d
+		if pen <= 0 {
 			return Vec3{}, false
 		}
-		pen := bestDist + CapsuleRadius
-		return Vec3{bestPush[0] / nLen * pen, 0, bestPush[1] / nLen * pen}, true
+		return frontH.Scale(pen), true
 	}
-	// Outside: push out of the nearest edge if the circle touches it.
+	// Outside: contact detection via the NEAREST EDGE, but the push
+	// DIRECTION is the triangle's FACE front (horizontal part), which is
+	// tessellation-independent; a nearest-edge normal on a tessellated
+	// wall picks diagonal edges and pins bodies instead of sliding them
+	// along the wall (m6: the flee pressed at x3.65 with no northward
+	// slide). The front-side gate above already guarantees the center is
+	// on the colliding face, so no side flip is needed here.
 	var bestDist float64 = math.Inf(1)
-	var bestDelta [2]float64
-	edges := [][2][2]float64{{{a[0], a[1]}, {b[0], b[1]}}, {{b[0], b[1]}, {c[0], c[1]}}, {{c[0], c[1]}, {a[0], a[1]}}}
+	edges := [][3][2]float64{
+		{{a[0], a[1]}, {b[0], b[1]}, c},
+		{{b[0], b[1]}, {c[0], c[1]}, a},
+		{{c[0], c[1]}, {a[0], a[1]}, b},
+	}
 	for _, e := range edges {
 		cp := closest2D([2]float64{cx, cz}, e[0], e[1])
 		dx, dz := cx-cp[0], cz-cp[1]
 		d := math.Hypot(dx, dz)
 		if d < bestDist {
 			bestDist = d
-			bestDelta = [2]float64{dx, dz}
 		}
 	}
-	if bestDist >= CapsuleRadius || bestDist == 0 {
+	if bestDist >= CapsuleRadius {
 		return Vec3{}, false
 	}
-	push := (CapsuleRadius - bestDist) / bestDist
-	return Vec3{bestDelta[0] * push, 0, bestDelta[1] * push}, true
+	pen := CapsuleRadius - bestDist
+	if pen <= 0 {
+		return Vec3{}, false
+	}
+	return frontH.Scale(pen), true
+}
+
+// pointInTriangleEroded is pointInTriangle with a margin: a sight sample
+// must be at least margin inside every edge to count as crossing the wall.
+// Sight lines that graze a wall's corner (the m5 fight at the keep's SW
+// corner, within cm of the edge) are not treated as blocked, while samples
+// deep inside the door frame or the keep still are.
+func pointInTriangleEroded(p, a, b, c [2]float64, margin float64) bool {
+	if !pointInTriangle(p, a, b, c) {
+		return false
+	}
+	d1 := closest2D(p, a, b)
+	d2 := closest2D(p, b, c)
+	d3 := closest2D(p, c, a)
+	dist := func(cp [2]float64) float64 {
+		dx, dz := p[0]-cp[0], p[1]-cp[1]
+		return math.Hypot(dx, dz)
+	}
+	m := dist(d1)
+	if d := dist(d2); d < m {
+		m = d
+	}
+	if d := dist(d3); d < m {
+		m = d
+	}
+	return m >= margin
 }
 
 // pointInTriangle: same-side barycentric test in XZ.

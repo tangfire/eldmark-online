@@ -205,3 +205,67 @@ func TestCollisionRouteParityWithGodot(t *testing.T) {
 		})
 	}
 }
+
+// TestKeepWallsOneSided pins the original scene's one-sided keep — the
+// ConcavePolygonShape3D behaves with backface_collision=false and outward
+// faces. The Godot route probes (headless run_collision_route variant,
+// 2026-12-17) show all four walls BLOCK an outside approach at ≈4.89 m and
+// PASS an inside exit: the spawn at (0,-4) walks out through the north
+// wall instead of being pinned inside the tower. Go must do the same or
+// the m6 attacker can never reach the bandit post outside.
+func TestKeepWallsOneSided(t *testing.T) {
+	arena, err := VadoArena()
+	if err != nil {
+		t.Fatal(err)
+	}
+	walk := func(start Vec3, yaw uint16) Vec3 {
+		w := NewWorld(arena)
+		p := w.SpawnPlayer("OneSided", start, 0, 1)
+		for tick := uint32(1); tick <= 180; tick++ {
+			w.Step(tick, map[uint16]Input{p.NetID: {Tick: tick, MoveY: 127, Yaw: yaw}})
+		}
+		return w.entities[p.NetID].Char.Pos
+	}
+	cases := []struct {
+		name        string
+		start       Vec3
+		yaw         uint16
+		wantBlocked bool
+		want        float64 // blocked coordinate, or the far-side threshold
+		axis        byte
+	}{
+		// Outside approaches stop at the outer face (Godot:4.8925).
+		{"outside_north", Vec3{0, 10.2, -6}, 32768, true, -4.89, 'z'},
+		{"outside_south", Vec3{0, 10.2, 6}, 0, true, 4.89, 'z'},
+		{"outside_west", Vec3{-6, 10.2, -3}, 49152, true, -4.89, 'x'},
+		{"outside_east", Vec3{6, 10.2, 0}, 16384, true, 4.89, 'x'},
+		// Inside exits pass clean through (Godot: -18.07 /18.07 / -18.07 /
+		//6.55 — the east exit stops at the campfire cylinder at x8).
+		{"inside_exit_north", Vec3{0, 10.2, -3.85}, 0, false, -5.5, 'z'},
+		{"inside_exit_south", Vec3{0, 10.2, 3}, 32768, false, 5.5, 'z'},
+		{"inside_exit_west", Vec3{-3, 10.2, -3}, 16384, false, -5.5, 'x'},
+		{"inside_exit_east", Vec3{3, 10.2, 0}, 49152, false, 5.5, 'x'},
+	}
+	for _, tc := range cases {
+		end := walk(tc.start, tc.yaw)
+		got := end.X
+		if tc.axis == 'z' {
+			got = end.Z
+		}
+		if tc.wantBlocked {
+			if math.Abs(got-tc.want) > 0.1 {
+				t.Errorf("%s: stopped at %.3f, want ≈%.2f (outside approach must block)",
+					tc.name, got, tc.want)
+			}
+			continue
+		}
+		passed := got < tc.want // thresholds are signed: -5.5 north/west,5.5 south/east
+		if tc.want > 0 {
+			passed = got > tc.want
+		}
+		if !passed {
+			t.Errorf("%s: ended at %.3f, want beyond %.1f (inside exit must pass the wall)",
+				tc.name, got, tc.want)
+		}
+	}
+}
