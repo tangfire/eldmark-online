@@ -85,6 +85,8 @@ var _zone_switch_state_match: bool = false
 var _zone_switch_rollback: bool = false
 var _zone_switch_combat: bool = false
 var _zone_switch_peer: bool = false
+var _zone_switch_ramp: bool = false
+var _zone_switch_ramp_seen: bool = false
 ## The transport whose packet_received currently feeds _on_packet (swapped on
 ## reconnect and on a zone switch).
 var _observed_transport: NetTransport = null
@@ -198,7 +200,8 @@ func _on_packet(_peer_id: int, bytes: PackedByteArray) -> void:
 					_dummy_pos = record.position
 					_have_dummy_pos = true
 				if record.net_id == _peer_net_id and _peer_net_id != 0:
-					_peer_positions.append({"x": record.position.x, "z": record.position.z})
+					_peer_positions.append({"x": record.position.x, "y": record.position.y,
+						"z": record.position.z})
 				elif record.net_id == _npc_net_id:
 					_npc_positions.append({"x": record.position.x, "z": record.position.z})
 				elif _peer_net_id == 0 and _spawn_names.has(record.net_id) 						and not NON_PLAYER_SPAWNS.has(String(_spawn_names[record.net_id])):
@@ -450,6 +453,18 @@ func _run_fortress_phase() -> bool:
 	# The circle only opens when the garrison captain falls: approach from
 	# 1.5 m north of the spawn (>=16.2 m from the bandit post, see the
 	# constants) and cut it down (the passive garrison stands still).
+	# The circle sits west of the keep: direct steering from the east
+	# courtyard pins against the keep's east wall — once z aligns with the
+	# target the aim goes due-west and cancels into the face (the same
+	# perpendicular pin as the flee). Waypoint north of the tower and
+	# approach along the west side; from inside the keep the first legs
+	# pass out through the one-sided walls like the original scene.
+	if not await _walk_to(Vector3(6, 10.2, -6.3), 1.0, 25.0):
+		_errors.append("no rodeó la torre (punto norte)")
+		return false
+	if not await _walk_to(Vector3(-6, 10.2, -6.3), 1.0, 30.0):
+		_errors.append("no rodeó la torre (travesía norte)")
+		return false
 	var captain_spot: Vector3 = center + Vector3(0, 0, 1.5)
 	if not await _walk_to(captain_spot, 0.5, 25.0):
 		_errors.append("no llegó al capitán del fuerte")
@@ -516,14 +531,28 @@ func _run_npc_phase() -> bool:
 		_errors.append("sin personaje local en la fase NPC")
 		return false
 
-	# Walk toward the post until the bandit hits us (or we are in melee).
-	if rig != null:
-		rig.set_look(_aim(ch.global_position, NPC_POST), 0.0)
+	# Walk toward the post until the bandit hits us (or we are in melee),
+	# re-aiming every frame: a single fixed look drifts into the keep's
+	# south wall on deflection and traps the runner inside the tower
+	# footprint (M6-1B), while per-frame re-aim keeps converging on the
+	# post the way _walk_to does.
 	Input.action_press("move_forward")
-	var got_hit: bool = await _wait_until(
-			func() -> bool: return _own_health_min < 100, 8.0)
+	var approach_deadline: float = Time.get_ticks_msec() / 1000.0 + 8.0
+	var got_hit: bool = false
+	while not got_hit and Time.get_ticks_msec() / 1000.0 < approach_deadline:
+		var approach_ch: Node = _local_character()
+		if approach_ch == null:
+			break
+		if rig != null:
+			rig.set_look(_aim(approach_ch.global_position, NPC_POST), 0.0)
+		if _own_health_min < 100:
+			got_hit = true
+			break
+		await get_tree().process_frame
 	Input.action_release("move_forward")
 	_npc_hit_taken = got_hit
+	print("[E2E] npc aggro: bandit_dist_post=%.2f attacker=%s health=%d" % [
+			_last_npc_pos().distance_to(NPC_POST), str(ch.global_position), _own_health_min])
 	if not got_hit:
 		_errors.append("el NPC no nos golpeó (salud mínima %d)" % _own_health_min)
 	await _shot("05_npc_hit.png")
@@ -535,21 +564,49 @@ func _run_npc_phase() -> bool:
 	# walk-back proves the return-to-post behavior (bounded retries).
 	var returned: bool = false
 	for attempt: int in 3:
-		if rig != null:
-			rig.set_look(_aim(ch.global_position, Vector3(14, 10.2, 14)), 0.0)
-		Input.action_press("move_forward")
-		await get_tree().create_timer(5.0).timeout
-		Input.action_release("move_forward")
-		await get_tree().create_timer(0.3).timeout
+		# Flee due east staying SOUTH of the keep's wall (z > -4.55): a
+		# (14,14) or (19,-12) aim clips the keep's footprint and traps the
+		# runner against its walls, while this line exits east along the
+		# courtyard, slides around the east palisade end and lands35 m from
+		# the bandit post — past the32 m leash.
+		# Two legs: a due-east aim has no tangential velocity against the
+		# keep's east wall and pins (re-aim cannot slide what it does not
+		# approach obliquely), so first escape north-east past the wall's
+		# end, then run east to the35 m ring.
+		var flee_legs := [Vector3(6, 10.2, -7), Vector3(19, 10.2, -2)]
+		for leg: Vector3 in flee_legs:
+			Input.action_press("move_forward")
+			var flee_deadline: float = Time.get_ticks_msec() / 1000.0 + 4.0
+			while Time.get_ticks_msec() / 1000.0 < flee_deadline:
+				var flee_ch: Node = _local_character()
+				if flee_ch == null:
+					break
+				if rig != null:
+					rig.set_look(_aim(flee_ch.global_position, leg), 0.0)
+				await get_tree().process_frame
+			Input.action_release("move_forward")
+			await get_tree().create_timer(0.2).timeout
 		returned = await _wait_until(
 				func() -> bool: return _last_npc_pos().distance_to(NPC_POST) < 3.0, 10.0)
+		print("[E2E] npc round %d: returned=%s bandit_dist_post=%.2f bandit=%s attacker=%s" % [
+				attempt, str(returned), _last_npc_pos().distance_to(NPC_POST),
+				str(_last_npc_pos()), str(ch.global_position)])
 		if returned or attempt == 2:
 			break
 		if rig != null:
 			rig.set_look(_aim(ch.global_position, _last_npc_pos()), 0.0)
 		Input.action_press("move_forward")
+		# Pull it off its rest, but stay out of melee: stop at10 m (inside
+		# its16 m vision) OR as soon as it MOVES — moving means either the
+		# re-aggro landed (it chases and we flee past its leash) or it was
+		# already walking home. A resting bandit can also face away from
+		# us (140 degree cone), which the movement check tolerates: the
+		# next round approaches from a different angle. Walking into melee
+		# range let the90-damage swings kill the retry runner mid-loop.
+		var bandit_at_approach: float = _last_npc_pos().distance_to(NPC_POST)
 		await _wait_until(
-				func() -> bool: return ch.global_position.distance_to(_last_npc_pos()) < 14.0,
+				func() -> bool:
+					return ch.global_position.distance_to(_last_npc_pos()) < 10.0 						or absf(_last_npc_pos().distance_to(NPC_POST) - bandit_at_approach) >0.5,
 				8.0)
 		Input.action_release("move_forward")
 		await get_tree().create_timer(1.2).timeout
@@ -619,6 +676,10 @@ func _walk_to(target: Vector3, stop_dist: float, timeout_s: float) -> bool:
 			rig.set_look(_aim(pos, target), 0.0)
 		await get_tree().process_frame
 	Input.action_release("move_forward")
+	var stuck: Node = _local_character()
+	if stuck != null:
+		print("[E2E] walk_to failed: target=%s stop=%.2f pos=%s" % [
+				str(target), stop_dist, str(stuck.global_position)])
 	return false
 
 
@@ -854,11 +915,30 @@ func _run_zone_switch_phase(do_combat: bool) -> bool:
 	# zone B (the A transport was detached there), and the peer may have
 	# arrived in our join backlog — wiping it would wait for a SPAWN that
 	# never repeats.
-	if not await _wait_until(func() -> bool: return _peer_net_id != 0,
-			SWITCH_PEER_TIMEOUT_S):
-		_errors.append("el compañero nunca llegó a la zona destino")
+	var peer_ready := func() -> bool:
+		if _peer_net_id == 0:
+			return false
+		if do_combat:
+			return true
+		# The observer additionally waits for the attacker's ramp climb
+		# (phase C): the attacker climbs before its own peer wait, so this
+		# terminates — and the report can only be written with the climb
+		# already visible in the peer snapshots.
+		for sample: Dictionary in _peer_positions:
+			if float(sample.get("y", -999.0)) >= 13.4:
+				return true
+		return false
+	if not await _wait_until(peer_ready, SWITCH_PEER_TIMEOUT_S):
+		if do_combat:
+			_errors.append("el compañero nunca llegó a la zona destino")
+		else:
+			_errors.append("el compañero nunca llegó a la pasarela")
 		return false
 	_zone_switch_peer = true
+	for sample: Dictionary in _peer_positions:
+		if float(sample.get("y", -999.0)) >= 13.4:
+			_zone_switch_ramp_seen = true
+			break
 	_zone_switched = true
 	_zone_switch_target = target
 	print("[E2E] conmutación a %s completada (peer=%d)" % [target, _peer_net_id])
@@ -980,6 +1060,23 @@ func _combat_in_new_zone() -> bool:
 		_errors.append("sin combate en la zona destino tras %d pulsaciones" % bursts)
 		return false
 	_zone_switch_combat = true
+
+	# M6-1B phase C: climb the north ramp to the walkway in this zone —
+	# the server's own state must reach ~13.55 through the shared geometry
+	# query (the same floor/slide path the NPCs and the Godot client run).
+	if not await _walk_to(Vector3(7, 10.2, -8), 1.0, 20.0):
+		_errors.append("no llegó a la base de la rampa norte")
+		return false
+	if not await _walk_to(Vector3(7, 13.55, -18.5), 0.6, 30.0):
+		_errors.append("no subió a la pasarela por la rampa norte")
+		return false
+	var ramp_ch = _local_character()
+	var ramp_y: float = ramp_ch.global_position.y if ramp_ch != null else 0.0
+	if ramp_y <13.4:
+		_errors.append("altura tras la rampa = %.3f, esperada ~13.55" % ramp_y)
+		return false
+	_zone_switch_ramp = true
+	print("[E2E] rampa norte subida: y=%.3f" % ramp_y)
 	return true
 
 
@@ -1386,6 +1483,8 @@ func _base_report() -> Dictionary:
 		"zone_switch_rollback": _zone_switch_rollback,
 		"zone_switch_combat": _zone_switch_combat,
 		"zone_switch_peer": _zone_switch_peer,
+		"zone_switch_ramp": _zone_switch_ramp,
+		"zone_switch_ramp_seen": _zone_switch_ramp_seen,
 	}
 
 

@@ -178,4 +178,6 @@ echo "--- observer (rc=$OBS_RC) ---"; cat "$RES/observer/report.json" 2>/dev/nul
   grep -q '"zone_switch_peer": true' "$RES/attacker/report.json" && \
   grep -q '"zone_switch_peer": true' "$RES/observer/report.json" && \
   [ -f "$RES/attacker/10_zone_switch.png" ] && \
+  grep -q '"zone_switch_ramp": true' "$RES/attacker/report.json" && \
+  grep -q '"zone_switch_ramp_seen": true' "$RES/observer/report.json" && \
   [ -f "$RES/observer/10_zone_switch.png" ]
