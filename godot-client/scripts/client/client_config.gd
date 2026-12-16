@@ -148,6 +148,10 @@ var device_id: String = ""
 var auto_enter: bool = false
 ## true when realtime goes to the Go Dedicated Zone instead of ENet (set by --nakama).
 var use_go_zone: bool = false
+## Target zone id for the Nakama join_zone RPC (M6-1): empty = let the
+## control plane allocate the least-loaded live zone; a value pins the
+## initial join (and, after a switch, every reconnect) to that instance.
+var zone_id: String = ""
 ## On an unexpected zone disconnect, re-login through Nakama for a fresh
 ## one-time ticket and rebuild the session instead of failing
 ## ([code]--auto-reconnect[/code]).
@@ -268,6 +272,10 @@ static func from_args(args: PackedStringArray, exported: bool = false) -> Client
 	# so no --connect is required.
 	config.nakama_address = _string_option(args, "--nakama=")
 	config.device_id = _string_option(args, "--device-id=")
+	# M6-1: optional target zone for join_zone (empty = control-plane
+	# allocation). --zone= already exists for the local/sandbox modes; the
+	# Nakama path only reads it when a control plane is configured.
+	config.zone_id = _string_option(args, "--zone=")
 	config.e2e_role = _string_option(args, "--e2e=").to_lower()
 	config.e2e_report = _string_option(args, "--e2e-report=")
 	config.e2e_shots = _string_option(args, "--e2e-shots=")

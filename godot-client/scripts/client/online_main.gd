@@ -127,6 +127,15 @@ var _local_deadline_msec: int = 0
 var _was_welcomed: bool = false
 var _controller: LocalPlayerController = null
 var _entities: Node3D = null
+# M6-1 zone switch: the previous zone's session stays alive (no LEAVE yet)
+# until the new zone has welcomed and spawned us; then it is torn down.
+var _old_transport: NetTransport = null
+var _old_client: NetClient = null
+var _old_controller: LocalPlayerController = null
+var _old_entities: Node3D = null
+var _switching: bool = false
+var _zone_switch_error: String = ""
+var _switch_prev_config: Dictionary = {}
 var _world: Node3D = null
 var _camera_rig: CameraRig = null
 var _hud: HUD = null
@@ -135,6 +144,7 @@ var _interaction_ui: Array[Node] = []
 var _net_debug: NetDebugOverlay = null
 var _brain: BotBrain = null
 var _loading_path: String = ""
+var _loaded_path: String = ""
 var _zone_id: String = ""
 var _ui_root: UIRoot = null
 # true from the WELCOME on: the connection was good, so losing it is a lost session and not a failed connection.
@@ -509,6 +519,139 @@ func _free_session_nodes() -> void:
 	_entities = null
 
 
+# --- Zone switch (M6-1) --------------------------------------------------------------------------
+
+## Builds the target zone's session while the old one is still connected: the
+## LEAVE to the old zone goes out only after the new zone has welcomed and
+## spawned us (docs requirement4's order: ticket → AUTH → WELCOME/spawn → LEAVE).
+## Returns "" when the new session is under way, or a reason string.
+func begin_zone_switch(host: String, port: int, ticket: PackedByteArray, zone_id: String) -> String:
+	if _switching:
+		return "conmutación ya en curso"
+	if _client == null or not is_instance_valid(_client) \
+			or _client.get_state() != NetClient.State.IN_WORLD:
+		return "no hay sesión activa para conmutar"
+	_switching = true
+	_zone_switch_error = ""
+	# Stash the old session; it keeps running (no LEAVE yet) but its signals
+	# are detached so its events cannot drive the new session's UI.
+	_old_client = _client
+	_old_transport = _transport
+	_old_controller = _controller
+	_old_entities = _entities
+	_old_client.welcomed.disconnect(_on_welcomed)
+	_old_client.rejected.disconnect(_on_rejected)
+	_old_client.local_spawned.disconnect(_on_local_spawned)
+	_old_client.disconnected.disconnect(_on_disconnected)
+	_old_client.notice_received.disconnect(_on_notice)
+	# Free the node names for the new session.
+	_old_client.name = "OldNetClient"
+	_old_transport.name = "OldNetTransport"
+	_old_controller.name = "OldLocalPlayerController"
+	_old_entities.name = "OldEntities"
+	# Stash the config so an aborted switch restores the previous zone
+	# (auto-reconnect must return to where the session actually lives).
+	_switch_prev_config = {"address": config.address, "port": config.port,
+			"ticket": config.ticket, "zone_id": config.zone_id}
+	# The config now describes the target zone (reconnects must return there).
+	config.address = host
+	config.port = port
+	config.ticket = ticket
+	config.use_go_zone = true
+	config.zone_id = zone_id
+	_was_welcomed = false
+	_in_session = false
+	_leaving = false
+	_create_session_nodes()
+	_start_client()
+	print("[Eldmark] Conmutación a %s (%s:%d) iniciada" % [zone_id, host, port])
+	return ""
+
+
+## Success path: the new zone already spawned us, so the old zone may be
+## LEAVEd and its presentation torn down (the new spawn rebuilds it).
+func _finish_zone_switch() -> void:
+	_switching = false
+	if _old_client == null:
+		return
+	# Presentation bound to the old session dies with it; the code below
+	# (this caller) recreates camera/HUD/debug for the new character.
+	for node: Node in [_net_debug, _hud, _camera_rig]:
+		if is_instance_valid(node):
+			if node.get_parent() != null:
+				node.get_parent().remove_child(node)
+			node.free()
+	_net_debug = null
+	_hud = null
+	_camera_rig = null
+	_free_interaction()
+	if _ui_root != null:
+		_ui_root.end_session()
+	# LEAVE the old zone NOW (requirement4: only after the new spawn).
+	var oc := _old_client
+	oc.disconnected.connect(func(_text: String): _free_old_session(), CONNECT_ONE_SHOT)
+	if oc.get_state() == NetClient.State.IN_WORLD \
+			or oc.get_state() == NetClient.State.WELCOMED \
+			or oc.get_state() == NetClient.State.READY_SENT:
+		oc.leave()
+	# Fallback if the flush never completes.
+	get_tree().create_timer(2.0).timeout.connect(_free_old_session)
+
+
+## Frees the stashed old session (idempotent; deferred until the LEAVE flushed).
+func _free_old_session() -> void:
+	for node: Node in [_old_client, _old_transport, _old_controller, _old_entities]:
+		if is_instance_valid(node):
+			if node.get_parent() == self:
+				remove_child(node)
+			node.free()
+	_old_client = null
+	_old_transport = null
+	_old_controller = null
+	_old_entities = null
+	print("[Eldmark] Sesión anterior liberada")
+
+
+## Failure path: the target zone refused us or never spawned — drop the new
+## session and restore the old one, which was never LEAVEd (no duplicate
+## entity: only the old zone still holds the character).
+func _abort_zone_switch(reason: String) -> void:
+	if not _switching:
+		return
+	_switching = false
+	_zone_switch_error = reason
+	push_warning("[Eldmark] Conmutación abortada: %s" % reason)
+	_free_session_nodes() # the failed NEW session
+	_client = _old_client
+	_transport = _old_transport
+	_controller = _old_controller
+	_entities = _old_entities
+	_old_client = null
+	_old_transport = null
+	_old_controller = null
+	_old_entities = null
+	# Restore the previous zone's config and node names.
+	if not _switch_prev_config.is_empty():
+		config.address = _switch_prev_config["address"]
+		config.port = _switch_prev_config["port"]
+		config.ticket = _switch_prev_config["ticket"]
+		config.zone_id = _switch_prev_config["zone_id"]
+		_switch_prev_config = {}
+	if _client != null and is_instance_valid(_client):
+		_client.name = "NetClient"
+		_transport.name = "NetTransport"
+		_controller.name = "LocalPlayerController"
+		_entities.name = "Entities"
+		_client.welcomed.connect(_on_welcomed)
+		_client.rejected.connect(_on_rejected)
+		_client.local_spawned.connect(_on_local_spawned)
+		_client.disconnected.connect(_on_disconnected)
+		_client.notice_received.connect(_on_notice)
+		_was_welcomed = true
+		_in_session = true
+		print("[Eldmark] Sesión anterior restaurada tras fallo de conmutación")
+
+
 # --- Local server -----------------------------------------------------------------------------
 
 # LOCAL mode: reuses the server described by the lock file if its process is still alive and, if
@@ -621,6 +764,12 @@ func _on_welcomed(welcome: NetMessages.Welcome) -> void:
 		_client.leave()
 		return
 	print("[Eldmark] Conectado. Zona del servidor: %s (%s)" % [welcome.zone_id, path])
+	# M6-1: during a zone switch both instances serve the same scene, so the
+	# loaded world is reused: arm the new session directly (no reload).
+	if _switching and _world != null and path == _loaded_path:
+		_client.get_fortress_view().set_zone(_world)
+		_client.notify_zone_ready(_entities)
+		return
 	var error: Error = ResourceLoader.load_threaded_request(path, "PackedScene")
 	if error != OK:
 		_fail("No se pudo empezar a cargar la zona «%s» (%s)" % [welcome.zone_id,
@@ -640,6 +789,7 @@ func _enter_zone(path: String) -> void:
 		_fail("No se pudo cargar la zona «%s»" % _zone_id)
 		_client.leave()
 		return
+	_loaded_path = path
 	if not _can_enter_zone():
 		# The session ended while the zone was loading (shutdown, kick, timeout): the notice is the only thing on screen.
 		_world.free()
@@ -684,6 +834,14 @@ func _force_full_terrain_collision(root: Node) -> void:
 
 
 func _on_rejected(result: int, text: String) -> void:
+	# M6-1: a refusal during a switch means the target zone said no — drop
+	# the new session and restore the old one (still connected, never LEAVEd).
+	# Deferred: the failing node cannot be freed inside its own signal.
+	if _switching:
+		if text.is_empty():
+			text = NetProtocol.result_text(result)
+		call_deferred("_abort_zone_switch", "rechazo en la zona destino (%d): %s" % [result, text])
+		return
 	_was_welcomed = true
 	# Without text from the server, the one this client knows for the reason (also that of REJECT 9).
 	if text.is_empty():
@@ -695,6 +853,12 @@ func _on_rejected(result: int, text: String) -> void:
 
 
 func _on_disconnected(text: String) -> void:
+	# M6-1: the target session died mid-switch (before its spawn) — restore
+	# the old session instead of treating it as a lost world session.
+	# Deferred: the failing node cannot be freed inside its own signal.
+	if _switching:
+		call_deferred("_abort_zone_switch", "desconexión en la zona destino: %s" % text)
+		return
 	if _quitting:
 		return
 	if _finishing:
@@ -736,6 +900,10 @@ func _on_notice(code: int, block: NetMessages.MessageBlock) -> void:
 func _on_local_spawned(character: PlayerCharacter) -> void:
 	_reconnect_attempts = 0
 	_hide_loading()
+	# M6-1: the new zone spawned us — only now may the old zone be LEAVEd
+	# and its presentation torn down (this call rebuilds it below).
+	if _switching:
+		_finish_zone_switch()
 	print("[Eldmark] Aparición en %s (net_id %d, tick %d, RTT %d ticks)" % [
 		character.global_position, _client.get_net_id(), _client.get_spawn_tick(),
 		_client.get_rtt_ticks(),
@@ -936,6 +1104,12 @@ func _teardown_session() -> void:
 	_loading_path = ""
 	set_process(false)
 	_free_interaction()
+	# M6-1: a teardown during/after a switch also drops the stashed old session.
+	_switching = false
+	_zone_switch_error = ""
+	_switch_prev_config = {}
+	if _old_client != null:
+		_free_old_session()
 	if _ui_root != null:
 		_ui_root.end_session()
 	for node: Node in [_net_debug, _hud, _camera_rig, _world]:

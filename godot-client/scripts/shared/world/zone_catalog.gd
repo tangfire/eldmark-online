@@ -10,6 +10,15 @@ extends RefCounted
 
 const PATH: String = "res://data/world/world.tres"
 
+## M6-1: two local zone instances (vado_gris_a / vado_gris_b) share the base
+## zone's definition — same map, same rules, different server processes. The
+## wire zone_id keeps the instance suffix (tickets and WELCOME carry it), so
+## every catalog lookup resolves through this alias.
+const INSTANCE_ALIAS: Dictionary = {
+	&"vado_gris_a": &"vado_gris",
+	&"vado_gris_b": &"vado_gris",
+}
+
 static var _world: WorldDefinition = null
 static var _by_id: Dictionary = {}
 
@@ -33,10 +42,14 @@ static func reset() -> void:
 	_by_id.clear()
 
 
-## The definition of [param zone_id], or null.
+## The definition of [param zone_id], or null. Zone instances resolve to
+## their base zone (see [member INSTANCE_ALIAS]).
 static func zone(zone_id: StringName) -> ZoneDefinition:
 	world()
-	return _by_id.get(zone_id, null)
+	var found: Variant = _by_id.get(zone_id, null)
+	if found == null:
+		found = _by_id.get(INSTANCE_ALIAS.get(zone_id, &""), null)
+	return found as ZoneDefinition
 
 
 ## true if the world lists [param zone_id] (planned or not).

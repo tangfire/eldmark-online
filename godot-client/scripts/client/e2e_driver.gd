@@ -19,6 +19,13 @@ const PEER_SPAWN_TIMEOUT_S: float = 20.0
 ## Budget for the forced-drop reconnect: 4 s NetClient silence watchdog +
 ## Nakama re-login + fresh ticket + respawn.
 const RECONNECT_TIMEOUT_S: float = 25.0
+# M6-1 zone switch: the rollback probes (a rejected ticket is immediate, an
+# unreachable endpoint dies on the transport's 10 s AUTH deadline), the new
+# zone's world entry, and the peer landing in the destination zone.
+const SWITCH_TIMEOUT_S: float = 20.0
+const PROBE_REJECT_TIMEOUT_S: float = 10.0
+const PROBE_NET_TIMEOUT_S: float = 16.0
+const SWITCH_PEER_TIMEOUT_S: float = 60.0
 
 var _config: ClientConfig
 var _online: Node
@@ -70,6 +77,17 @@ var _quest_accepted: bool = false
 var _quest_prereq_denied: bool = false
 var _quest_claimed: bool = false
 var _quest_xp: int = 0
+## M6-1 multi-zone handoff (both roles).
+var _handoff_dup: bool = false
+var _zone_switched: bool = false
+var _zone_switch_target: String = ""
+var _zone_switch_state_match: bool = false
+var _zone_switch_rollback: bool = false
+var _zone_switch_combat: bool = false
+var _zone_switch_peer: bool = false
+## The transport whose packet_received currently feeds _on_packet (swapped on
+## reconnect and on a zone switch).
+var _observed_transport: NetTransport = null
 ## Choreography anchors. The bandit post (-14,-14) has a16 m perception
 ## radius: every position the attacker holds stays at least16.2 m from it
 ## (the kill spot is1.5 m north of the captain), and the passive garrison
@@ -90,7 +108,7 @@ func begin(config: ClientConfig, online_main: Node) -> void:
 	# packet or a spawn silence must rejoin through Nakama, not fail the run.
 	config.auto_reconnect = true
 	_client = online_main._client
-	_client._transport.packet_received.connect(_on_packet)
+	_rebind_packet_observation()
 	match _config.e2e_role:
 		"attacker":
 			_run_attacker()
@@ -102,6 +120,19 @@ func begin(config: ClientConfig, online_main: Node) -> void:
 
 
 # --- packet observation ------------------------------------------------------------------
+
+## Moves the wire observation to the current session's transport (initial bind,
+## after an auto-reconnect rebuild and after a M6-1 zone switch). The previous
+## transport, if still alive, stops feeding _on_packet.
+func _rebind_packet_observation() -> void:
+	if _observed_transport != null and is_instance_valid(_observed_transport) \
+			and _observed_transport.packet_received.is_connected(_on_packet):
+		_observed_transport.packet_received.disconnect(_on_packet)
+	_client = _online._client
+	_observed_transport = _online._transport
+	if _observed_transport != null and is_instance_valid(_observed_transport) \
+			and not _observed_transport.packet_received.is_connected(_on_packet):
+		_observed_transport.packet_received.connect(_on_packet)
 
 func _on_packet(_peer_id: int, bytes: PackedByteArray) -> void:
 	if bytes.is_empty():
@@ -258,6 +289,16 @@ func _run_attacker() -> void:
 	# cursor-blocked attack button. Grab focus and recapture for the E2E.
 	_force_combat_cursor()
 
+	# The observer must be in the world before we draw blood: its dummy
+	# check samples the health bar, and under the M6-1 join-order gate it
+	# boots after our spawn (its single sample would otherwise miss the hit
+	# and the dummy's5 s regen).
+	if not await _wait_until(func() -> bool: return _peer_net_id != 0,
+			PEER_SPAWN_TIMEOUT_S):
+		_errors.append("el compañero no apareció antes del combate")
+		_finish(1)
+		return
+
 	# Walk up to the dummy (the zone's second spawn point is far from it).
 	# Under impairment the dummy's SPAWN event can arrive a beat late: wait
 	# briefly for it or for the snapshot fallback to fill the position.
@@ -266,6 +307,12 @@ func _run_attacker() -> void:
 	if _have_dummy_pos:
 		var ch0: Node = _local_character()
 		if ch0 != null:
+			# Aim explicitly: the peer-wait above can idle long enough for a
+			# focus flap to drift the camera off the dummy line, and the walk
+			# goes wherever the rig currently faces.
+			var rig0 = _combat_rig()
+			if rig0 != null:
+				rig0.set_look(_aim(ch0.global_position, _dummy_pos), 0.0)
 			Input.action_press("move_forward")
 			var walk_deadline: float = Time.get_ticks_msec() / 1000.0 + 3.0
 			while ch0.global_position.distance_to(_dummy_pos) > 2.2 					and Time.get_ticks_msec() / 1000.0 < walk_deadline:
@@ -282,6 +329,10 @@ func _run_attacker() -> void:
 	while _hits.is_empty() and bursts < 3:
 		bursts += 1
 		_force_combat_cursor()
+		var chA: Node = _local_character()
+		var rigA = _combat_rig()
+		if chA != null and rigA != null:
+			rigA.set_look(_aim(chA.global_position, _dummy_pos), 0.0)
 		Input.action_press("primary_attack")
 		await get_tree().create_timer(0.1).timeout
 		_force_combat_cursor()
@@ -353,6 +404,14 @@ func _run_attacker() -> void:
 	# watchdog notice, and let OnlineMain re-run NakamaFlow.join for a fresh
 	# one-time ticket and rebuild the session.
 	if not await _run_reconnect_phase():
+		_finish(1)
+		return
+
+	# M6-1: switch to the second zone through the control plane. handoff_save
+	# (twice, same id → duplicate receipt), get_zones, join_zone(target),
+	# begin_zone_switch, rollback probes, and the LEAVE to the old zone only
+	# after the new spawn has landed.
+	if not await _run_zone_switch_phase(true):
 		_finish(1)
 		return
 
@@ -470,17 +529,33 @@ func _run_npc_phase() -> bool:
 	await _shot("05_npc_hit.png")
 
 	# Retreat to the opposite corner: >32 m from the post triggers the leash.
-	if rig != null:
-		rig.set_look(_aim(ch.global_position, Vector3(14, 10.2, 14)), 0.0)
-	Input.action_press("move_forward")
-	await get_tree().create_timer(5.0).timeout
-	Input.action_release("move_forward")
-	await get_tree().create_timer(0.3).timeout
-
-	_npc_returned = await _wait_until(
-			func() -> bool: return _last_npc_pos().distance_to(NPC_POST) < 3.0, 10.0)
+	# If the fight ended inside the NPC's PostRadius disc it just rests there
+	# (never walks home), so a failed round-trip closes back onto its actual
+	# position to pull it out again and flees once more: only a full leash
+	# walk-back proves the return-to-post behavior (bounded retries).
+	var returned: bool = false
+	for attempt: int in 3:
+		if rig != null:
+			rig.set_look(_aim(ch.global_position, Vector3(14, 10.2, 14)), 0.0)
+		Input.action_press("move_forward")
+		await get_tree().create_timer(5.0).timeout
+		Input.action_release("move_forward")
+		await get_tree().create_timer(0.3).timeout
+		returned = await _wait_until(
+				func() -> bool: return _last_npc_pos().distance_to(NPC_POST) < 3.0, 10.0)
+		if returned or attempt == 2:
+			break
+		if rig != null:
+			rig.set_look(_aim(ch.global_position, _last_npc_pos()), 0.0)
+		Input.action_press("move_forward")
+		await _wait_until(
+				func() -> bool: return ch.global_position.distance_to(_last_npc_pos()) < 14.0,
+				8.0)
+		Input.action_release("move_forward")
+		await get_tree().create_timer(1.2).timeout
 	await _shot("06_npc_return.png")
-	if not _npc_returned:
+	_npc_returned = returned
+	if not returned:
 		_errors.append("el NPC no regresó a su puesto tras la correa")
 	return _errors.is_empty()
 
@@ -604,8 +679,7 @@ func _run_reconnect_phase() -> bool:
 		if is_instance_valid(current) and current.get_instance_id() != old_id \
 				and current.get_instance_id() != bound_id:
 			bound_id = current.get_instance_id()
-			_client = current
-			_client._transport.packet_received.connect(_on_packet)
+			_rebind_packet_observation()
 			print("[E2E] rebind al cliente de reconexión %d" % bound_id)
 		if bound_id != 0 and is_instance_valid(_client) \
 				and _client._state == NetClient.State.IN_WORLD:
@@ -635,6 +709,280 @@ func _run_reconnect_phase() -> bool:
 	return _errors.is_empty()
 
 
+## M6-1 acceptance: move this session from the current zone to another live
+## one through the control plane, in the mandated order — handoff_save twice
+## (same save_id → duplicate receipt with the identical snapshot), get_zones,
+## join_zone(target), begin_zone_switch, and the old zone only gets its LEAVE
+## once the new spawn has landed (OnlineMain sends it from _on_local_spawned).
+## Two doomed switches (rejected ticket, unreachable endpoint) run first and
+## must roll back to this exact session. do_combat adds the post-switch
+## movement/attack proof (attacker role only).
+func _run_zone_switch_phase(do_combat: bool) -> bool:
+	var character_id: String = "char-" + _config.display_name
+	#1. The save barrier: same save_id twice → duplicate=true and the same
+	# authoritative snapshot both times (client never submits state values).
+	var save_id: String = "ho-" + str(Time.get_ticks_usec())
+	var payload: Dictionary = {"character_id": character_id, "save_id": save_id,
+			"from_zone": str(_online._zone_id)}
+	var s1: Dictionary = await _rpc_quest_code("handoff_save", payload)
+	if int(s1["code"]) != 0:
+		_errors.append("handoff_save falló con código %d" % int(s1["code"]))
+		return false
+	if bool(s1["data"].get("duplicate", true)):
+		_errors.append("el primer guardado salió como duplicado")
+		return false
+	var s2: Dictionary = await _rpc_quest_code("handoff_save", payload)
+	if int(s2["code"]) != 0 or not bool(s2["data"].get("duplicate", false)):
+		_errors.append("el save_id repetido no devolvió duplicate=true")
+		return false
+	for k: String in ["level", "xp_total", "gold"]:
+		if s1["data"].get(k) != s2["data"].get(k):
+			_errors.append("recibo de guardado inestable en %s" % k)
+			return false
+	_handoff_dup = true
+	#2. Server-side state before the switch (compared after it).
+	var prof_before: Dictionary = await _profile_snapshot()
+	var quests_before: Array = await _quest_snapshot()
+	if prof_before.is_empty():
+		return false
+	#3. Pick the other live zone from the registry.
+	var zones: Dictionary = await _rpc_quest_code("get_zones", {})
+	if int(zones["code"]) != 0:
+		_errors.append("get_zones falló con código %d" % int(zones["code"]))
+		return false
+	var target: String = ""
+	var target_host: String = ""
+	var target_port: int = 0
+	for z: Dictionary in (zones["data"] as Dictionary).get("zones", []):
+		if str(z.get("zone_id", "")) != str(_online._zone_id) \
+				and str(z.get("status", "")) == "live":
+			target = str(z["zone_id"])
+			target_host = str(z.get("host", ""))
+			target_port = int(z.get("port", 0))
+			break
+	if target.is_empty():
+		# Single-zone runs (m3/m5 compatibility): no switch to attempt.
+		print("[E2E] una sola zona viva: fase de conmutación omitida")
+		return true
+	#4. One-time ticket for the target zone (character_name matters: the
+	# zone spawns by ticket name and the transport marks the own SPAWN by
+	# display-name equality — without it the ticket defaults to "Hero" and
+	# the new session never sees its own spawn).
+	var jr: Dictionary = await _rpc_quest_code("join_zone", {
+			"character_id": character_id,
+			"character_name": _config.display_name,
+			"zone_id": target})
+	if int(jr["code"]) != 0:
+		_errors.append("join_zone(%s) falló con código %d" % [target, int(jr["code"])])
+		return false
+	var jd: Dictionary = jr["data"]
+	var ticket: String = str(jd.get("ticket", ""))
+	var host: String = str(jd.get("host", target_host))
+	var port: int = int(jd.get("port", target_port))
+	if ticket.is_empty() or host.is_empty() or port <= 0 \
+			or str(jd.get("zone_id", "")) != target:
+		_errors.append("join_zone devolvió destino inválido: %s" % JSON.stringify(jd))
+		return false
+	#5. Rollback probes: a corrupted ticket (the zone must REJECT it) and an
+	# unreachable endpoint (AUTH timeout). Both must abort and restore THIS
+	# session — no half-switched state.
+	if not await _probe_switch_rollback(host, port, ticket):
+		return false
+	#6. The real switch: AUTH/WELCOME/READY/spawn on the target, and only
+	# then the old zone gets its LEAVE (OnlineMain sends it from
+	# _on_local_spawned once the new local spawn has landed).
+	var old_id: int = _online._client.get_instance_id()
+	var err: String = _online.begin_zone_switch(host, port, ticket.to_utf8_buffer(), target)
+	if err != "":
+		_errors.append("begin_zone_switch: " + err)
+		return false
+	_rebind_packet_observation()
+	_dummy_net_id = 0
+	_spawn_names.clear()
+	_peer_net_id = 0
+	var spawns_before: int = _own_spawn_count
+	var snaps_before: int = _snapshot_count
+	var deadline: float = Time.get_ticks_msec() / 1000.0 + SWITCH_TIMEOUT_S
+	var arrived := false
+	while Time.get_ticks_msec() / 1000.0 < deadline:
+		if not str(_online._zone_switch_error).is_empty():
+			_errors.append("conmutación abortada: " + str(_online._zone_switch_error))
+			_rebind_packet_observation()
+			return false
+		if is_instance_valid(_online._client) \
+				and _online._client.get_instance_id() != old_id \
+				and _online._client._state == NetClient.State.IN_WORLD \
+				and not _online._switching:
+			arrived = true
+			break
+		await get_tree().process_frame
+	if not arrived:
+		_errors.append("la nueva zona nunca llegó al mundo")
+		if _online._switching:
+			_online._abort_zone_switch("timeout del E2E")
+		_rebind_packet_observation()
+		return false
+	# The old session must be fully gone (its LEAVE flushed) — otherwise the
+	# character would exist twice.
+	if not await _wait_until(func() -> bool: return _online._old_client == null, 5.0):
+		_errors.append("la sesión antigua no se liberó tras el LEAVE")
+		return false
+	#7. We are really in the target zone with fresh state flowing.
+	if str(_online._zone_id) != target:
+		_errors.append("zona tras conmutar = %s, esperaba %s" % [
+				str(_online._zone_id), target])
+		return false
+	if _own_spawn_count <= spawns_before:
+		_errors.append("sin SPAWN propio en la zona destino")
+		return false
+	if _snapshot_count <= snaps_before + 2:
+		_errors.append("sin snapshots de la zona destino")
+		return false
+	#8. Server-side state survived: profile/quests/XP/gold/bag identical.
+	var prof_after: Dictionary = await _profile_snapshot()
+	var quests_after: Array = await _quest_snapshot()
+	if prof_after != prof_before or quests_after != quests_before:
+		_errors.append("el estado del personaje cambió durante la conmutación")
+		return false
+	_zone_switch_state_match = true
+	await _shot("10_zone_switch.png")
+	#9. Movement/combat works in the new zone (attacker role).
+	if do_combat and not await _combat_in_new_zone():
+		return false
+	#10. The other client must land in this zone too (either order). No
+	# reset here: any peer id recorded since the rebind already comes from
+	# zone B (the A transport was detached there), and the peer may have
+	# arrived in our join backlog — wiping it would wait for a SPAWN that
+	# never repeats.
+	if not await _wait_until(func() -> bool: return _peer_net_id != 0,
+			SWITCH_PEER_TIMEOUT_S):
+		_errors.append("el compañero nunca llegó a la zona destino")
+		return false
+	_zone_switch_peer = true
+	_zone_switched = true
+	_zone_switch_target = target
+	print("[E2E] conmutación a %s completada (peer=%d)" % [target, _peer_net_id])
+	return true
+
+
+## Runs the two doomed switches that prove the rollback path: the target zone
+## REJECTs a corrupted ticket, and an unreachable endpoint dies on the AUTH
+## deadline. Both must abort and leave this exact session in control.
+func _probe_switch_rollback(host: String, port: int, ticket: String) -> bool:
+	var old_id: int = _online._client.get_instance_id()
+	# (a) Corrupted ticket: flip one body character (A↔B, always different).
+	var idx: int = ticket.length() / 2
+	var original: String = ticket.substr(idx, 1)
+	var flipped: String = "A" if original != "A" else "B"
+	var bad: String = ticket.substr(0, idx) + flipped + ticket.substr(idx + 1)
+	var reason: String = await _begin_probe(host, port, bad, old_id,
+			PROBE_REJECT_TIMEOUT_S)
+	if not reason.contains("rechazo"):
+		_errors.append("la zona destino no rechazó el ticket corrupto (motivo: %s)" % reason)
+		return false
+	# (b) Unreachable endpoint: the AUTH deadline fires → connection_failed →
+	# disconnected → OnlineMain aborts the switch and restores this session.
+	reason = await _begin_probe("127.0.0.1", 9, ticket, old_id,
+			PROBE_NET_TIMEOUT_S)
+	if reason.is_empty():
+		_errors.append("el destino inalcanzable no abortó la conmutación")
+		return false
+	_zone_switch_rollback = true
+	return true
+
+
+## Starts one doomed switch and waits for OnlineMain to abort it, returning
+## the abort reason (empty on timeout). Forces the abort itself if the
+## watchdog never fires, so a stuck probe cannot wedge the run.
+func _begin_probe(host: String, port: int, ticket: String, old_id: int,
+		timeout_s: float) -> String:
+	var err: String = _online.begin_zone_switch(host, port,
+			ticket.to_utf8_buffer(), str(_online._zone_id))
+	if err != "":
+		_errors.append("begin_zone_switch(probe): " + err)
+		return ""
+	var deadline: float = Time.get_ticks_msec() / 1000.0 + timeout_s
+	while Time.get_ticks_msec() / 1000.0 < deadline:
+		if not str(_online._zone_switch_error).is_empty() and not _online._switching:
+			return str(_online._zone_switch_error)
+		await get_tree().process_frame
+	# Watchdog: force the abort (safe here: we sit at a frame boundary, not
+	# inside the probe client's signal emission).
+	_online._abort_zone_switch("timeout del probe de conmutación")
+	return str(_online._zone_switch_error)
+
+
+## Server-side profile snapshot for the pre/post switch comparison.
+func _profile_snapshot() -> Dictionary:
+	var r: Dictionary = await _rpc_quest_code("get_profile",
+			{"character_id": "char-" + _config.display_name})
+	if int(r["code"]) != 0:
+		_errors.append("get_profile falló con código %d" % int(r["code"]))
+		return {}
+	var d: Dictionary = r["data"]
+	return {"level": int(d.get("level", -1)), "xp_total": int(d.get("xp_total", -1)),
+		"gold": int(d.get("gold", -1)), "bag_slots": int(d.get("bag_slots", -1)),
+		"items": (d.get("items", []) as Array).size()}
+
+
+## Server-side quest snapshot (sorted active/completed ids) for the same
+## comparison.
+func _quest_snapshot() -> Array:
+	var r: Dictionary = await _rpc_quest_code("get_quests",
+			{"character_id": "char-" + _config.display_name})
+	if int(r["code"]) != 0:
+		_errors.append("get_quests falló con código %d" % int(r["code"]))
+		return []
+	var out: Array = []
+	for q: Dictionary in (r["data"] as Dictionary).get("active", []):
+		out.append("a:" + str(q.get("quest_id", "")))
+	for q: Dictionary in (r["data"] as Dictionary).get("completed", []):
+		out.append("c:" + str(q.get("quest_id", "")))
+	out.sort()
+	return out
+
+
+## Post-switch combat proof (attacker role): walk to the dummy's known spot
+## (the destination serves the same map) and land a fresh hit — movement,
+## input acks and authoritative snapshots must all work in the new zone.
+func _combat_in_new_zone() -> bool:
+	if not _have_dummy_pos:
+		_errors.append("sin posición del dummy en la zona destino")
+		return false
+	var ch = _local_character()
+	if ch == null:
+		_errors.append("sin personaje local en la zona destino")
+		return false
+	var ack_before: int = int(_client._input_ack_tick)
+	Input.action_press("move_forward")
+	var deadline: float = Time.get_ticks_msec() / 1000.0 + 4.0
+	while ch.global_position.distance_to(_dummy_pos) > 2.2 \
+			and Time.get_ticks_msec() / 1000.0 < deadline:
+		await get_tree().process_frame
+	Input.action_release("move_forward")
+	await get_tree().create_timer(0.2).timeout
+	if int(_client._input_ack_tick) <= ack_before:
+		_errors.append("input ack sin avanzar tras la conmutación")
+		return false
+	var hits_before: int = _hits.size()
+	var bursts: int = 0
+	while _hits.size() <= hits_before and bursts < 4:
+		bursts += 1
+		_force_combat_cursor()
+		Input.action_press("primary_attack")
+		await get_tree().create_timer(0.1).timeout
+		_force_combat_cursor()
+		Input.action_release("primary_attack")
+		await _wait_until(func() -> bool: return _hits.size() > hits_before, 1.4)
+		if _hits.size() <= hits_before:
+			await get_tree().create_timer(0.15).timeout
+	if _hits.size() <= hits_before:
+		_errors.append("sin combate en la zona destino tras %d pulsaciones" % bursts)
+		return false
+	_zone_switch_combat = true
+	return true
+
+
 func _run_observer() -> void:
 	if not await _wait_until(_in_world, IN_WORLD_TIMEOUT_S):
 		_errors.append("nunca entró al mundo")
@@ -658,8 +1006,13 @@ func _run_observer() -> void:
 	# or waiting out the leash) and produce a false zero.
 	if _dummy_net_id == 0:
 		_errors.append("no vio el spawn del golem")
-	elif _dummy_health_q >= 255:
-		_errors.append("vida del golem nunca bajó (health_q=%d)" % _dummy_health_q)
+	else:
+		# The attacker draws blood right after our join (M6-1 join-order
+		# gate): poll for the drop instead of sampling once, so a late hit
+		# still registers before the dummy's5 s regen tops it back up.
+		await _wait_until(func() -> bool: return _dummy_health_q < 255, 12.0)
+		if _dummy_health_q >= 255:
+			_errors.append("vida del golem nunca bajó (health_q=%d)" % _dummy_health_q)
 
 	# M5 fortress acceptance: wait for the attacker's capture, contest it
 	# and break the gate while it holds the circle.
@@ -696,6 +1049,13 @@ func _run_observer() -> void:
 		print("[E2E] peer span n=%d moved=%.2f" % [_peer_positions.size(), peer_moved])
 		if peer_moved < 0.3:
 			_errors.append("el compañero no se movió: %s m" % str(peer_moved))
+
+	# M6-1: follow the attacker into the second zone through the same control
+	# plane path (save barrier, rollback probes, switch) so both roles prove
+	# the handoff from either side. No combat check: the attacker moves.
+	if not await _run_zone_switch_phase(false):
+		_finish(1)
+		return
 
 	var report: Dictionary = _base_report()
 	report["peer_net_id"] = _peer_net_id
@@ -1018,6 +1378,14 @@ func _base_report() -> Dictionary:
 		"quest_prereq_denied": _quest_prereq_denied,
 		"quest_claimed": _quest_claimed,
 		"quest_xp": _quest_xp,
+		# M6-1 zone switch (both roles; skipped on single-zone runs).
+		"handoff_dup": _handoff_dup,
+		"zone_switched": _zone_switched,
+		"zone_switch_target": _zone_switch_target,
+		"zone_switch_state_match": _zone_switch_state_match,
+		"zone_switch_rollback": _zone_switch_rollback,
+		"zone_switch_combat": _zone_switch_combat,
+		"zone_switch_peer": _zone_switch_peer,
 	}
 
 

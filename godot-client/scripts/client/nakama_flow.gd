@@ -71,11 +71,15 @@ static func _run(client: NakamaClient, config: ClientConfig) -> String:
 	# The zone keys sessions by character id: derive a stable per-player id so
 	# two clients on one machine do not evict each other.
 	var character_id: String = "char-" + config.display_name
-	var payload: String = JSON.stringify({
+	var payload: Dictionary = {
 		"character_id": character_id,
 		"character_name": config.display_name,
-	})
-	var resp = await client.rpc_async(session, "join_zone", payload)
+	}
+	# M6-1: pin the join to a target zone when one was requested (initial
+	# --zone= or a switch); empty lets the control plane allocate.
+	if not config.zone_id.is_empty():
+		payload["zone_id"] = config.zone_id
+	var resp = await client.rpc_async(session, "join_zone", JSON.stringify(payload))
 	if resp == null:
 		return "NakamaFlow: join_zone sin respuesta"
 	if resp.is_exception():
@@ -86,13 +90,17 @@ static func _run(client: NakamaClient, config: ClientConfig) -> String:
 	var ticket: String = str(inner.get("ticket", ""))
 	var zone_host: String = str(inner.get("host", ""))
 	var zone_port: int = int(inner.get("port", 0))
-	if ticket.is_empty() or zone_host.is_empty() or zone_port <= 0:
+	var zone_id: String = str(inner.get("zone_id", ""))
+	if ticket.is_empty() or zone_host.is_empty() or zone_port <= 0 or zone_id.is_empty():
 		return "NakamaFlow: join_zone incompleto: %s" % str(resp.payload)
 
 	config.address = zone_host
 	config.port = zone_port
 	config.ticket = ticket.to_utf8_buffer()
 	config.use_go_zone = true
+	# Remember the zone we are in: reconnects must return to the same
+	# instance (the original's LastZoneID preference, simplified).
+	config.zone_id = zone_id
 	# Expose the live client/session for later RPC phases (E2E progression).
 	NakamaFlow.last_client = client
 	NakamaFlow.last_session = session
