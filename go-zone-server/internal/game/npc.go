@@ -228,14 +228,18 @@ func (b *NpcBrain) thinkCombat(tick uint32, self *Entity, w *World) {
 	}
 	// LOST_TARGET_TICKS: outside perception (but inside the lose radius) the
 	// target is tolerated for 180 ticks before the NPC gives up.
-	if b.perceives(pos, yaw, target) {
+	if b.perceives(pos, yaw, target, w) {
 		b.targetSinceTick = tick
 	} else if tick-b.targetSinceTick > NpcLostTargetTicks {
 		b.loseTarget(pos, post, w)
 		return
 	}
 	b.targetID = target.NetID
-	b.targetSinceTick = tick
+	// (No unconditional targetSinceTick refresh here: it reset the
+	// LOST_TARGET_TICKS countdown every tick, so an NPC chasing a target it
+	// can no longer perceive — e.g. through the keep's walls — never gave
+	// up and froze against the geometry. The refresh above is the only one,
+	// matching the original's _target_lost_since semantics.)
 
 	// Leash: too far from the post -> return (regenerated and immune).
 	if horizontalDist(pos, post) > b.Def.LeashRadius {
@@ -394,6 +398,9 @@ func (b *NpcBrain) scan(self *Entity, pos Vec3, yaw float64, w *World) *Entity {
 			if d > b.Def.PerceptionRadius || !inCone(pos, yaw, p.Char.Pos, b.Def.PerceptionConeDeg) {
 				continue
 			}
+			if !w.lineOfSight(pos, p.Char.Pos) {
+				continue // sight cone: static geometry blocks it
+			}
 		}
 		best = p
 		bestDist = d
@@ -403,12 +410,21 @@ func (b *NpcBrain) scan(self *Entity, pos Vec3, yaw float64, w *World) *Entity {
 
 // perceives is the standing-target version of the scan rules (hearing or
 // vision cone; slice: no line-of-sight occluders).
-func (b *NpcBrain) perceives(pos Vec3, yaw float64, target *Entity) bool {
+func (b *NpcBrain) perceives(pos Vec3, yaw float64, target *Entity, w *World) bool {
 	d := horizontalDist(pos, target.Char.Pos)
 	if d <= b.Def.AwarenessRadius {
-		return true
+		return true // hearing/awareness: through walls (faction_rules)
 	}
-	return d <= b.Def.PerceptionRadius && inCone(pos, yaw, target.Char.Pos, b.Def.PerceptionConeDeg)
+	if d > b.Def.PerceptionRadius || !inCone(pos, yaw, target.Char.Pos, b.Def.PerceptionConeDeg) {
+		return false
+	}
+	// Sight: the cone alone would target players through the keep's walls
+	// (the bandit pinned on the west door, chasing a target it cannot see
+	// and never giving up). Static geometry must not be crossed.
+	if w != nil && !w.lineOfSight(pos, target.Char.Pos) {
+		return false
+	}
+	return true
 }
 
 // chooseTarget is the combat rescoring pass (hfsm _choose_target): everyone

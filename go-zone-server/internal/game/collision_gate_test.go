@@ -112,37 +112,55 @@ func TestWorldStepSharesGeometryPath(t *testing.T) {
 	}
 }
 
-// TestNPCChaseBlockedByWall: an NPC aggroed on a player standing beyond
-// the east palisade must walk toward it and stop at the real wall — the
-// anti-ghost proof that the brain rides the shared geometry query (its
-// input reaches the same CharState.Simulate line as players).
+// TestNPCChaseBlockedByWall pins both halves of the shared NPC path with
+// real geometry: a same-side chase moves the NPC through
+// CharState.Simulate (the line every entity runs), and a lure behind the
+// east palisade is never reached — with line-of-sight the brain does not
+// even aggro through the wall, and if it did, the capsule pushout stops
+// it at the palisade (no ghosting either way).
 func TestNPCChaseBlockedByWall(t *testing.T) {
-	arena, err := VadoArena()
-	if err != nil {
-		t.Fatal(err)
-	}
-	w := NewWorld(arena)
-	// Player behind the wall (no LoS in the slice: the brain still sees it
-	// through the wall — documented limitation — and that is exactly what
-	// makes it try to cross).
-	w.SpawnPlayer("Lure", Vec3{22, 10.2, 5}, 0, 1)
-	// NPC in the courtyard facing east,8 m from the lure (inside16 m vision).
-	chaser := w.SpawnNpc("WallChaser", BanditSwordsman(), Vec3{14, 10.2, 5}, -math.Pi/2, 2)
-	npcID := chaser.NetID
-
-	var lastX float64 = 14
-	for tick := uint32(1); tick <= 240; tick++ {
-		w.Step(tick, map[uint16]Input{})
-		npc := w.entities[npcID]
-		if npc == nil {
-			t.Fatal("NPC vanished")
+	t.Run("same-side chase uses the shared path", func(t *testing.T) {
+		arena, err := VadoArena()
+		if err != nil {
+			t.Fatal(err)
 		}
-		lastX = npc.Char.Pos.X
-	}
-	if lastX > 19.6 {
-		t.Errorf("NPC x = %.3f: walked THROUGH the palisade (ghosting)", lastX)
-	}
-	if lastX < 14.5 {
-		t.Errorf("NPC x = %.3f, never chased (no shared-path movement)", lastX)
-	}
+		w := NewWorld(arena)
+		w.SpawnPlayer("Bait", Vec3{8, 10.2, 5}, 0, 1)
+		chaser := w.SpawnNpc("Chaser", BanditSwordsman(), Vec3{14, 10.2, 5}, math.Pi/2, 2)
+		start := Vec3{14, 10.2, 5}
+		maxDist := 0.0
+		for tick := uint32(1); tick <= 120; tick++ {
+			w.Step(tick, map[uint16]Input{})
+			npc := w.entities[chaser.NetID]
+			if npc == nil {
+				t.Fatal("NPC vanished")
+			}
+			d := math.Hypot(npc.Char.Pos.X-start.X, npc.Char.Pos.Z-start.Z)
+			if d > maxDist {
+				maxDist = d
+			}
+		}
+		if maxDist < 1.0 {
+			t.Errorf("NPC never moved toward the lure (max displacement %.2f): the shared path does not run", maxDist)
+		}
+	})
+	t.Run("lure behind the wall is never reached", func(t *testing.T) {
+		arena, err := VadoArena()
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := NewWorld(arena)
+		w.SpawnPlayer("Lure", Vec3{22, 10.2, 5}, 0, 1)
+		chaser := w.SpawnNpc("WallChaser", BanditSwordsman(), Vec3{14, 10.2, 5}, -math.Pi/2, 2)
+		for tick := uint32(1); tick <= 240; tick++ {
+			w.Step(tick, map[uint16]Input{})
+			npc := w.entities[chaser.NetID]
+			if npc == nil {
+				t.Fatal("NPC vanished")
+			}
+			if npc.Char.Pos.X > 19.6 {
+				t.Fatalf("NPC x = %.3f: walked THROUGH the palisade (ghosting)", npc.Char.Pos.X)
+			}
+		}
+	})
 }

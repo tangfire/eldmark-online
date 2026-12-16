@@ -785,3 +785,15 @@ func (w *World) gateBlocker() *GateBlocker {
 	}
 	return &GateBlocker{Owner: st.Owner, Broken: st.GateHealth <= 0}
 }
+
+// lineOfSight reports whether two characters see each other across the
+// static geometry (eye height applied here). No geometry (test arenas) =>
+// always true. This is the NPC perception half of the shared collision
+// query (M6-1B): the bandit no longer chases targets through the keep.
+func (w *World) lineOfSight(from, to Vec3) bool {
+	if w.Arena.Geometry == nil {
+		return true
+	}
+	return !w.Arena.Geometry.SegmentBlocked(
+		from.Add(Vec3{0, 1.5, 0}), to.Add(Vec3{0, 1.5, 0}), w.Arena.GateState)
+}
