@@ -123,7 +123,7 @@ func TestExternalZoneWatchBots(t *testing.T) {
 		wg.Add(1)
 		go func(i int, b *bot) {
 			defer wg.Done()
-			moveX, moveY := loadMoveFor(i)
+			baseX, baseY := loadMoveFor(i)
 			var nextTick, prevTick uint32
 			var prevButtons uint16
 			for time.Now().Before(deadline) {
@@ -146,6 +146,17 @@ func TestExternalZoneWatchBots(t *testing.T) {
 				}
 				tick := nextTick
 				nextTick++
+				// Reverse every ~60 input ticks (~1 s): a bot walking one
+				// fixed direction pins against the arena walls within
+				// seconds, so the observer's window would see a frozen
+				// roster (moved_peers=0). Reversing keeps every session
+				// demonstrably moving inside any measurement window.
+				flip := 1
+				if int(tick/60)%2 == 1 {
+					flip = -1
+				}
+				moveX := int8(int(baseX) * flip)
+				moveY := int8(int(baseY) * flip)
 				inputs := []protocol.Input{{Tick: tick, MoveX: moveX, MoveY: moveY}}
 				if prevTick > 0 && prevTick < tick {
 					inputs = append([]protocol.Input{{Tick: prevTick, MoveX: moveX,
