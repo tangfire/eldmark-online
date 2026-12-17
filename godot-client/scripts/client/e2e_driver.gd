@@ -102,6 +102,21 @@ const GATE_FALLBACK := Vector3(-16, 10.2, 0)
 const NON_PLAYER_SPAWNS: Array = ["training_dummy", "Bandit Swordsman",
 	"Hollow Guard", "Ford Captain", "Garrison Guard", "Garrison Captain"]
 
+# M6-1C §2 watcher role: per-frame snapshot integrity of a >55-record
+# stream from a real Godot client (collected in the snapshot handler).
+var _watch_frames: int =0
+var _watch_record_min: int =999999
+var _watch_record_max: int =0
+var _watch_dup_frames: int =0 # frames with a repeated net_id
+var _watch_over55: int =0     # frames carrying >55 records
+var _watch_ever_over55: bool =false
+var _watch_ids: Dictionary ={}   # distinct remote ids seen
+var _watch_grounded: int =0
+var _watch_airborne: int =0
+var _watch_first_pos: Dictionary ={} # net_id -> first position in window
+var _watch_moved_ids: Dictionary ={}
+var _watch_moved: int =0
+
 
 func begin(config: ClientConfig, online_main: Node) -> void:
 	_config = config
@@ -116,6 +131,8 @@ func begin(config: ClientConfig, online_main: Node) -> void:
 			_run_attacker()
 		"observer":
 			_run_observer()
+		"watcher":
+			_run_watcher()
 		_:
 			_errors.append("rol E2E desconocido '%s'" % _config.e2e_role)
 			_finish(1)
@@ -190,6 +207,7 @@ func _on_packet(_peer_id: int, bytes: PackedByteArray) -> void:
 			if snap == null:
 				return
 			_snapshot_count += 1
+			_watch_collect(snap)
 			if int(snap.health) < _own_health_min:
 				_own_health_min = int(snap.health)
 			for record: EntityRecord in snap.records:
@@ -1431,6 +1449,86 @@ func _run_progression_phase() -> bool:
 	return _errors.is_empty()
 
 
+## Records one decoded snapshot into the watcher stats (both the wait-for-
+## roster phase and the measured window; _watch_reset opens the window).
+func _watch_collect(snap: NetMessages.Snapshot) -> void:
+	_watch_frames +=1
+	var seen: Dictionary ={}
+	var dup := false
+	for record: EntityRecord in snap.records:
+		if seen.has(record.net_id):
+			dup = true
+		seen[record.net_id] = true
+		_watch_ids[record.net_id] = true
+		if record.flags & EntityRecord.FLAG_GROUNDED != 0:
+			_watch_grounded +=1
+		else:
+			_watch_airborne +=1
+		if not _watch_first_pos.has(record.net_id):
+			_watch_first_pos[record.net_id] = record.position
+		elif not _watch_moved_ids.has(record.net_id) 				and record.position.distance_to(_watch_first_pos[record.net_id]) >0.1:
+			_watch_moved_ids[record.net_id] = true
+			_watch_moved +=1
+	var n: int = snap.records.size()
+	if n < _watch_record_min:
+		_watch_record_min = n
+	if n > _watch_record_max:
+		_watch_record_max = n
+	if dup:
+		_watch_dup_frames +=1
+	if n >55:
+		_watch_over55 +=1
+		_watch_ever_over55 = true
+
+
+## Clears the measured-window stats (keeps _watch_ever_over55).
+func _watch_reset() -> void:
+	_watch_frames =0
+	_watch_record_min =999999
+	_watch_record_max =0
+	_watch_dup_frames =0
+	_watch_over55 =0
+	_watch_ids ={}
+	_watch_grounded =0
+	_watch_airborne =0
+	_watch_first_pos ={}
+	_watch_moved_ids ={}
+	_watch_moved =0
+
+
+## M6-1C §2 watcher role: join the zone as a real client, wait until the
+## roster is past the single-packet budget (>55 visible records —63 Go
+## bots + dummy), then measure a stable window of decoded snapshots:
+## frame completeness, per-frame unique net_ids, the record count, remote
+## position changes and the grounded/airborne split of the record flags.
+func _run_watcher() -> void:
+	if not await _wait_until(func() -> bool: return _snapshot_count >0, 25.0):
+		_errors.append("watcher: no snapshots after join")
+		_finish(1)
+		return
+	# Wait for the full roster (all63 bots joined) — the >55 mark.
+	if not await _wait_until(func() -> bool: return _watch_ever_over55, 30.0):
+		_errors.append("watcher: never saw >55 records (max %d)" % _watch_record_max)
+		_finish(1)
+		return
+	_watch_reset()
+	await get_tree().create_timer(5.0).timeout
+	if _watch_frames <100:
+		_errors.append("watcher: only %d frames in the window (want >=100)" % _watch_frames)
+	if _watch_dup_frames >0:
+		_errors.append("watcher: %d frames with a repeated net_id" % _watch_dup_frames)
+	if _watch_record_min <=55:
+		_errors.append("watcher: window min records=%d, want >55 (sharded every frame)" % _watch_record_min)
+	if _watch_ids.size() <56:
+		_errors.append("watcher: only %d distinct remote ids (want >=56)" % _watch_ids.size())
+	if _watch_moved ==0:
+		_errors.append("watcher: no remote peer moved (positions never changed)")
+	print("[E2E] watcher: frames=%d records=%d..%d over55=%d ids=%d moved=%d grounded=%d airborne=%d" % [
+		_watch_frames, _watch_record_min, _watch_record_max, _watch_over55,
+		_watch_ids.size(), _watch_moved, _watch_grounded, _watch_airborne])
+	_finish(0 if _errors.is_empty() else 1)
+
+
 func _base_report() -> Dictionary:
 	# Prefer the live session; after a leave/teardown fall back to the stats
 	# captured just before it.
@@ -1485,6 +1583,19 @@ func _base_report() -> Dictionary:
 		"zone_switch_peer": _zone_switch_peer,
 		"zone_switch_ramp": _zone_switch_ramp,
 		"zone_switch_ramp_seen": _zone_switch_ramp_seen,
+		# M6-1C §2 watcher role (zeroes for the other roles).
+		"watch": {
+			"frames": _watch_frames,
+			"records_min": _watch_record_min if _watch_frames > 0 else 0,
+			"records_max": _watch_record_max,
+			"frames_over55": _watch_over55,
+			"dup_frames": _watch_dup_frames,
+			"distinct_ids": _watch_ids.size(),
+			"moved_peers": _watch_moved,
+			"grounded_records": _watch_grounded,
+			"airborne_records": _watch_airborne,
+			"ever_over55": _watch_ever_over55,
+		},
 	}
 
 
