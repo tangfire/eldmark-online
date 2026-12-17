@@ -48,8 +48,22 @@ func startZoneImpaired(t *testing.T, cfg *netsim.Config) *zoneFixture {
 }
 
 // startZoneNamed is the full constructor: zone id, optional impairment and
-// an explicit session cap (the M6-1 capacity tests use small caps).
+// an explicit session cap (the M6-1 capacity tests use small caps). The
+// world is the flat VadoCourtyard benchmark.
 func startZoneNamed(t *testing.T, zoneID string, cfg *netsim.Config, maxSessions int) *zoneFixture {
+	t.Helper()
+	return startZoneWorld(t, zoneID, cfg, maxSessions, false)
+}
+
+// startZoneArena is startZoneNamed with the REAL VadoArena geometry — the
+// world cmd/go-zone runs in production (M6-1C §4.3: keep the flat
+// benchmark, add the real-geometry scenario and report per scene).
+func startZoneArena(t *testing.T, zoneID string, cfg *netsim.Config, maxSessions int) *zoneFixture {
+	t.Helper()
+	return startZoneWorld(t, zoneID, cfg, maxSessions, true)
+}
+
+func startZoneWorld(t *testing.T, zoneID string, cfg *netsim.Config, maxSessions int, arena bool) *zoneFixture {
 	t.Helper()
 	tx, err := transport.ListenUDP("127.0.0.1:0")
 	if err != nil {
@@ -60,7 +74,16 @@ func startZoneNamed(t *testing.T, zoneID string, cfg *netsim.Config, maxSessions
 		wire = netsim.Wrap(tx, *cfg)
 	}
 	metrics := zone.NewMetrics()
-	world := game.NewWorld(game.VadoCourtyard())
+	var world *game.World
+	if arena {
+		realArena, err := game.VadoArena()
+		if err != nil {
+			t.Fatalf("VadoArena: %v", err)
+		}
+		world = game.NewWorld(realArena)
+	} else {
+		world = game.NewWorld(game.VadoCourtyard())
+	}
 	world.SpawnDummy(game.VadoDummyPos(), 0, 0)
 	adapter := game.NewAdapter(world, game.VadoSpawns())
 	actor := zone.NewActor(zone.Config{
@@ -120,10 +143,10 @@ type bot struct {
 	// asm is the v2 frame assembler. Only the receive loop touches it; it is
 	// still read/written under mu so tests can inspect counters safely.
 	asm *protocol.SnapshotAssembler
-	// pendTick/pendBytes accumulate the datagram bytes of the frame currently
-	// being assembled (reset when a newer tick starts).
-	pendTick  uint32
-	pendBytes int
+	// frameWire accumulates datagram bytes per frame tick so duplicate
+	// parts (the link duplicates) and abandoned frames under loss never
+	// double-count or bleed into the next frame's byte stats.
+	frameWire map[uint32]*frameWire
 
 	// Per-frame verification and window accounting, set/reset by tests under
 	// mu before a measurement window; updated by the receive loop under mu.
@@ -199,19 +222,19 @@ func (b *bot) recvLoop() {
 			}
 		case protocol.MsgSnapshot:
 			if _, s, err := protocol.DecodeSnapshot(buf[:n]); err == nil {
-				b.trackDatagram(n)
+				b.trackWire(s.ServerTick, -1, n)
 				b.asm.Expire(s.ServerTick)
 				if f, ok := b.asm.Push(s); ok {
-					b.acceptFrame(f)
+					b.acceptFrame(f, s.ServerTick)
 				}
 			}
 		case protocol.MsgSnapshotPart:
 			if _, p, err := protocol.DecodeSnapshotPart(buf[:n]); err == nil {
 				tick := p.Snap.ServerTick
-				b.trackDatagram(n)
+				b.trackWire(tick, int(p.PartIndex), n)
 				b.asm.Expire(tick)
 				if f, ok := b.asm.PushPart(p); ok {
-					b.acceptFrame(f)
+					b.acceptFrame(f, tick)
 				}
 			}
 		case protocol.MsgEvent:
@@ -242,29 +265,66 @@ func (b *bot) recvLoop() {
 	}
 }
 
-// trackDatagram records snapshot(-part) wire sizes (caller holds b.mu).
-func (b *bot) trackDatagram(n int) {
+// frameWire is one frame's wire accounting (caller holds b.mu).
+type frameWire struct {
+	bytes int
+	seen  [2]bool // part index; a frame is either one whole snapshot or parts
+}
+
+// trackWire records snapshot(-part) wire sizes for a frame tick. Duplicate
+// datagrams (link duplication) are counted once per part; the map is bounded
+// (stats only — an abandoned frame's bytes are dropped when it overflows).
+func (b *bot) trackWire(tick uint32, partIdx int, n int) {
 	if n > b.maxDatagram {
 		b.maxDatagram = n
 	}
 	if n > protocol.MaxDatagram {
 		b.badDatagrams++
 	}
-	if b.pendTick == 0 {
-		b.pendTick = 1 // sentinel: a frame is being accumulated
-		b.pendBytes = 0
+	if b.frameWire == nil {
+		b.frameWire = map[uint32]*frameWire{}
 	}
-	b.pendBytes += n
+	if len(b.frameWire) > 128 {
+		// Evict ONLY the oldest pending tick (wrap-safe order): clearing
+		// wholesale would wipe the bytes of the frame currently being
+		// assembled and under-report its size.
+		var oldest uint32
+		first := true
+		for tk := range b.frameWire {
+			if first || int32(tk-oldest) < 0 {
+				oldest = tk
+				first = false
+			}
+		}
+		delete(b.frameWire, oldest)
+	}
+	fw := b.frameWire[tick]
+	if fw == nil {
+		fw = &frameWire{}
+		b.frameWire[tick] = fw
+	}
+	idx := partIdx
+	if idx < 0 {
+		idx = 0 // whole snapshot occupies slot0 (a frame never mixes forms)
+	}
+	if fw.seen[idx] {
+		return // duplicate datagram for this part
+	}
+	fw.seen[idx] = true
+	fw.bytes += n
 }
 
 // acceptFrame hands a completed frame to the app: bounded accounting only,
 // no unbounded frame storage (caller holds b.mu).
-func (b *bot) acceptFrame(f protocol.AssembledFrame) {
+func (b *bot) acceptFrame(f protocol.AssembledFrame, tick uint32) {
 	b.snapArrivals++
 	b.lastSnap = f.Snapshot
 	b.windowArrivals++
-	bytes := b.pendBytes
-	b.pendTick, b.pendBytes = 0, 0
+	bytes := 0
+	if fw := b.frameWire[tick]; fw != nil {
+		bytes = fw.bytes
+		delete(b.frameWire, tick)
+	}
 
 	if b.expectIDs != nil {
 		ok := true
@@ -332,7 +392,7 @@ func (b *bot) resetAssembly() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.asm = protocol.NewSnapshotAssembler()
-	b.pendTick, b.pendBytes = 0, 0
+	b.frameWire = nil
 }
 
 // frameWindow returns the per-frame window accounting (call after the run).

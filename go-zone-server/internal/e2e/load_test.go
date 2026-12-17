@@ -21,8 +21,10 @@ var (
 	loadClients  = flag.Int("load-clients", 32, "concurrent bots in TestZoneLoad")
 	loadDuration = flag.Duration("load-duration", 15*time.Second, "measured steady-state window of TestZoneLoad")
 	loadWarmup   = flag.Duration("load-warmup", 5*time.Second, "warm-up before the measured window (bots run; its metrics are reported separately)")
-	loadReport   = flag.String("load-report", "../../../test-results/load/load_report.json",
-		"where TestZoneLoad writes its JSON report (empty to skip)")
+	loadReport   = flag.String("load-report", "",
+		"where TestZoneLoad writes its JSON report (default by scene, empty to skip)")
+	loadScene = flag.String("load-scene", "courtyard",
+		"world scenario: courtyard (flat benchmark, default) or arena (real VadoArena geometry)")
 )
 
 // loadReportPayload separates the three measurement scopes explicitly:
@@ -35,6 +37,7 @@ type loadReportPayload struct {
 	NumCPU      int     `json:"num_cpu"`
 	OS          string  `json:"os"`
 	Arch        string  `json:"arch"`
+	Scene       string  `json:"scene"`
 	Clients     int     `json:"clients"`
 	DurationSec float64 `json:"duration_s"`
 	WarmupSec   float64 `json:"warmup_s"`
@@ -173,7 +176,23 @@ func TestZoneLoad(t *testing.T) {
 	if *loadClients < 1 || *loadClients > 64 {
 		t.Fatalf("-load-clients=%d out of range [1,64] (fixture MaxSessions)", *loadClients)
 	}
-	fx := startZone(t)
+	var fx *zoneFixture
+	switch *loadScene {
+	case "courtyard":
+		fx = startZone(t)
+	case "arena":
+		fx = startZoneArena(t, "vado_gris", nil, 64)
+	default:
+		t.Fatalf("-load-scene=%q unknown (courtyard|arena)", *loadScene)
+	}
+	reportPath := *loadReport
+	if reportPath == "" {
+		if *loadScene == "arena" {
+			reportPath = "../../../test-results/load/load_report_arena.json"
+		} else {
+			reportPath = "../../../test-results/load/load_report.json"
+		}
+	}
 
 	rampStart := time.Now()
 	bots := make([]*bot, 0, *loadClients)
@@ -347,6 +366,7 @@ func TestZoneLoad(t *testing.T) {
 	out.NumCPU = runtime.NumCPU()
 	out.OS = runtime.GOOS
 	out.Arch = runtime.GOARCH
+	out.Scene = *loadScene
 	out.Clients = *loadClients
 	out.DurationSec = windowSec
 	out.WarmupSec = loadWarmup.Seconds()
@@ -446,17 +466,17 @@ func TestZoneLoad(t *testing.T) {
 		out.Wire.SnapshotPartsSent, out.Wire.SnapshotFramesSharded,
 		out.Wire.EventsAcked, out.Wire.EventsDropped, out.Wire.ControlDrops)
 
-	if *loadReport != "" {
+	if reportPath != "" {
 		raw, err := json.MarshalIndent(out, "", "\t")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.MkdirAll(filepath.Dir(*loadReport), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(reportPath), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(*loadReport, raw, 0o644); err != nil {
+		if err := os.WriteFile(reportPath, raw, 0o644); err != nil {
 			t.Fatalf("write load report: %v", err)
 		}
-		t.Logf("load report: %s", *loadReport)
+		t.Logf("load report: %s", reportPath)
 	}
 }
