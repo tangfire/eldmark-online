@@ -51,6 +51,19 @@
   （全部键 true 含双 ramp 键 `zone_switch_ramp`/`zone_switch_ramp_seen`）、
   **m3 图形 RC=0**（npc 拴绳不回归）。未做（不宣称）：导航/寻路、逐接收者
   AOI 进出事件、增量复制。
+- **复制验收与真实客户端路径（M6-1C，依赖 TickFire v0.4.0）**：
+  Go e2e bot 升级为协议 v2（单包+分片同走 `SnapshotAssembler`、逐到达自动
+  ACK、有界帧统计、冗余输入重发原按键位）；迟加入名册走 `zone.JoinEvents`
+  定向投递（不再全量广播，A/B/C 重复 SPAWN 测试由失败转绿）；负载测试
+  `-load-scene=courtyard|arena` 双场景，55/56/64 短测全过（30Hz、
+  ctlDrop=0、56+ 每帧恰好2片 parts=2×sharded）+32/64×30s 长测报告；
+  §4.164人完整性基线（0缺帧/0集合违规/1452B整帧）与 seeded 丢片/重复/乱序
+  恢复（reorders=11 实证、不断流）；Godot 传输统一 `push_single`、有序事件
+  播放（seq序交付 + 有界缓冲 + 丢弃跳过）、grounded 位贯通
+  （`ENT_FLAG_GROUNDED` bit2 ↔ `FLAG_GROUNDED`）——12项注入测试全绿；
+  **真实观察者** `scripts/replication_observer_e2e.sh`（1 Godot +63 Go bot +
+  假人）：150/150 帧 records=64（>55 全分片）、distinct_ids=64、dup=0、
+  moved_peers=63。m6/m3 图形回归双绿（m6 真实纠正66次/最大0.113m）。
 
 **代码与单测**：
 
@@ -77,19 +90,20 @@
   上游测试套件回归见根目录 TEST_RESULTS.md。
 
 **未验证/未完成（不作为已交付宣传）**：崩溃后重连的 UI 提示文案（重连流程已实现）、
-斜坡/场景碰撞几何的轨迹一致性、NPC 的巡逻/寻路/LoS 遮挡/heavy-block、
+NPC 的巡逻/寻路/heavy-block、
 堡垒持久化与进入/离开事件通知（FortressPersistence/fort_* 命令）、任务/社交迁移、
 存档的 lease/seq 信封与60s checkpoint（切片为单对象 OCC 即写即存）、
 聊天/队伍/好友、任务完整目标类型与编辑器、完整装备系统、大规模自动扩缩、
 `-race`（无 C 编译器）。上游基线在根目录 eldmark-original/（只读）。
 
-**M6-1B 审计状态（2026-12-16，根目录 M6-1B-MOVEMENT-AUDIT.md）**：
-Go Zone 移动模拟与 Godot 角色物理在**坡道/墙体/堡垒/箱子**上已复现分叉
-（无障碍平地路径两端一致，现有图形 E2E 与轨迹夹具恰好只覆盖这种形态）；
-**碰撞对齐是后续阶段的阻塞项，完成前不宣称动作 RPG 地图模拟已迁移**。
-64 人负载的实体复制曾整帧退化为0记录（TickFire P0，v0.3.0 已修）——
-本仓库依赖仍 pin v0.2.0，升级 + 客户端分片解析 +64人复测在后续阶段；
-之前不以 tick/FPS PASS 宣称复制可用。见 TEST_RESULTS.md §M6-1B 阶段A。
+**M6-1B/M6-1C 审计状态（起点2026-12-16，根目录 M6-1B-MOVEMENT-AUDIT.md、
+M6-1C-REPLICATION-ACCEPTANCE.md；现均已解决）**：
+审计起点上 Go Zone 与 Godot 物理在**坡道/墙体/堡垒/箱子**分叉、64人实体复制
+整帧退化为0记录——**碰撞对齐已在 M6-1B 阶段B/C 完成**（上文能力条目），
+复制在阶段D（TickFire v0.3.1）与 M6-1C（依赖 v0.4.0 + 真实观察者）复测合格；
+本仓库依赖现为 **tickfire v0.4.0**。仍不以 tick/FPS PASS 宣称复制可用——
+复制合格的证据是逐帧实体集合与分片字节断言（TEST_RESULTS §M6-1B 阶段D、
+§M6-1C）。
 
 ## 启动（控制面 + Zone）
 

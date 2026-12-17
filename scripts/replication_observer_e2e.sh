@@ -46,7 +46,7 @@ echo "nakama=$st"
 echo "== start63 Go bots =="
 (cd "$ROOT/go-zone-server" && \
   E2E_ZONE_ADDR=127.0.0.1:24700 E2E_TICKET_KEY="$KEY" E2E_BOTS=63 E2E_BOTS_HOLD=45s \
-  go test -count=1 -timeout 240s -run TestExternalZoneWatchBots ./internal/e2e/ \
+  go test -count=1 -v -timeout 240s -run TestExternalZoneWatchBots ./internal/e2e/ \
   > "$RES/bots.log" 2>&1) &
 BOTS_JOB=$!
 
