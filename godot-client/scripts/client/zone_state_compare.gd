@@ -19,6 +19,20 @@ extends RefCounted
 const CONTAINER_EQUIPMENT: int = 1
 
 
+## A list field as the server actually sends it: a nil Go slice marshals to
+## null (no quests in that bucket) — that is an EMPTY list, while anything
+## that is neither null nor an array is a malformed answer. Returns
+## [code]{ok, list, error}[/code]: ok=false means the answer cannot be
+## compared at all (never "equal to an empty snapshot").
+static func _wire_list(value: Variant, field: String) -> Dictionary:
+	if value == null:
+		return {"ok": true, "list": [], "error": ""}
+	if typeof(value) != TYPE_ARRAY:
+		return {"ok": false, "list": [],
+				"error": "get_quests: %s no es una lista" % field}
+	return {"ok": true, "list": value, "error": ""}
+
+
 ## Canonical profile snapshot from a parsed get_profile payload:
 ## [code]{ok, error, snapshot}[/code]; the snapshot holds character_id,
 ## level, xp_total, gold, bag_slots, items (sorted by uid) and equipment.
@@ -28,8 +42,11 @@ static func profile_from(payload: Variant) -> Dictionary:
 	var data: Dictionary = payload
 	if not data.has("character_id"):
 		return {"ok": false, "error": "get_profile sin character_id", "snapshot": {}}
+	var raw_items: Dictionary = _wire_list(data.get("items", []), "items")
+	if not bool(raw_items["ok"]):
+		return {"ok": false, "error": str(raw_items["error"]), "snapshot": {}}
 	var items: Array = []
-	for entry: Variant in data.get("items", []):
+	for entry: Variant in raw_items["list"]:
 		if typeof(entry) != TYPE_DICTIONARY:
 			return {"ok": false, "error": "get_profile con ítem ilegible", "snapshot": {}}
 		var item: Dictionary = entry
@@ -69,10 +86,10 @@ static func quests_from(payload: Variant) -> Dictionary:
 	var data: Dictionary = payload
 	var entries: Array = []
 	for group: String in ["active", "completed"]:
-		var list: Variant = data.get(group, [])
-		if typeof(list) != TYPE_ARRAY:
-			return {"ok": false, "error": "get_quests sin " + group, "snapshot": []}
-		for entry: Variant in list:
+		var raw: Dictionary = _wire_list(data.get(group, []), group)
+		if not bool(raw["ok"]):
+			return {"ok": false, "error": str(raw["error"]), "snapshot": []}
+		for entry: Variant in raw["list"]:
 			if typeof(entry) != TYPE_DICTIONARY:
 				return {"ok": false, "error": "get_quests con entrada ilegible",
 						"snapshot": []}

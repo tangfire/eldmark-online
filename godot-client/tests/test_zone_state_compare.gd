@@ -133,6 +133,27 @@ func test_a_failed_query_is_not_an_empty_snapshot() -> void:
 			"a quest without quest_id is a malformed answer, not an empty one")
 
 
+func test_null_lists_are_empty_but_wrong_types_still_fail() -> void:
+	# A nil Go slice marshals to null: "no quests in that bucket" is an
+	# empty answer (both m6 clients hit this with zero active quests), while
+	# a wrong type must still refuse to compare.
+	var nulls: Dictionary = ZoneStateCompare.quests_from(
+			{"active": null, "completed": null, "available": []})
+	assert_true(bool(nulls["ok"]), str(nulls.get("error", "")))
+	assert_eq(nulls["snapshot"], [], "no quests in either bucket")
+	var profile: Dictionary = ZoneStateCompare.profile_from({
+		"character_id": "char-Ana", "level": 1, "xp_total": 0, "gold": 0,
+		"bag_slots": 30, "items": null,
+	})
+	assert_true(bool(profile["ok"]), str(profile.get("error", "")))
+	assert_eq(profile["snapshot"]["items"], [], "an empty bag is not an error")
+	assert_false(bool(ZoneStateCompare.quests_from(
+			{"active": "nope", "completed": null})["ok"]),
+			"a wrong type is never an empty snapshot")
+	assert_false(bool(ZoneStateCompare.profile_from(
+			{"character_id": "char-Ana", "items": "nope"})["ok"]))
+
+
 func test_a_missing_character_id_is_a_failed_query() -> void:
 	var payload: Dictionary = _profile_payload()
 	payload.erase("character_id")

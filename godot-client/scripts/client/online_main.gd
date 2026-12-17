@@ -638,7 +638,15 @@ func _finish_zone_switch() -> void:
 
 ## Frees the stashed old session only if it is still [param expected]: the
 ## idempotent release of a previous switch must never touch a newer one.
+## Deferred: this runs from the old client's own disconnected emission, where
+## freeing it would hit the object lock (the node stays alive until the
+## emission unwinds).
 func _free_old_session_if(expected: NetClient) -> void:
+	if _old_client == expected:
+		call_deferred("_free_old_session_if_now", expected)
+
+
+func _free_old_session_if_now(expected: NetClient) -> void:
 	if _old_client == expected:
 		_free_old_session()
 

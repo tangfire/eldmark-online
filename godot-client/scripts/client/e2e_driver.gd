@@ -214,15 +214,27 @@ func _on_packet(_peer_id: int, bytes: PackedByteArray) -> void:
 				if _peer_net_id == 0 and not NON_PLAYER_SPAWNS.has(spawn.display_name):
 					_peer_net_id = spawn.net_id
 					_peer_spawn_name = spawn.display_name
+					# The spawn carries the position the peer had when this
+					# session learned of it (M6-1A): a peer that leaves right
+					# after our join — the attacker starts its return the
+					# moment we appear — must still be visible for the
+					# ramp/peer waits, before any snapshot can record it.
+					if spawn.state != null:
+						_peer_positions.append({
+							"x": spawn.state.position.x,
+							"y": spawn.state.position.y,
+							"z": spawn.state.position.z,
+						})
 		NetProtocol.MSG_ENTITY_DESPAWN:
 			var despawn: NetMessages.EntityDespawn = NetMessages.EntityDespawn.decode(bytes)
 			if despawn != null and despawn.net_id == _peer_net_id:
 				_despawn_seen = true
 				_despawn_peer_id = despawn.net_id
-				# The peer is gone from THIS zone (M6-1A: the observer## watches its companion leave on the return leg).
+				# Count it for the M6-1A return leg (the observer watches its
+				# companion leave). The id itself stays: the waits still need
+				# a live peer handle, and a stale id only blocks the snapshot
+				# fallback until the next switch rebind clears it.
 				_peer_despawn_count += 1
-				_peer_net_id = 0
-				_peer_spawn_name = ""
 		NetProtocol.MSG_ENTITY_EVENT:
 			var event: NetMessages.EntityEvent = NetMessages.EntityEvent.decode(bytes)
 			if event != null and event.event == NetMessages.EntityEvent.Kind.HIT:

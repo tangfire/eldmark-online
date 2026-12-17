@@ -92,7 +92,19 @@ run_case() { # run_case <dir> <target> <name> <device>
     --name="$3" --realm=vardheim --zone=vado_gris_a \
     --e2e=switchfail --e2e-switch-target="$2" \
     --e2e-report="$RES/$1/report.json" --e2e-shots="$RES/$1" \
-    > "$RES/$1/client.log" 2>&1
+    > "$RES/$1/client.log" 2>&1 &
+  local pid=$!
+  local i
+  for i in $(seq 1 180); do
+    kill -0 $pid 2>/dev/null || break
+    sleep 1
+  done
+  if kill -0 $pid 2>/dev/null; then
+    echo "case $1 TIMEOUT"
+    taskkill //IM Godot_v4.7.2-stable_win64.exe //F >/dev/null 2>&1
+    FAILURES=$((FAILURES + 1))
+  fi
+  wait $pid 2>/dev/null
   echo "case $1 client rc=$?"
 }
 
