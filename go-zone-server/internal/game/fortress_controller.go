@@ -150,11 +150,11 @@ func (w *World) fortStates() map[string]*FortressState {
 	return m
 }
 
-// emitFortSpawn announces the structure: the "struct:" name prefix is the
+// fortSpawnBody announces the structure: the "struct:" name prefix is the
 // slice's convention for the client to build a fortress view instead of a
 // character (FORTRESS_MIGRATION.md section 2); MaxHealth carries gate_max.
-func (w *World) emitFortSpawn(site *FortressSite) {
-	w.emit(EventBody{
+func fortSpawnBody(site *FortressSite) EventBody {
+	return EventBody{
 		Tick:      site.CreatedTick,
 		Kind:      protocol.EventSpawn,
 		Target:    site.NetID,
@@ -163,7 +163,12 @@ func (w *World) emitFortSpawn(site *FortressSite) {
 		Y:         float64(site.Layout.CircleCenter.Y),
 		Z:         float64(site.Layout.CircleCenter.Z),
 		MaxHealth: uint16(min(site.State.GateMax, math.MaxUint16)),
-	})
+	}
+}
+
+// emitFortSpawn queues the structure announcement for broadcast.
+func (w *World) emitFortSpawn(site *FortressSite) {
+	w.emit(fortSpawnBody(site))
 }
 
 // emitWarNotice broadcasts one war event as an EVENT Despawn of the fortress

@@ -284,26 +284,42 @@ func (w *World) emit(e EventBody) {
 	w.pending = append(w.pending, e)
 }
 
-// emitSpawn queues the SPAWN of an entity with its ORIGINAL spawn tick, so a
+// spawnBody builds the SPAWN of an entity with its ORIGINAL spawn tick, so a
 // re-announcement deduplicates on the receiver (equal spawn tick = repeat).
-func (w *World) emitSpawn(e *Entity) {
-	w.pending = append(w.pending, EventBody{
+func spawnBody(e *Entity) EventBody {
+	return EventBody{
 		Kind: protocol.EventSpawn, Target: e.NetID, Name: e.Name,
 		Tick: e.SpawnTick,
 		X:    e.Char.Pos.X, Y: e.Char.Pos.Y, Z: e.Char.Pos.Z,
 		Yaw: e.Char.Yaw, MaxHealth: uint16(e.MaxHealth),
-	})
+	}
 }
 
-// AnnounceExisting queues SPAWN events for every entity already in the world:
-// what a late joiner must learn about bodies that spawned before it arrived.
-func (w *World) AnnounceExisting() {
+// emitSpawn queues the SPAWN for broadcast (see spawnBody).
+func (w *World) emitSpawn(e *Entity) {
+	w.pending = append(w.pending, spawnBody(e))
+}
+
+// RosterSpawns returns the SPAWN bodies for every body and structure that
+// already exists, excluding exclude — the joiner's own SPAWN stays on the
+// broadcast path (SpawnPlayer) so old sessions learn about the newcomer
+// exactly once. Pure: nothing is queued. The actor delivers the result to
+// the joining session ONLY (zone.JoinEvents): broadcasting this roster on
+// every join re-sent the whole world to everyone, each copy on the
+// retransmit rotation until individually acked (M6-1C §1.3 — Eldmark
+// 55-client join wave: 286452 control-queue drops, tick p50 50ms).
+func (w *World) RosterSpawns(exclude uint16) []EventBody {
+	var out []EventBody
 	for _, e := range w.Entities() {
-		w.emitSpawn(e)
+		if e.NetID == exclude {
+			continue
+		}
+		out = append(out, spawnBody(e))
 	}
 	for _, site := range w.fortOrder {
-		w.emitFortSpawn(site)
+		out = append(out, fortSpawnBody(site))
 	}
+	return out
 }
 
 // DrainEvents returns and clears the pending event bodies.

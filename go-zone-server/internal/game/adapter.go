@@ -28,16 +28,33 @@ func NewAdapter(world *World, spawns []SpawnPoint) *Adapter {
 	return &Adapter{world: world, spawns: spawns}
 }
 
-// Join spawns the player's entity at the next spawn point.
+// Join spawns the player's entity at the next spawn point. The late-join
+// roster is NOT broadcast from here — JoinEvents hands it to the joining
+// session only (zone.JoinEvents capability, M6-1C §1.3).
 func (a *Adapter) Join(tick uint32, who zone.Identity) (zone.EntityID, bool) {
-	// Late-joiner backlog: bodies that spawned before this session arrived.
-	a.world.AnnounceExisting()
 	sp := a.spawns[a.spawnRound%len(a.spawns)]
 	a.spawnRound++
 	e := a.world.SpawnPlayer(who.CharacterName, sp.Pos, sp.Yaw, tick)
 	e.UserID = who.UserID
 	e.CharacterID = who.CharacterID
 	return zone.EntityID(e.NetID), true
+}
+
+// JoinEvents returns the late-join roster — every body and structure that
+// existed before this join, excluding the joiner's own SPAWN (broadcast by
+// SpawnPlayer). The actor delivers it to the joining session only, through
+// the same sequencing/retransmission path as broadcast events; old sessions
+// never receive the roster again.
+func (a *Adapter) JoinEvents(tick uint32, who zone.Identity, entity zone.EntityID) []protocol.Event {
+	bodies := a.world.RosterSpawns(uint16(entity))
+	if len(bodies) == 0 {
+		return nil
+	}
+	out := make([]protocol.Event, 0, len(bodies))
+	for _, b := range bodies {
+		out = append(out, eventFromBody(b))
+	}
+	return out
 }
 
 // Leave despawns an entity.
@@ -70,16 +87,22 @@ func (a *Adapter) DrainEvents() []protocol.Event {
 	}
 	out := make([]protocol.Event, 0, len(bodies))
 	for _, b := range bodies {
-		out = append(out, protocol.Event{
-			Seq: 0, Tick: b.Tick, Kind: b.Kind,
-			Attacker: b.Attacker, Target: b.Target, Amount: b.Amount,
-			DamageType: b.DamageType, HitFlags: b.HitFlags, AttackID: b.AttackID,
-			Killer: b.Killer, Name: b.Name,
-			X: float32(b.X), Y: float32(b.Y), Z: float32(b.Z), Yaw: float32(b.Yaw),
-			MaxHealth: b.MaxHealth, Reason: b.Reason,
-		})
+		out = append(out, eventFromBody(b))
 	}
 	return out
+}
+
+// eventFromBody maps a simulation event body to its wire form (Seq left for
+// the actor; shared by DrainEvents and JoinEvents).
+func eventFromBody(b EventBody) protocol.Event {
+	return protocol.Event{
+		Seq: 0, Tick: b.Tick, Kind: b.Kind,
+		Attacker: b.Attacker, Target: b.Target, Amount: b.Amount,
+		DamageType: b.DamageType, HitFlags: b.HitFlags, AttackID: b.AttackID,
+		Killer: b.Killer, Name: b.Name,
+		X: float32(b.X), Y: float32(b.Y), Z: float32(b.Z), Yaw: float32(b.Yaw),
+		MaxHealth: b.MaxHealth, Reason: b.Reason,
+	}
 }
 
 // OwnState is the recipient's authoritative snapshot state.
