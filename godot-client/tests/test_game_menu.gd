@@ -190,14 +190,17 @@ func test_the_online_menu_offers_everything_and_shows_the_ping() -> void:
 	var menu: GameMenu = _menu_with(client, channel)
 	for button: Button in menu.get_buttons():
 		assert_true(button.visible, "%s is offered" % button.text)
-	assert_eq(menu.get_buttons().size(), 5)
+	assert_eq(menu.get_buttons().size(), 6)
 	assert_eq(menu.get_continue_button().text, "Continue")
+	assert_eq(menu.get_settings_button().text, "Settings")
+	assert_eq(menu.get_zones_button().text, "Zone switch")
 	assert_eq(menu.get_stuck_button().text, "Stuck")
 	assert_eq(menu.get_disconnect_button().text, "Disconnect")
 	assert_true(menu.get_ping_label().visible)
 	assert_true(menu.get_ping_label().text.begins_with("Ping"), menu.get_ping_label().text)
 	assert_false(menu.get_stuck_button().disabled, "stuck is available out of combat")
 	assert_false(menu.get_disconnect_note().visible, "and leaving is immediate out of combat")
+	assert_false(menu.get_zones_button().disabled, "the zone list is reachable in the world")
 
 
 func test_in_combat_stuck_is_off_and_disconnect_says_the_body_stays() -> void:
@@ -233,16 +236,19 @@ func test_the_menu_buttons_emit_their_signals() -> void:
 	var client: FakeClient = _client()
 	var channel: UnstuckChannel = _channel(client)
 	var menu: GameMenu = _menu_with(client, channel)
-	var counts: Dictionary = {"settings": 0, "stuck": 0, "disconnect": 0, "quit": 0}
+	var counts: Dictionary = {"settings": 0, "zones": 0, "stuck": 0,
+			"disconnect": 0, "quit": 0}
 	menu.settings_requested.connect(func() -> void: counts["settings"] += 1)
+	menu.zones_requested.connect(func() -> void: counts["zones"] += 1)
 	menu.unstuck_requested.connect(func() -> void: counts["stuck"] += 1)
 	menu.disconnect_requested.connect(func() -> void: counts["disconnect"] += 1)
 	menu.quit_requested.connect(func() -> void: counts["quit"] += 1)
 	menu.get_settings_button().pressed.emit()
+	menu.get_zones_button().pressed.emit()
 	menu.get_stuck_button().pressed.emit()
 	menu.get_disconnect_button().pressed.emit()
 	menu.get_quit_button().pressed.emit()
-	assert_eq(counts, {"settings": 1, "stuck": 1, "disconnect": 1, "quit": 1})
+	assert_eq(counts, {"settings": 1, "zones": 1, "stuck": 1, "disconnect": 1, "quit": 1})
 	menu.open()
 	menu.get_continue_button().pressed.emit()
 	assert_false(menu.is_open(), "Continue closes it")
@@ -255,6 +261,8 @@ func test_the_menu_texts_follow_the_language_and_are_spanish_by_default_for_play
 	with_locale("es")
 	await wait_process_frames(1)
 	assert_eq(menu.get_continue_button().text, "Continuar")
+	assert_eq(menu.get_settings_button().text, "Ajustes")
+	assert_eq(menu.get_zones_button().text, "Cambiar de zona")
 	assert_eq(menu.get_stuck_button().text, "Atascado")
 	assert_eq(menu.get_disconnect_button().text, "Desconectar")
 	assert_eq(menu.get_quit_button().text, "Salir del juego")

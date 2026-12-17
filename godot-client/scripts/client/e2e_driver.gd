@@ -797,83 +797,69 @@ func _run_reconnect_phase() -> bool:
 ## must roll back to this exact session. do_combat adds the post-switch
 ## movement/attack proof (attacker role only).
 func _run_zone_switch_phase(do_combat: bool) -> bool:
-	var character_id: String = "char-" + _config.display_name
+	# The whole sequence runs through ZoneSwitchFlow — the same business
+	# path the player's zone menu uses (M6-1A). Fault injection (the
+	# rollback probes) stays here, on the test side.
+	var flow: ZoneSwitchFlow = _online.get_zone_switch_flow()
 	#1. The save barrier: same save_id twice → duplicate=true and the same
-	# authoritative snapshot both times (client never submits state values).
-	var save_id: String = "ho-" + str(Time.get_ticks_usec())
-	var payload: Dictionary = {"character_id": character_id, "save_id": save_id,
-			"from_zone": str(_online._zone_id)}
-	var s1: Dictionary = await _rpc_quest_code("handoff_save", payload)
-	if int(s1["code"]) != 0:
-		_errors.append("handoff_save falló con código %d" % int(s1["code"]))
+	# immutable receipt both times (client never submits state values).
+	var started: Dictionary = flow.begin_flow()
+	if not bool(started.get("ok", false)):
+		_errors.append("begin_flow: " + str(started.get("error", "")))
 		return false
-	if bool(s1["data"].get("duplicate", true)):
-		_errors.append("el primer guardado salió como duplicado")
+	var op: int = int(started["op"])
+	var barrier: Dictionary = await flow.save_barrier()
+	if not bool(barrier.get("ok", false)):
+		_errors.append(str(barrier.get("error", "")))
+		fail_flow(flow, str(barrier.get("error", "")))
 		return false
-	var s2: Dictionary = await _rpc_quest_code("handoff_save", payload)
-	if int(s2["code"]) != 0 or not bool(s2["data"].get("duplicate", false)):
-		_errors.append("el save_id repetido no devolvió duplicate=true")
-		return false
-	for k: String in ["level", "xp_total", "gold"]:
-		if s1["data"].get(k) != s2["data"].get(k):
-			_errors.append("recibo de guardado inestable en %s" % k)
-			return false
 	_handoff_dup = true
-	#2. Server-side state before the switch (compared after it).
+	#2. Server-side state before the switch (compared after it, field by
+	# field — a failed query never counts as an empty-but-equal snapshot).
 	var prof_before: Dictionary = await _profile_snapshot()
-	var quests_before: Array = await _quest_snapshot()
-	if prof_before.is_empty():
+	var quests_before: Dictionary = await _quest_snapshot()
+	if not bool(prof_before.get("ok", false)) \
+			or not bool(quests_before.get("ok", false)):
+		_errors.append("estado previo ilegible: %s / %s" % [
+				str(prof_before.get("error", "")), str(quests_before.get("error", ""))])
+		fail_flow(flow, "estado previo ilegible")
 		return false
 	#3. Pick the other live zone from the registry.
-	var zones: Dictionary = await _rpc_quest_code("get_zones", {})
-	if int(zones["code"]) != 0:
-		_errors.append("get_zones falló con código %d" % int(zones["code"]))
+	var zones: Dictionary = await flow.list_zones()
+	if not bool(zones.get("ok", false)):
+		_errors.append("get_zones falló: " + str(zones.get("error", "")))
+		fail_flow(flow, str(zones.get("error", "")))
 		return false
 	var target: String = ""
-	var target_host: String = ""
-	var target_port: int = 0
-	for z: Dictionary in (zones["data"] as Dictionary).get("zones", []):
-		if str(z.get("zone_id", "")) != str(_online._zone_id) \
-				and str(z.get("status", "")) == "live":
+	for z: Dictionary in zones["zones"]:
+		if not bool(z.get("current", false)) and str(z.get("status", "")) == "live":
 			target = str(z["zone_id"])
-			target_host = str(z.get("host", ""))
-			target_port = int(z.get("port", 0))
 			break
 	if target.is_empty():
 		# Single-zone runs (m3/m5 compatibility): no switch to attempt.
 		print("[E2E] una sola zona viva: fase de conmutación omitida")
+		flow.cancel_flow()
 		return true
-	#4. One-time ticket for the target zone (character_name matters: the
-	# zone spawns by ticket name and the transport marks the own SPAWN by
-	# display-name equality — without it the ticket defaults to "Hero" and
-	# the new session never sees its own spawn).
-	var jr: Dictionary = await _rpc_quest_code("join_zone", {
-			"character_id": character_id,
-			"character_name": _config.display_name,
-			"zone_id": target})
-	if int(jr["code"]) != 0:
-		_errors.append("join_zone(%s) falló con código %d" % [target, int(jr["code"])])
-		return false
-	var jd: Dictionary = jr["data"]
-	var ticket: String = str(jd.get("ticket", ""))
-	var host: String = str(jd.get("host", target_host))
-	var port: int = int(jd.get("port", target_port))
-	if ticket.is_empty() or host.is_empty() or port <= 0 \
-			or str(jd.get("zone_id", "")) != target:
-		_errors.append("join_zone devolvió destino inválido: %s" % JSON.stringify(jd))
+	#4. One-time ticket for the target zone.
+	var ticket: Dictionary = await flow.request_ticket(target)
+	if not bool(ticket.get("ok", false)):
+		_errors.append(str(ticket.get("error", "")))
+		fail_flow(flow, str(ticket.get("error", "")))
 		return false
 	#5. Rollback probes: a corrupted ticket (the zone must REJECT it) and an
 	# unreachable endpoint (AUTH timeout). Both must abort and restore THIS
 	# session — no half-switched state.
-	if not await _probe_switch_rollback(host, port, ticket):
+	if not await _probe_switch_rollback(str(ticket["host"]), int(ticket["port"]),
+			str(ticket["ticket"])):
+		fail_flow(flow, "sonda de reversión fallida")
 		return false
 	#6. The real switch: AUTH/WELCOME/READY/spawn on the target, and only
 	# then the old zone gets its LEAVE (OnlineMain sends it from
 	# _on_local_spawned once the new local spawn has landed).
-	var old_id: int = _online._client.get_instance_id()
-	var err: String = _online.begin_zone_switch(host, port, ticket.to_utf8_buffer(), target)
-	if err != "":
-		_errors.append("begin_zone_switch: " + err)
+	var begun: Dictionary = flow.begin_switch(op, str(ticket["host"]),
+			int(ticket["port"]), str(ticket["ticket"]).to_utf8_buffer(), target)
+	if not bool(begun.get("ok", false)):
+		_errors.append("begin_switch: " + str(begun.get("error", "")))
 		return false
 	_rebind_packet_observation()
 	_dummy_net_id = 0
@@ -881,24 +867,9 @@ func _run_zone_switch_phase(do_combat: bool) -> bool:
 	_peer_net_id = 0
 	var spawns_before: int = _own_spawn_count
 	var snaps_before: int = _snapshot_count
-	var deadline: float = Time.get_ticks_msec() / 1000.0 + SWITCH_TIMEOUT_S
-	var arrived := false
-	while Time.get_ticks_msec() / 1000.0 < deadline:
-		if not str(_online._zone_switch_error).is_empty():
-			_errors.append("conmutación abortada: " + str(_online._zone_switch_error))
-			_rebind_packet_observation()
-			return false
-		if is_instance_valid(_online._client) \
-				and _online._client.get_instance_id() != old_id \
-				and _online._client._state == NetClient.State.IN_WORLD \
-				and not _online._switching:
-			arrived = true
-			break
-		await get_tree().process_frame
-	if not arrived:
-		_errors.append("la nueva zona nunca llegó al mundo")
-		if _online._switching:
-			_online._abort_zone_switch("timeout del E2E")
+	var arrived: Dictionary = await flow.await_switch(op, SWITCH_TIMEOUT_S)
+	if not bool(arrived.get("ok", false)):
+		_errors.append("conmutación fallida: " + str(arrived.get("error", "")))
 		_rebind_packet_observation()
 		return false
 	# The old session must be fully gone (its LEAVE flushed) — otherwise the
@@ -917,11 +888,22 @@ func _run_zone_switch_phase(do_combat: bool) -> bool:
 	if _snapshot_count <= snaps_before + 2:
 		_errors.append("sin snapshots de la zona destino")
 		return false
-	#8. Server-side state survived: profile/quests/XP/gold/bag identical.
+	#8. Server-side state survived: full business content (character_id,
+	# level, xp, gold, bag, every item field, equipment, quest progress).
 	var prof_after: Dictionary = await _profile_snapshot()
-	var quests_after: Array = await _quest_snapshot()
-	if prof_after != prof_before or quests_after != quests_before:
-		_errors.append("el estado del personaje cambió durante la conmutación")
+	var quests_after: Dictionary = await _quest_snapshot()
+	if not bool(prof_after.get("ok", false)) \
+			or not bool(quests_after.get("ok", false)):
+		_errors.append("estado posterior ilegible (no vale como vacío): %s / %s" % [
+				str(prof_after.get("error", "")), str(quests_after.get("error", ""))])
+		return false
+	var profile_differences: Array = ZoneStateCompare.profile_diff(
+			prof_before["snapshot"], prof_after["snapshot"])
+	var quest_differences: Array = ZoneStateCompare.quest_diff(
+			quests_before["snapshot"], quests_after["snapshot"])
+	if not profile_differences.is_empty() or not quest_differences.is_empty():
+		_errors.append("el estado del personaje cambió durante la conmutación: %s" % [
+				"; ".join(PackedStringArray(profile_differences + quest_differences))])
 		return false
 	_zone_switch_state_match = true
 	await _shot("10_zone_switch.png")
@@ -1010,34 +992,32 @@ func _begin_probe(host: String, port: int, ticket: String, old_id: int,
 	return str(_online._zone_switch_error)
 
 
-## Server-side profile snapshot for the pre/post switch comparison.
+## Server-side profile snapshot (full business content) for the pre/post
+## switch comparison: {ok, error, snapshot}. A failed query returns ok=false
+## and can never pass as an empty-but-equal snapshot (M6-1A).
 func _profile_snapshot() -> Dictionary:
 	var r: Dictionary = await _rpc_quest_code("get_profile",
 			{"character_id": "char-" + _config.display_name})
-	if int(r["code"]) != 0:
+	if int(r["code"]) != 0 or r.get("data") == null:
 		_errors.append("get_profile falló con código %d" % int(r["code"]))
-		return {}
-	var d: Dictionary = r["data"]
-	return {"level": int(d.get("level", -1)), "xp_total": int(d.get("xp_total", -1)),
-		"gold": int(d.get("gold", -1)), "bag_slots": int(d.get("bag_slots", -1)),
-		"items": (d.get("items", []) as Array).size()}
+		return {"ok": false, "error": "get_profile", "snapshot": {}}
+	return ZoneStateCompare.profile_from(r["data"])
 
 
-## Server-side quest snapshot (sorted active/completed ids) for the same
-## comparison.
-func _quest_snapshot() -> Array:
+## Server-side quest snapshot (quest_id/state/progress/complete per quest)
+## for the same comparison; same error contract as [method _profile_snapshot].
+func _quest_snapshot() -> Dictionary:
 	var r: Dictionary = await _rpc_quest_code("get_quests",
 			{"character_id": "char-" + _config.display_name})
-	if int(r["code"]) != 0:
+	if int(r["code"]) != 0 or r.get("data") == null:
 		_errors.append("get_quests falló con código %d" % int(r["code"]))
-		return []
-	var out: Array = []
-	for q: Dictionary in (r["data"] as Dictionary).get("active", []):
-		out.append("a:" + str(q.get("quest_id", "")))
-	for q: Dictionary in (r["data"] as Dictionary).get("completed", []):
-		out.append("c:" + str(q.get("quest_id", "")))
-	out.sort()
-	return out
+		return {"ok": false, "error": "get_quests", "snapshot": []}
+	return ZoneStateCompare.quests_from(r["data"])
+
+
+## Releases the flow operation after a failure recorded before begin_switch.
+func fail_flow(flow: ZoneSwitchFlow, reason: String) -> void:
+	flow.fail_flow(ZoneSwitchFlow.STAGE_FAILED, reason)
 
 
 ## Post-switch combat proof (attacker role): walk to the dummy's known spot
@@ -1231,52 +1211,15 @@ func _run_fortress_observer_phase() -> bool:
 	return _errors.is_empty()
 
 
-## Creates a fresh Nakama client on a new node when the join's node is
-## gone; the retained session token is reused.
-func _rebuild_nakama_client() -> NakamaClient:
-	var host: String = _config.nakama_address
-	var port: int = NakamaFlow.DEFAULT_PORT
-	var colon: int = host.rfind(":")
-	if colon > 0:
-		port = int(host.substr(colon + 1))
-		host = host.substr(0, colon)
-	if host.is_empty():
-		return null
-	var node: Node = load("res://addons/com.heroiclabs.nakama/Nakama.gd").new()
-	_online.add_child(node)
-	var client: NakamaClient = node.create_client(NakamaFlow.SERVER_KEY, host, port, "http")
-	NakamaFlow.last_nakama = node
-	NakamaFlow.last_client = client
-	print("[E2E] Nakama client rebuilt on a fresh node")
-	return client
-
-
 ## Calls a Nakama RPC and returns the parsed inner payload, or the gRPC
 ## error code (>0) as a second value when the server refused (the quest
-## prerequisite probe asserts on it).
+## prerequisite probe asserts on it). Thin wrapper over NakamaFlow.rpc —
+## the same real RPC path the player-facing zone-switch flow uses (M6-1A).
 func _rpc_quest_code(id: String, payload: Dictionary) -> Dictionary:
-	var session = NakamaFlow.last_session
-	if session == null:
-		_errors.append("sin sesión Nakama para " + id)
-		return {"data": null, "code": -1}
-	var client = NakamaFlow.last_client
-	if client == null or not is_instance_valid(client) \
-			or not is_instance_valid(NakamaFlow.last_nakama):
-		client = _rebuild_nakama_client()
-		if client == null:
-			return {"data": null, "code": -1}
-	var resp = await client.rpc_async(session, id, JSON.stringify(payload))
-	if resp == null:
-		_errors.append("%s sin respuesta" % id)
-		return {"data": null, "code": -1}
-	if resp.is_exception():
-		var exc = resp.get_exception()
-		return {"data": null, "code": int(exc.grpc_status_code)}
-	var inner: Variant = JSON.parse_string(str(resp.payload))
-	if typeof(inner) != TYPE_DICTIONARY:
-		_errors.append("%s payload ilegible: %s" % [id, str(resp.payload)])
-		return {"data": null, "code": -1}
-	return {"data": inner, "code": 0}
+	var r: Dictionary = await NakamaFlow.rpc(id, payload, _online)
+	if str(r.get("error", "")) != "":
+		_errors.append(str(r["error"]))
+	return {"data": r.get("data"), "code": int(r.get("code", -1))}
 
 
 ## M5-4 acceptance (attacker role): accept the closed-loop quest before the
@@ -1309,30 +1252,14 @@ func _run_quest_phase() -> bool:
 ## Calls a Nakama RPC over the retained session; returns the parsed inner
 ## payload or null (errors are appended).
 func _rpc_progression(id: String, payload: Dictionary) -> Variant:
-	var session = NakamaFlow.last_session
-	if session == null:
-		_errors.append("sin sesión Nakama para " + id)
+	var r: Dictionary = await NakamaFlow.rpc(id, payload, _online)
+	if str(r.get("error", "")) != "":
+		_errors.append(str(r["error"]))
 		return null
-	var client = NakamaFlow.last_client
-	# Self-heal: a later flow step may have freed the join's Nakama node
-	# (the HTTP adapter is its child); the session token outlives it.
-	if client == null or not is_instance_valid(client) 			or not is_instance_valid(NakamaFlow.last_nakama):
-		client = _rebuild_nakama_client()
-		if client == null:
-			_errors.append("sin cliente Nakama para " + id)
-			return null
-	var resp = await client.rpc_async(session, id, JSON.stringify(payload))
-	if resp == null:
-		_errors.append("%s sin respuesta" % id)
+	if int(r.get("code", -1)) != 0:
+		_errors.append("%s falló con código %d" % [id, int(r["code"])])
 		return null
-	if resp.is_exception():
-		_errors.append("%s falló: %s" % [id, str(resp.get_exception())])
-		return null
-	var inner: Variant = JSON.parse_string(str(resp.payload))
-	if typeof(inner) != TYPE_DICTIONARY:
-		_errors.append("%s payload ilegible: %s" % [id, str(resp.payload)])
-		return null
-	return inner
+	return r.get("data")
 
 
 ## M5-3 acceptance (attacker role): get_profile (server-created defaults),

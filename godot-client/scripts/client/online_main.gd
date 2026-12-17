@@ -521,6 +521,24 @@ func _free_session_nodes() -> void:
 
 # --- Zone switch (M6-1) --------------------------------------------------------------------------
 
+## The zone-switch business path (M6-1A): shared by the game menu and the
+## E2E driver so player and tests run the same code.
+var _zone_flow: ZoneSwitchFlow = null
+var _zone_menu: ZoneMenu = null
+
+
+func get_zone_switch_flow() -> ZoneSwitchFlow:
+	if _zone_flow == null:
+		_zone_flow = ZoneSwitchFlow.new(self)
+	return _zone_flow
+
+
+## The display name the switch flow puts in tickets and character ids
+## (read through the instance so the flow works in tests too).
+func get_display_name() -> String:
+	return str(config.display_name) if config != null else ""
+
+
 ## Builds the target zone's session while the old one is still connected: the
 ## LEAVE to the old zone goes out only after the new zone has welcomed and
 ## spawned us (docs requirement4's order: ticket → AUTH → WELCOME/spawn → LEAVE).
@@ -531,6 +549,11 @@ func begin_zone_switch(host: String, port: int, ticket: PackedByteArray, zone_id
 	if _client == null or not is_instance_valid(_client) \
 			or _client.get_state() != NetClient.State.IN_WORLD:
 		return "no hay sesión activa para conmutar"
+	# A previous switch's old session is still pending release (its LEAVE was
+	# sent, the flush just had not completed): settle it now so the stash
+	# below cannot overwrite it and leak the nodes (M6-1A rapid A→B→A).
+	if _old_client != null:
+		_free_old_session()
 	_switching = true
 	_zone_switch_error = ""
 	# Stash the old session; it keeps running (no LEAVE yet) but its signals
@@ -589,13 +612,27 @@ func _finish_zone_switch() -> void:
 		_ui_root.end_session()
 	# LEAVE the old zone NOW (requirement4: only after the new spawn).
 	var oc := _old_client
-	oc.disconnected.connect(func(_text: String): _free_old_session(), CONNECT_ONE_SHOT)
+	# The release callbacks are bound to THIS old session: a rapid follow-up
+	# switch replaces _old_client, and a stale timer or a late disconnect
+	# from the previous one must not free the next switch's old session
+	# (M6-1A: rapid A→B→A and delayed-callback races).
+	oc.disconnected.connect(
+			func(_text: String) -> void: _free_old_session_if(oc),
+			CONNECT_ONE_SHOT)
 	if oc.get_state() == NetClient.State.IN_WORLD \
 			or oc.get_state() == NetClient.State.WELCOMED \
 			or oc.get_state() == NetClient.State.READY_SENT:
 		oc.leave()
 	# Fallback if the flush never completes.
-	get_tree().create_timer(2.0).timeout.connect(_free_old_session)
+	get_tree().create_timer(2.0).timeout.connect(
+			func() -> void: _free_old_session_if(oc))
+
+
+## Frees the stashed old session only if it is still [param expected]: the
+## idempotent release of a previous switch must never touch a newer one.
+func _free_old_session_if(expected: NetClient) -> void:
+	if _old_client == expected:
+		_free_old_session()
 
 
 ## Frees the stashed old session (idempotent; deferred until the LEAVE flushed).
@@ -733,6 +770,9 @@ func _reconnect_session() -> void:
 	_reconnect_attempts += 1
 	print("[Eldmark] Reconexión automática %d/%d tras caída de zona" % [
 			_reconnect_attempts, MAX_RECONNECT_ATTEMPTS])
+	# Player-visible hint (M6-1A): the loading screen says "connecting"
+	# instead of the world silently sitting there during the retries.
+	_show_connecting()
 	_teardown_session()
 	var error_text: String = await NakamaFlow.join(config, self)
 	if _quitting or _returning_to_menu:
@@ -1257,9 +1297,44 @@ func _setup_ui() -> void:
 		return
 	_ui_root.leave_requested.connect(_on_leave_requested)
 	_ui_root.quit_requested.connect(_on_ui_quit_requested)
+	_ui_root.zones_requested.connect(_on_zones_requested)
 	var notice: ConnectionNotice = _ui_root.get_connection_notice()
 	notice.retry_requested.connect(_on_notice_retry)
 	notice.back_requested.connect(_on_notice_back)
+	# Zone menu (M6-1A): the player-facing switch window, bound to the same
+	# ZoneSwitchFlow the E2E driver drives.
+	_zone_menu = ZoneMenu.new()
+	_zone_menu.name = "ZoneMenu"
+	_ui_root.get_layer(UIRoot.Layer.MODALS).add_child(_zone_menu)
+	_ui_root.register_window(_zone_menu, UIRoot.POLICY_WINDOW)
+	_zone_menu.bind(get_zone_switch_flow(), self)
+	_zone_menu.relogin_requested.connect(_on_zone_relogin)
+	_zone_menu.reselect_requested.connect(_on_zone_reselect)
+
+
+# "Zone switch" in the game menu: open the zone list (M6-1A).
+func _on_zones_requested() -> void:
+	if _zone_menu != null and not _zone_menu.is_open():
+		_zone_menu.open()
+
+
+# ZoneMenu recovery: the old zone is gone too, so the way back is a fresh
+# login (same path as the connection notice's Retry).
+func _on_zone_relogin() -> void:
+	if _quitting:
+		return
+	_hide_connection_notice()
+	_teardown_session.call_deferred()
+	_restart_session.call_deferred()
+
+
+# ZoneMenu recovery: leave to the realm/front choice (the connection
+# notice's Back).
+func _on_zone_reselect() -> void:
+	if _quitting:
+		return
+	_hide_connection_notice()
+	_go_back.call_deferred()
 
 
 # "Connecting": the zone is not known yet.

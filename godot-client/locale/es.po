@@ -1570,6 +1570,7 @@ msgid "On"
 msgstr "Activada"
 
 #: scripts/client/ui/connection_notice.gd
+#: scripts/client/ui/zone_menu.gd
 msgctxt "connection"
 msgid "Back"
 msgstr "Volver"
@@ -1595,6 +1596,7 @@ msgid "Leaving the zone"
 msgstr "Saliendo de la zona"
 
 #: scripts/client/ui/connection_notice.gd
+#: scripts/client/ui/zone_menu.gd
 msgctxt "connection"
 msgid "Retry"
 msgstr "Reintentar"
@@ -1665,6 +1667,11 @@ msgstr "Ajustes"
 msgctxt "menu"
 msgid "Stuck"
 msgstr "Atascado"
+
+#: scripts/client/ui/game_menu.gd
+msgctxt "menu"
+msgid "Zone switch"
+msgstr "Cambiar de zona"
 
 #: scripts/client/ui/game_menu.gd
 msgctxt "ping"
@@ -1911,6 +1918,85 @@ msgstr "Salir del juego"
 msgctxt "stuck"
 msgid "Stuck: {seconds} s"
 msgstr "Atascado: {seconds} s"
+
+#: scripts/client/ui/zone_menu.gd
+msgid "Zones"
+msgstr "Zonas"
+
+#: scripts/client/ui/zone_menu.gd
+msgctxt "zone_menu"
+msgid "A switch is already in progress"
+msgstr "Ya hay un cambio de zona en curso"
+
+#: scripts/client/ui/zone_menu.gd
+msgctxt "zone_menu"
+msgid "Available"
+msgstr "Disponible"
+
+#: scripts/client/ui/zone_menu.gd
+msgctxt "zone_menu"
+msgid "Connecting to the zone…"
+msgstr "Conectando con la zona…"
+
+#: scripts/client/ui/zone_menu.gd
+msgctxt "zone_menu"
+msgid "Current"
+msgstr "Actual"
+
+#: scripts/client/ui/zone_menu.gd
+msgctxt "zone_menu"
+msgid "Current zone: {zone}"
+msgstr "Zona actual: {zone}"
+
+#: scripts/client/ui/zone_menu.gd
+msgctxt "zone_menu"
+msgid "Draining"
+msgstr "En cierre"
+
+#: scripts/client/ui/zone_menu.gd
+msgctxt "zone_menu"
+msgid "Full"
+msgstr "Llena"
+
+#: scripts/client/ui/zone_menu.gd
+msgctxt "zone_menu"
+msgid "Lost"
+msgstr "Perdida"
+
+#: scripts/client/ui/zone_menu.gd
+msgctxt "zone_menu"
+msgid "Refresh"
+msgstr "Actualizar"
+
+#: scripts/client/ui/zone_menu.gd
+msgctxt "zone_menu"
+msgid "Saving your character…"
+msgstr "Guardando tu personaje…"
+
+#: scripts/client/ui/zone_menu.gd
+msgctxt "zone_menu"
+msgid "Switch"
+msgstr "Cambiar"
+
+#: scripts/client/ui/zone_menu.gd
+msgctxt "zone_menu"
+msgid "Switching to {zone}…"
+msgstr "Cambiando a {zone}…"
+
+#: scripts/client/ui/zone_menu.gd
+msgctxt "zone_menu"
+msgid "Zone list unavailable: {reason}"
+msgstr "Lista de zonas no disponible: {reason}"
+
+#: scripts/client/ui/zone_menu.gd
+msgctxt "zone_menu"
+msgid "Zone switch complete"
+msgstr "Cambio de zona completado"
+
+#: scripts/client/ui/zone_menu.gd
+msgctxt "zone_menu"
+msgid "Zone switch failed: {reason}"
+msgstr "El cambio de zona falló: {reason}"
 
 #: scripts/client/unstuck_channel.gd
 msgctxt "stuck"
