@@ -289,6 +289,17 @@ func _in_world() -> bool:
 	return is_instance_valid(_client) and _client._state == NetClient.State.IN_WORLD
 
 
+## true while OnlineMain's CURRENT session client is in the world — used
+## across the relogin, where the driver's cached ref points at the session
+## that was just torn down (M6-1A).
+func _current_session_in_world() -> bool:
+	if _online == null:
+		return false
+	var client: NetClient = _online._client
+	return client != null and is_instance_valid(client) \
+			and client.get_state() == NetClient.State.IN_WORLD
+
+
 func _local_character() -> Node:
 	var found: Array = get_tree().current_scene.find_children("LocalPlayer", "", true, false)
 	return found[0] if not found.is_empty() else null
@@ -1282,6 +1293,10 @@ func _run_switch_fail() -> void:
 		return
 	print("[E2E] conmutación fallida como se esperaba: %s" % _switch_fail_reason)
 	await _shot("02_switch_failed.png")
+	# The abort restored the OLD session: re-sync the driver's cached client
+	# and transport (the begin had rebound them to the doomed new one, which
+	# is now freed — a stale ref crashes every later check).
+	_rebind_packet_observation()
 
 	# Recovery: the restored session keeps working, or — when the old zone
 	# died too — the recovery entry (relogin) brings a live session back.
@@ -1291,7 +1306,10 @@ func _run_switch_fail() -> void:
 	if old_gone:
 		print("[E2E] la zona antigua también se perdió: vía de recuperación")
 		_online._on_zone_relogin()
-		var back: bool = await _wait_until(_in_world, 25.0)
+		# The relogin builds a NEW session: wait on OnlineMain's live client
+		# (the cached one points at the torn-down session) and follow it.
+		var back: bool = await _wait_until(_current_session_in_world, 25.0)
+		_rebind_packet_observation()
 		_switch_fail_relogin = back
 		if not back:
 			_errors.append("el reintento de acceso no trajo una sesión")

@@ -37,7 +37,10 @@ note "build go-zone"
 
 note "clean leftovers"
 taskkill //IM Godot_v4.7.2-stable_win64.exe //F >/dev/null 2>&1
-for port in 24700 24701 24702 24703 24704 24705 24706 24707 8450 8449; do
+# Zone ports only: 8450/8449 belong to Docker's own port forwards for the
+# nakama container — killing those listeners kills the Docker backend and
+# takes the engine pipe down with it (three failed runs before this note).
+for port in 24700 24701 24702 24703 24704 24705 24706 24707; do
   for pid in $(netstat -ano | grep ":$port" | grep -oE "[0-9]+$" | sort -u); do
     taskkill //PID "$pid" //F >/dev/null 2>&1
   done

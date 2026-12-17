@@ -182,7 +182,7 @@ func _activate(control: Control, effect: Callable) -> bool:
 		_send_mouse(MOUSE_BUTTON_LEFT, center, false)
 		return true
 	_send_mouse(MOUSE_BUTTON_LEFT, center, false)
-	if control is Button:
+	if is_instance_valid(control) and control is Button:
 		(control as Button).grab_focus()
 		_press_key(KEY_ENTER)
 		if await _wait_until(effect, 1.5):

@@ -88,6 +88,11 @@ func bind(flow: ZoneSwitchFlow, online: Node) -> void:
 func open() -> void:
 	super()
 	_recovery_box.visible = false
+	# The previous open's rows must not linger: they would satisfy a
+	# rows-ready wait before this open's registry answer lands, and the
+	# click would go to buttons this refresh is about to free (M6-1A
+	# manual probe, second leg).
+	_render_rows([])
 	_refresh_zones()
 
 

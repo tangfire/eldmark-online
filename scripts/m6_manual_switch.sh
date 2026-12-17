@@ -18,7 +18,9 @@ echo "== build go-zone =="
 
 echo "== clean leftovers =="
 taskkill //IM Godot_v4.7.2-stable_win64.exe //F >/dev/null 2>&1
-for port in 24700 24701 24702 24703 8450 8449; do
+# Zone ports only — never 8450/8449: those listeners are Docker's own
+# forwards for the nakama container (killing them kills the engine pipe).
+for port in 24700 24701 24702 24703; do
   for pid in $(netstat -ano | grep ":$port" | grep -oE "[0-9]+$" | sort -u); do
     taskkill //PID "$pid" //F >/dev/null 2>&1
   done
