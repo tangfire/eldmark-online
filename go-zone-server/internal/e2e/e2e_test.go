@@ -427,6 +427,65 @@ func (b *bot) eventAck(seq uint32) error {
 	return b.send(data)
 }
 
+// deliveryStats computes the reliable-event delivery ledger from the
+// recorded arrivals: a duplicate is a retransmitted arrival (seq already
+// seen), a reorder is a GENUINELY NEW event arriving behind newer ones —
+// a retransmission of an old seq is a duplicate, never a reorder.
+func (b *bot) deliveryStats() (reorders, duplicates int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	seen := make(map[uint32]bool, len(b.events))
+	var maxSeq uint32
+	have := false
+	for _, e := range b.events {
+		if seen[e.Seq] {
+			duplicates++
+			continue
+		}
+		if have && e.Seq < maxSeq {
+			reorders++
+		}
+		seen[e.Seq] = true
+		if !have || e.Seq > maxSeq {
+			maxSeq = e.Seq
+			have = true
+		}
+	}
+	return reorders, duplicates
+}
+
+// deliveryStatsFrom is deliveryStats over events from index from on
+// (window-scoped accounting: the caller snapshots len(events) at the
+// window start).
+func (b *bot) deliveryStatsFrom(from int) (reorders, duplicates int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if from < 0 {
+		from = 0
+	}
+	if from > len(b.events) {
+		from = len(b.events)
+	}
+	seen := make(map[uint32]bool, len(b.events)-from)
+	var maxSeq uint32
+	have := false
+	for _, e := range b.events[from:] {
+		if seen[e.Seq] {
+			duplicates++
+			continue
+		}
+		if have && e.Seq < maxSeq {
+			reorders++
+		}
+		seen[e.Seq] = true
+		if !have || e.Seq > maxSeq {
+			maxSeq = e.Seq
+			have = true
+		}
+	}
+	return reorders, duplicates
+}
+
 func (b *bot) counts() (welcomes, rejects, snapshots, events int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
