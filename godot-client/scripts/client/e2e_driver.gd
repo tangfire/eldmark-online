@@ -117,6 +117,31 @@ var _watch_first_pos: Dictionary ={} # net_id -> first position in window
 var _watch_moved_ids: Dictionary ={}
 var _watch_moved: int =0
 
+# M6-1A matrix: the A->B->A return leg, the reward claimed while the switch
+# runs, the busy guard and the failure role (switchfail).
+var _zone_switch_origin: String = ""
+var _zone_switch_return: bool = false
+var _zone_switch_return_target: String = ""
+var _zone_switch_return_peer: bool = false
+var _zone_switch_return_peer_left: bool = false
+var _zone_switch_return_state_match: bool = false
+var _zone_switch_busy_guard: bool = false
+var _zone_switch_reward: bool = false
+var _zone_switch_reward_gold: int = 0
+var _zone_switch_reward_xp: int = 0
+var _peer_despawn_count: int = 0
+var _switch_fail_ok: bool = false
+var _switch_fail_reason: String = ""
+var _switch_fail_code: int = -1
+var _switch_fail_session_usable: bool = false
+var _switch_fail_relogin: bool = false
+var _switch_fail_zone_before: String = ""
+var _switch_fail_zone_after: String = ""
+# The reward claim fired from a one-shot timer inside the switch window.
+var _reward_claim_done: bool = false
+var _reward_claim_data: Dictionary = {}
+var _reward_claim_error: String = ""
+
 
 func begin(config: ClientConfig, online_main: Node) -> void:
 	_config = config
@@ -133,6 +158,8 @@ func begin(config: ClientConfig, online_main: Node) -> void:
 			_run_observer()
 		"watcher":
 			_run_watcher()
+		"switchfail":
+			_run_switch_fail()
 		_:
 			_errors.append("rol E2E desconocido '%s'" % _config.e2e_role)
 			_finish(1)
@@ -192,6 +219,10 @@ func _on_packet(_peer_id: int, bytes: PackedByteArray) -> void:
 			if despawn != null and despawn.net_id == _peer_net_id:
 				_despawn_seen = true
 				_despawn_peer_id = despawn.net_id
+				# The peer is gone from THIS zone (M6-1A: the observer## watches its companion leave on the return leg).
+				_peer_despawn_count += 1
+				_peer_net_id = 0
+				_peer_spawn_name = ""
 		NetProtocol.MSG_ENTITY_EVENT:
 			var event: NetMessages.EntityEvent = NetMessages.EntityEvent.decode(bytes)
 			if event != null and event.event == NetMessages.EntityEvent.Kind.HIT:
@@ -433,6 +464,13 @@ func _run_attacker() -> void:
 	# begin_zone_switch, rollback probes, and the LEAVE to the old zone only
 	# after the new spawn has landed.
 	if not await _run_zone_switch_phase(true):
+		_finish(1)
+		return
+
+	# M6-1A: the way back (A→B→A) through the same flow, right after the
+	# arrival — the rapid leg — claiming the completed fort quest while the
+	# switch runs (the receipt was taken before the reward).
+	if not await _run_zone_switch_return(true):
 		_finish(1)
 		return
 
@@ -856,6 +894,7 @@ func _run_zone_switch_phase(do_combat: bool) -> bool:
 	#6. The real switch: AUTH/WELCOME/READY/spawn on the target, and only
 	# then the old zone gets its LEAVE (OnlineMain sends it from
 	# _on_local_spawned once the new local spawn has landed).
+	_zone_switch_origin = str(_online._zone_id)
 	var begun: Dictionary = flow.begin_switch(op, str(ticket["host"]),
 			int(ticket["port"]), str(ticket["ticket"]).to_utf8_buffer(), target)
 	if not bool(begun.get("ok", false)):
@@ -865,6 +904,7 @@ func _run_zone_switch_phase(do_combat: bool) -> bool:
 	_dummy_net_id = 0
 	_spawn_names.clear()
 	_peer_net_id = 0
+	_peer_despawn_count = 0
 	var spawns_before: int = _own_spawn_count
 	var snaps_before: int = _snapshot_count
 	var arrived: Dictionary = await flow.await_switch(op, SWITCH_TIMEOUT_S)
@@ -943,6 +983,345 @@ func _run_zone_switch_phase(do_combat: bool) -> bool:
 	_zone_switch_target = target
 	print("[E2E] conmutación a %s completada (peer=%d)" % [target, _peer_net_id])
 	return true
+
+
+## M6-1A: the way back to [member _zone_switch_origin] (the A→B→A round
+## trip) through the same ZoneSwitchFlow, started right after the arrival —
+## the rapid leg. With [param with_reward] the daily commission is CLAIMED
+## while the switch is in flight: the save barrier's receipt was taken
+## before the reward, so the post-switch profile must differ from the
+## pre-switch one by exactly that reward and the receipt replay must still
+## show the pre-reward values. The busy guard is probed live (a second
+## begin must be refused).
+func _run_zone_switch_return(with_reward: bool) -> bool:
+	if not _zone_switched:
+		return true # single-zone run: nothing to return from
+	var origin: String = _zone_switch_origin
+	if origin.is_empty():
+		_errors.append("sin zona de origen para volver")
+		return false
+	var flow: ZoneSwitchFlow = _online.get_zone_switch_flow()
+	#1. One operation at a time: a second begin while this one runs must be
+	# refused (the double-click case), or the guard is broken.
+	var started: Dictionary = flow.begin_flow()
+	if not bool(started.get("ok", false)):
+		_errors.append("begin_flow (vuelta): " + str(started.get("error", "")))
+		return false
+	var op: int = int(started["op"])
+	var busy_probe: Dictionary = flow.begin_flow()
+	if bool(busy_probe.get("ok", false)):
+		flow.cancel_flow()
+		_errors.append("el segundo begin_flow no fue rechazado")
+		return false
+	_zone_switch_busy_guard = true
+	#2. Server-side state in the current zone before the way back.
+	var prof_before: Dictionary = await _profile_snapshot()
+	var quests_before: Dictionary = await _quest_snapshot()
+	if not bool(prof_before.get("ok", false)) \
+			or not bool(quests_before.get("ok", false)):
+		_errors.append("estado previo ilegible en la vuelta")
+		flow.fail_flow(ZoneSwitchFlow.STAGE_FAILED, "estado previo ilegible")
+		return false
+	#3. The reward that lands inside the switch window is the daily
+	# commission (claim_reward kind=daily): always earned, once per UTC day
+	# (the run resets storage), and its numbers come back from the server.
+	# The claim itself is fired from a one-shot timer once the new session is
+	# under way, so its answer arrives while the swap runs.
+	#4. Save barrier + ticket for the origin zone.
+	var barrier: Dictionary = await flow.save_barrier()
+	if not bool(barrier.get("ok", false)):
+		_errors.append(str(barrier.get("error", "")))
+		flow.fail_flow(ZoneSwitchFlow.STAGE_FAILED, str(barrier.get("error", "")))
+		return false
+	var ticket: Dictionary = await flow.request_ticket(origin)
+	if not bool(ticket.get("ok", false)):
+		_errors.append(str(ticket.get("error", "")))
+		flow.fail_flow(ZoneSwitchFlow.STAGE_FAILED, str(ticket.get("error", "")))
+		return false
+	#5. The swap: old zone keeps its connection until the new spawn lands.
+	var begun: Dictionary = flow.begin_switch(op, str(ticket["host"]),
+			int(ticket["port"]), str(ticket["ticket"]).to_utf8_buffer(), origin)
+	if not bool(begun.get("ok", false)):
+		_errors.append("begin_switch (vuelta): " + str(begun.get("error", "")))
+		return false
+	_rebind_packet_observation()
+	_dummy_net_id = 0
+	_spawn_names.clear()
+	_peer_net_id = 0
+	var spawns_before: int = _own_spawn_count
+	var snaps_before: int = _snapshot_count
+	if with_reward:
+		_reward_claim_done = false
+		_reward_claim_data = {}
+		_reward_claim_error = ""
+		# The claim request goes out while the swap runs (next frame).
+		get_tree().create_timer(0.02).timeout.connect(_claim_reward_now)
+	var arrived: Dictionary = await flow.await_switch(op, SWITCH_TIMEOUT_S)
+	if not bool(arrived.get("ok", false)):
+		_errors.append("vuelta fallida: " + str(arrived.get("error", "")))
+		_rebind_packet_observation()
+		return false
+	#6. The old session of THIS switch must be released (LEAVE flushed).
+	if not await _wait_until(func() -> bool: return _online._old_client == null, 5.0):
+		_errors.append("la sesión intermedia no se liberó tras el LEAVE")
+		return false
+	if str(_online._zone_id) != origin:
+		_errors.append("zona tras la vuelta = %s, esperaba %s" % [
+				str(_online._zone_id), origin])
+		return false
+	if _own_spawn_count <= spawns_before:
+		_errors.append("sin SPAWN propio en la zona de origen")
+		return false
+	if _snapshot_count <= snaps_before + 2:
+		_errors.append("sin snapshots de la zona de origen")
+		return false
+	#7. State across the way back: identical, except for exactly the reward
+	# that landed while the switch ran (judged against the claim's own
+	# numbers — never loosened to "anything may differ").
+	if with_reward:
+		if not await _wait_until(func() -> bool: return _reward_claim_done, 10.0):
+			_errors.append("la recompensa no se reclamó: " + _reward_claim_error)
+			return false
+		if not _reward_claim_error.is_empty():
+			_errors.append(_reward_claim_error)
+			return false
+	_zone_switch_return_state_match = await _assert_return_state(
+			prof_before, quests_before, with_reward)
+	if not _zone_switch_return_state_match:
+		return false
+	#8. The receipt replayed AFTER the reward must still be the original
+	# (immutable business fields, duplicate=true) — the client-side proof of
+	# the M6-1A idempotency fix on a real switch.
+	if with_reward:
+		if not await _assert_receipt_immutable(barrier):
+			return false
+	await _shot("10b_zone_return.png")
+	_zone_switch_return = true
+	_zone_switch_return_target = origin
+	print("[E2E] vuelta a %s completada (recompensa=%s)" % [origin,
+			"sí" if with_reward else "no"])
+	#9. The observer must land here too (it returns right after seeing us
+	# leave): peer visible again in the origin zone.
+	if not await _wait_until(func() -> bool: return _peer_net_id != 0, 60.0):
+		_errors.append("el compañero nunca llegó a la zona de origen")
+		return false
+	_zone_switch_return_peer = true
+	return _errors.is_empty()
+
+
+## Profile/quest equality across the return, with the reward deltas
+## isolated: only gold/xp/level may move, by exactly the claim's numbers,
+## and only the claimed quest may change state.
+func _assert_return_state(prof_before: Dictionary, quests_before: Dictionary,
+		with_reward: bool) -> bool:
+	var prof_after: Dictionary = await _profile_snapshot()
+	var quests_after: Dictionary = await _quest_snapshot()
+	if not bool(prof_after.get("ok", false)) \
+			or not bool(quests_after.get("ok", false)):
+		_errors.append("estado posterior ilegible en la vuelta")
+		return false
+	var profile_differences: Array = ZoneStateCompare.profile_diff(
+			prof_before["snapshot"], prof_after["snapshot"])
+	var quest_differences: Array = ZoneStateCompare.quest_diff(
+			quests_before["snapshot"], quests_after["snapshot"])
+	if not with_reward:
+		if not profile_differences.is_empty() or not quest_differences.is_empty():
+			_errors.append("el estado cambió en la vuelta: %s" % "; ".join(
+					PackedStringArray(profile_differences + quest_differences)))
+			return false
+		return true
+	var allowed_profile: Array = ["xp_total", "level"]
+	if not ZoneStateCompare.only_allowed(profile_differences, allowed_profile):
+		_errors.append("cambios de estado fuera de la recompensa: %s"
+				% "; ".join(PackedStringArray(profile_differences)))
+		return false
+	if not quest_differences.is_empty():
+		_errors.append("cambios de misión en la vuelta: %s"
+				% "; ".join(PackedStringArray(quest_differences)))
+		return false
+	# The deltas must be EXACTLY the claim's own numbers: xp by xp_gained,
+	# gold untouched (the daily commission pays no gold).
+	var xp_gain: int = int(_reward_claim_data.get("xp_gained", -1))
+	var gold_before: int = int(prof_before["snapshot"]["gold"])
+	var gold_after: int = int(prof_after["snapshot"]["gold"])
+	var xp_before: int = int(prof_before["snapshot"]["xp_total"])
+	var xp_after: int = int(prof_after["snapshot"]["xp_total"])
+	if xp_gain <= 0:
+		_errors.append("la recompensa no trajo cifras: %s"
+				% JSON.stringify(_reward_claim_data))
+		return false
+	if xp_after - xp_before != xp_gain:
+		_errors.append("delta de xp inesperado: %d≠%d" % [
+				xp_after - xp_before, xp_gain])
+		return false
+	if gold_after != gold_before:
+		_errors.append("la recompensa diaria no da oro: %d → %d" % [
+				gold_before, gold_after])
+		return false
+	_zone_switch_reward = true
+	_zone_switch_reward_gold = 0
+	_zone_switch_reward_xp = xp_gain
+	return true
+
+
+## Replays the return's save barrier: duplicate=true with every business
+## field of the ORIGINAL receipt (taken before the reward landed) while the
+## current profile already holds the reward.
+func _assert_receipt_immutable(barrier: Dictionary) -> bool:
+	var replay: Dictionary = await _rpc_quest_code("handoff_save", {
+			"character_id": "char-" + _config.display_name,
+			"save_id": str(barrier["save_id"]),
+			"from_zone": str((barrier["receipt"] as Dictionary).get("from_zone", ""))})
+	if int(replay["code"]) != 0:
+		_errors.append("replay del recibo falló con código %d" % int(replay["code"]))
+		return false
+	var data: Dictionary = replay["data"] if replay["data"] != null else {}
+	if not bool(data.get("duplicate", false)):
+		_errors.append("el replay del recibo no devolvió duplicate=true")
+		return false
+	var original: Dictionary = barrier["receipt"]
+	for key: String in ["level", "xp_total", "gold", "quests_active",
+			"quests_completed", "updated_at"]:
+		if data.get(key) != original.get(key):
+			_errors.append("el recibo cambió tras la recompensa en %s: %s → %s" % [
+					key, str(original.get(key)), str(data.get(key))])
+			return false
+	return true
+
+
+## The claim itself (runs as a one-shot timer callback inside the switch
+## window; the answer is collected by _run_zone_switch_return).
+func _claim_reward_now() -> void:
+	var res: Dictionary = await _rpc_quest_code("claim_reward", {
+			"character_id": "char-" + _config.display_name,
+			"kind": "daily"})
+	if int(res["code"]) != 0:
+		_reward_claim_error = "claim_reward: código %d" % int(res["code"])
+	else:
+		_reward_claim_data = res["data"] if res["data"] != null else {}
+	_reward_claim_done = true
+
+
+## M6-1A failure matrix (role "switchfail"): attempt the doomed switch named
+## by --e2e-switch-target and prove the failure leaves this exact session
+## usable — or, when the script killed the old zone mid-switch, that the
+## recovery entries (the same ones ZoneMenu offers) bring the player back.
+func _run_switch_fail() -> void:
+	if not await _wait_until(_in_world, IN_WORLD_TIMEOUT_S):
+		_errors.append("nunca entró al mundo")
+		_finish(1)
+		return
+	var target: String = _config.e2e_switch_target
+	if target.is_empty():
+		_errors.append("falta --e2e-switch-target")
+		_finish(1)
+		return
+	var flow: ZoneSwitchFlow = _online.get_zone_switch_flow()
+	_switch_fail_zone_before = str(_online._zone_id)
+	await _shot("01_spawn.png")
+	var prof_before: Dictionary = await _profile_snapshot()
+	var snaps_before: int = _snapshot_count
+	var started: Dictionary = flow.begin_flow()
+	if not bool(started.get("ok", false)):
+		_errors.append("begin_flow: " + str(started.get("error", "")))
+		_finish(1)
+		return
+	var op: int = int(started["op"])
+	var barrier: Dictionary = await flow.save_barrier()
+	if not bool(barrier.get("ok", false)):
+		_errors.append(str(barrier.get("error", "")))
+		flow.fail_flow(ZoneSwitchFlow.STAGE_FAILED, str(barrier.get("error", "")))
+		_finish(1)
+		return
+	# The failure itself: a blackholed endpoint (the script kills the old
+	# zone while the AUTH hangs) or a real zone whose ticket/zone fails.
+	var failure: Dictionary = {}
+	if target == "unreachable":
+		_write_switch_window_marker()
+		var begun: Dictionary = flow.begin_switch(op, "127.0.0.1", 9,
+				PackedByteArray([1, 2, 3]), _switch_fail_zone_before)
+		if not bool(begun.get("ok", false)):
+			_errors.append("begin_switch: " + str(begun.get("error", "")))
+			_finish(1)
+			return
+		_rebind_packet_observation()
+		failure = await flow.await_switch(op, SWITCH_TIMEOUT_S)
+	else:
+		var ticket: Dictionary = await flow.request_ticket(target)
+		if bool(ticket.get("ok", false)):
+			var begun: Dictionary = flow.begin_switch(op, str(ticket["host"]),
+					int(ticket["port"]), str(ticket["ticket"]).to_utf8_buffer(),
+					target)
+			if not bool(begun.get("ok", false)):
+				_errors.append("begin_switch: " + str(begun.get("error", "")))
+				_finish(1)
+				return
+			_rebind_packet_observation()
+			failure = await flow.await_switch(op, SWITCH_TIMEOUT_S)
+		else:
+			failure = ticket
+			flow.fail_flow(ZoneSwitchFlow.STAGE_FAILED,
+					str(ticket.get("error", "")))
+	_switch_fail_reason = str(failure.get("error", ""))
+	_switch_fail_code = int(failure.get("code", -1))
+	if bool(failure.get("ok", false)):
+		_errors.append("la conmutación fallida se completó: " + _switch_fail_reason)
+		_finish(1)
+		return
+	print("[E2E] conmutación fallida como se esperaba: %s" % _switch_fail_reason)
+	await _shot("02_switch_failed.png")
+
+	# Recovery: the restored session keeps working, or — when the old zone
+	# died too — the recovery entry (relogin) brings a live session back.
+	var restored: bool = await _wait_until(_in_world, 10.0)
+	var old_gone: bool = flow.old_session_lost() \
+			or await flow.old_zone_unreachable()
+	if old_gone:
+		print("[E2E] la zona antigua también se perdió: vía de recuperación")
+		_online._on_zone_relogin()
+		var back: bool = await _wait_until(_in_world, 25.0)
+		_switch_fail_relogin = back
+		if not back:
+			_errors.append("el reintento de acceso no trajo una sesión")
+		_switch_fail_zone_after = str(_online._zone_id)
+		_switch_fail_session_usable = back
+	else:
+		if not restored:
+			_errors.append("la sesión no se restauró tras el fallo")
+		if str(_online._zone_id) != _switch_fail_zone_before:
+			_errors.append("la zona cambió pese al fallo: %s" % str(_online._zone_id))
+		if _snapshot_count <= snaps_before + 2:
+			_errors.append("sin snapshots tras el fallo")
+		var prof_after: Dictionary = await _profile_snapshot()
+		if not bool(prof_after.get("ok", false)):
+			_errors.append("estado ilegible tras el fallo")
+		elif not ZoneStateCompare.profile_diff(
+				prof_before["snapshot"], prof_after["snapshot"]).is_empty():
+			_errors.append("el estado cambió pese al fallo")
+		# Inputs still reach the server (ack advances) — usable, not just
+		# a window that looks alive.
+		var ack0: int = int(_client._input_ack_tick)
+		Input.action_press("move_forward")
+		await get_tree().create_timer(1.0).timeout
+		Input.action_release("move_forward")
+		if int(_client._input_ack_tick) <= ack0:
+			_errors.append("el input ack no avanzó tras el fallo")
+		_switch_fail_zone_after = str(_online._zone_id)
+		_switch_fail_session_usable = _errors.is_empty()
+	_switch_fail_ok = _errors.is_empty()
+	_finish(0 if _errors.is_empty() else 1)
+
+
+## The marker file the matrix script polls: written once the doomed switch's
+## session is under way (the window where it can kill the old zone).
+func _write_switch_window_marker() -> void:
+	if _config.e2e_report.is_empty():
+		return
+	var file: FileAccess = FileAccess.open(_config.e2e_report + ".window",
+			FileAccess.WRITE)
+	if file != null:
+		file.store_string("window\n")
+		file.close()
 
 
 ## Runs the two doomed switches that prove the rollback path: the target zone
@@ -1149,6 +1528,21 @@ func _run_observer() -> void:
 	# plane path (save barrier, rollback probes, switch) so both roles prove
 	# the handoff from either side. No combat check: the attacker moves.
 	if not await _run_zone_switch_phase(false):
+		_finish(1)
+		return
+
+	# M6-1A: watch the attacker LEAVE this zone on its return leg, then
+	# follow it back to the origin through the same flow.
+	if _zone_switched:
+		var left: bool = await _wait_until(
+				func() -> bool: return _peer_despawn_count > 0, 60.0)
+		if not left:
+			_errors.append("el compañero nunca salió de la zona destino")
+			_finish(1)
+			return
+		_zone_switch_return_peer_left = true
+		await _shot("10b_peer_left.png")
+	if not await _run_zone_switch_return(false):
 		_finish(1)
 		return
 
@@ -1510,6 +1904,23 @@ func _base_report() -> Dictionary:
 		"zone_switch_peer": _zone_switch_peer,
 		"zone_switch_ramp": _zone_switch_ramp,
 		"zone_switch_ramp_seen": _zone_switch_ramp_seen,
+		# M6-1A matrix: the return leg, its reward window and the failure role.
+		"zone_switch_return": _zone_switch_return,
+		"zone_switch_return_target": _zone_switch_return_target,
+		"zone_switch_return_peer": _zone_switch_return_peer,
+		"zone_switch_return_peer_left": _zone_switch_return_peer_left,
+		"zone_switch_return_state_match": _zone_switch_return_state_match,
+		"zone_switch_busy_guard": _zone_switch_busy_guard,
+		"zone_switch_reward": _zone_switch_reward,
+		"zone_switch_reward_gold": _zone_switch_reward_gold,
+		"zone_switch_reward_xp": _zone_switch_reward_xp,
+		"switch_fail_ok": _switch_fail_ok,
+		"switch_fail_reason": _switch_fail_reason,
+		"switch_fail_code": _switch_fail_code,
+		"switch_fail_session_usable": _switch_fail_session_usable,
+		"switch_fail_relogin": _switch_fail_relogin,
+		"switch_fail_zone_before": _switch_fail_zone_before,
+		"switch_fail_zone_after": _switch_fail_zone_after,
 		# M6-1C §2 watcher role (zeroes for the other roles).
 		"watch": {
 			"frames": _watch_frames,

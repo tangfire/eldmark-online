@@ -236,9 +236,9 @@ func _on_switch_pressed(zone_id: String) -> void:
 		return
 	_status_label.text = L10n.tf("Zone switch failed: {reason}",
 			{"reason": str(result.get("error", ""))}, &"zone_menu")
-	# The old zone is gone too: offer the ways back instead of pretending
-	# the restored session is alive.
-	if _flow.old_session_lost():
+	# The old zone is gone too — dead socket or silent registry entry —:
+	# offer the ways back instead of pretending the restored session lives.
+	if _flow.old_session_lost() or await _flow.old_zone_unreachable():
 		_recovery_box.visible = true
 
 

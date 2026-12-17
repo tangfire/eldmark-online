@@ -64,6 +64,12 @@ func TestExternalZoneWatchBots(t *testing.T) {
 		}
 		hold = d
 	}
+	// The zone the tickets are minted for (M6-1A: the matrix script occupies
+	// a third, capacity-limited zone with these bots).
+	zoneID := os.Getenv("E2E_ZONE_ID")
+	if zoneID == "" {
+		zoneID = "vado_gris"
+	}
 	udpAddr, err := net.ResolveUDPAddr("udp", addrStr)
 	if err != nil {
 		t.Fatalf("resolve %s: %v", addrStr, err)
@@ -80,7 +86,7 @@ func TestExternalZoneWatchBots(t *testing.T) {
 		authDeadline := time.Now().Add(10 * time.Second)
 		gotWelcome := false
 		for time.Now().Before(authDeadline) && !gotWelcome {
-			if err := b.auth(externalTicket(t, key, charID, name, "vado_gris",
+			if err := b.auth(externalTicket(t, key, charID, name, zoneID,
 				time.Now().Add(60*time.Second).Unix())); err != nil {
 				t.Fatal(err)
 			}

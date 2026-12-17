@@ -273,6 +273,25 @@ func old_session_lost() -> bool:
 			and state != NetClient.State.READY_SENT
 
 
+## true when the registry no longer reports the session's zone as live. The
+## socket can still look alive while the zone is gone — UDP silence has no
+## client-side timeout — and that is exactly when the player is stuck and
+## needs the way back. No registry answer is NOT proof (join_zone decides).
+func old_zone_unreachable() -> bool:
+	if _online == null:
+		return false
+	var current: String = str(_online._zone_id)
+	if current.is_empty():
+		return false
+	var result: Dictionary = await list_zones()
+	if not bool(result.get("ok", false)):
+		return false
+	for zone: Dictionary in result["zones"]:
+		if str(zone.get("zone_id", "")) == current:
+			return str(zone.get("status", "")) != "live"
+	return true
+
+
 func _rpc_error(r: Dictionary, id: String) -> String:
 	if str(r.get("error", "")) != "":
 		return str(r["error"])

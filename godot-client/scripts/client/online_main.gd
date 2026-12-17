@@ -473,6 +473,14 @@ func _begin_session() -> void:
 		driver.name = "E2EDriver"
 		add_child(driver)
 		driver.begin(config, self)
+	# M6-1A manual menu probe: drives the real menus with input events
+	# (Esc → Zone switch → click), never the E2E driver.
+	if config != null and config.menu_probe and not _is_bot() \
+			and get_node_or_null("MenuProbe") == null:
+		var probe := MenuProbe.new()
+		probe.name = "MenuProbe"
+		add_child(probe)
+		probe.begin(config, self)
 
 
 func _create_session_nodes() -> void:
@@ -673,6 +681,9 @@ func _abort_zone_switch(reason: String) -> void:
 		config.port = _switch_prev_config["port"]
 		config.ticket = _switch_prev_config["ticket"]
 		config.zone_id = _switch_prev_config["zone_id"]
+		# The aborted target's WELCOME already overwrote the loaded zone id:
+		# put the restored session's own back (M6-1A).
+		_zone_id = str(_switch_prev_config["zone_id"])
 		_switch_prev_config = {}
 	if _client != null and is_instance_valid(_client):
 		_client.name = "NetClient"
@@ -800,6 +811,13 @@ func _on_welcomed(welcome: NetMessages.Welcome) -> void:
 	_zone_id = welcome.zone_id
 	var path: String = NetZones.scene_path(welcome.zone_id)
 	if path.is_empty():
+		# M6-1A: a switch target this client cannot load must fail THE SWITCH
+		# (WELCOME landed, the spawn never will) and restore the old session —
+		# not tear the whole session down.
+		if _switching:
+			call_deferred("_abort_zone_switch",
+					"la zona destino «%s» no existe en este cliente" % welcome.zone_id)
+			return
 		_fail("El servidor usa una zona que este cliente no conoce: «%s»" % welcome.zone_id)
 		_client.leave()
 		return
@@ -812,6 +830,11 @@ func _on_welcomed(welcome: NetMessages.Welcome) -> void:
 		return
 	var error: Error = ResourceLoader.load_threaded_request(path, "PackedScene")
 	if error != OK:
+		if _switching:
+			call_deferred("_abort_zone_switch",
+					"no se pudo cargar la zona destino «%s» (%s)" % [
+							welcome.zone_id, error_string(error)])
+			return
 		_fail("No se pudo empezar a cargar la zona «%s» (%s)" % [welcome.zone_id,
 				error_string(error)])
 		_client.leave()
@@ -1319,13 +1342,41 @@ func _on_zones_requested() -> void:
 
 
 # ZoneMenu recovery: the old zone is gone too, so the way back is a fresh
-# login (same path as the connection notice's Retry).
+# login (same spirit as the connection notice's Retry). The pinned zone may
+# BE the dead one: the registry decides whether to keep the pin, and
+# join_zone then allocates a live zone.
 func _on_zone_relogin() -> void:
 	if _quitting:
 		return
 	_hide_connection_notice()
 	_teardown_session.call_deferred()
-	_restart_session.call_deferred()
+	_relogin_session.call_deferred()
+
+
+func _relogin_session() -> void:
+	_returning_to_menu = false
+	if not str(config.zone_id).is_empty() and not await _zone_is_live(config.zone_id):
+		config.zone_id = ""
+	var error_text: String = await NakamaFlow.join(config, self)
+	if _quitting or _returning_to_menu:
+		return
+	if not error_text.is_empty():
+		push_warning("[Eldmark] Reintento de acceso: %s" % error_text)
+		_fail("Reintento de acceso fallido: %s" % error_text)
+		return
+	_begin_session()
+
+
+## true while the registry reports [param zone_id] as live; with no registry
+## answer the pin is kept and join_zone itself decides (it returns a code).
+func _zone_is_live(zone_id: String) -> bool:
+	var r: Dictionary = await NakamaFlow.rpc("get_zones", {}, self)
+	if int(r.get("code", -1)) != 0 or r.get("data") == null:
+		return true
+	for zone: Dictionary in (r["data"] as Dictionary).get("zones", []):
+		if str(zone.get("zone_id", "")) == zone_id:
+			return str(zone.get("status", "")) == "live"
+	return false
 
 
 # ZoneMenu recovery: leave to the realm/front choice (the connection

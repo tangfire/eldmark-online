@@ -322,3 +322,22 @@ func test_old_session_lost_reads_the_restored_client_state() -> void:
 	assert_false(_flow.old_session_lost())
 	_online._switching = true
 	assert_false(_flow.old_session_lost(), "mid-switch the old session is stashed")
+
+
+func test_old_zone_unreachable_reads_the_registry() -> void:
+	_online._zone_id = "vado_gris_a"
+	_queue("get_zones", {"code": 0, "error": "", "data": {"zones": [
+		{"zone_id": "vado_gris_a", "status": "lost", "sessions": 0,
+			"max_players": 32}]}})
+	assert_true(await _flow.old_zone_unreachable(),
+			"a lost entry means the restored session is stuck")
+	_queue("get_zones", {"code": 0, "error": "", "data": {"zones": [
+		{"zone_id": "vado_gris_a", "status": "live", "sessions": 1,
+			"max_players": 32}]}})
+	assert_false(await _flow.old_zone_unreachable(), "a live zone is fine")
+	_queue("get_zones", {"code": 14, "error": "", "data": null})
+	assert_false(await _flow.old_zone_unreachable(),
+			"no registry answer is not proof the zone is gone")
+	_queue("get_zones", {"code": 0, "error": "", "data": {"zones": []}})
+	assert_true(await _flow.old_zone_unreachable(),
+			"a zone that fell out of the registry is gone")

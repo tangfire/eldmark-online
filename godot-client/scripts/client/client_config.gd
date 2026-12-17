@@ -165,6 +165,14 @@ var e2e_report: String = ""
 var e2e_shots: String = ""
 ## Display name of the peer the observer watches ("" = any remote player).
 var e2e_peer_name: String = ""
+## M6-1A failure matrix: zone the "switchfail" role must attempt to switch
+## to (a full/lost zone, an id this client cannot load, or the literal
+## "unreachable" for a blackholed endpoint). Empty = no failure run.
+var e2e_switch_target: String = ""
+## M6-1A manual acceptance: run the MenuProbe, which drives the real menus
+## with input events (Esc → Zone switch → click) and writes its own report
+## to --e2e-report. No E2E driver runs ([member e2e_role] stays empty).
+var menu_probe: bool = false
 ## Email the bot logs in with ([code]--login=<email>[/code]).
 var login: String = ""
 ## File with the bot's password ([code]--password-file=<path>[/code]): never on the command line.
@@ -280,6 +288,9 @@ static func from_args(args: PackedStringArray, exported: bool = false) -> Client
 	config.e2e_report = _string_option(args, "--e2e-report=")
 	config.e2e_shots = _string_option(args, "--e2e-shots=")
 	config.e2e_peer_name = _string_option(args, "--e2e-peer-name=")
+	config.e2e_switch_target = _string_option(args, "--e2e-switch-target=")
+	if args.has("--menu-probe"):
+		config.menu_probe = true
 	if not config.nakama_address.is_empty():
 		config.use_go_zone = true
 		config.auto_enter = true

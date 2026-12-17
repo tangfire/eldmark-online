@@ -13,6 +13,7 @@ class FakeFlow extends ZoneSwitchFlow:
 			"zone_id": "vado_gris_b"}
 	var busy: bool = false
 	var lost: bool = false
+	var unreachable: bool = false
 	var switch_calls: Array = []
 
 	func list_zones() -> Dictionary:
@@ -27,6 +28,9 @@ class FakeFlow extends ZoneSwitchFlow:
 
 	func old_session_lost() -> bool:
 		return lost
+
+	func old_zone_unreachable() -> bool:
+		return unreachable
 
 
 ## Just the zone id the menu prints as the current one.
@@ -144,7 +148,7 @@ func test_a_failure_with_the_old_session_gone_offers_the_ways_back() -> void:
 	await wait_process_frames(2)
 	_flow.switch_result = {"ok": false, "stage": "failed",
 			"error": "timeout de conmutación (20 s)"}
-	_flow.lost = true
+	_flow.unreachable = true
 	_menu.get_switch_buttons()[4].pressed.emit()
 	await wait_process_frames(3)
 	assert_true(_menu.get_recovery_box().visible,

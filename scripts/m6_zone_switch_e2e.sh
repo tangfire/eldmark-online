@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # M6-1 E2E: Nakama + TWO Go zones (vado_gris_a / vado_gris_b) + the live
 # control-plane test (register/allocate/handoff/kill->lost->restart) + two
-# real Godot clients switching A -> B: handoff_save barrier, rollback probes,
-# and the LEAVE to A only after the new spawn in B has landed.
+# real Godot clients switching A -> B and back (M6-1A): handoff_save barrier,
+# rollback probes, LEAVE to A only after the new spawn in B has landed, the
+# rapid return leg with the daily reward claimed inside the switch window,
+# and the observer watching its companion leave and re-enter.
 # Usage: ZONE_TICKET_KEY=... bash scripts/m6_zone_switch_e2e.sh   (from eldmark-online/)
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -124,9 +126,10 @@ echo "== start observer (--zone=vado_gris_a) =="
 OBS_PID=$!
 
 # Hard cap: wait until BOTH clients exit (the attacker finishes first); kill
-# anything still alive at 420 s (fortress choreography + both rollback probes
-# + the A->B switch with peer waits).
-for i in $(seq 1 420); do
+# anything still alive at 540 s (fortress choreography + both rollback probes
+# + the A->B switch with peer waits + the A->B->A return with the observer's
+# leave/return leg).
+for i in $(seq 1 540); do
   o=0; a=0
   kill -0 $OBS_PID 2>/dev/null || o=1
   kill -0 $ATK_PID 2>/dev/null || a=1
@@ -180,4 +183,19 @@ echo "--- observer (rc=$OBS_RC) ---"; cat "$RES/observer/report.json" 2>/dev/nul
   [ -f "$RES/attacker/10_zone_switch.png" ] && \
   grep -q '"zone_switch_ramp": true' "$RES/attacker/report.json" && \
   grep -q '"zone_switch_ramp_seen": true' "$RES/observer/report.json" && \
-  [ -f "$RES/observer/10_zone_switch.png" ]
+  [ -f "$RES/observer/10_zone_switch.png" ] && \
+  grep -q '"zone_switch_return": true' "$RES/attacker/report.json" && \
+  grep -q '"zone_switch_return": true' "$RES/observer/report.json" && \
+  grep -q '"zone_switch_return_target": "vado_gris_a"' "$RES/attacker/report.json" && \
+  grep -q '"zone_switch_return_target": "vado_gris_a"' "$RES/observer/report.json" && \
+  grep -q '"zone_switch_return_peer": true' "$RES/attacker/report.json" && \
+  grep -q '"zone_switch_return_peer": true' "$RES/observer/report.json" && \
+  grep -q '"zone_switch_return_peer_left": true' "$RES/observer/report.json" && \
+  grep -q '"zone_switch_return_state_match": true' "$RES/attacker/report.json" && \
+  grep -q '"zone_switch_return_state_match": true' "$RES/observer/report.json" && \
+  grep -q '"zone_switch_busy_guard": true' "$RES/attacker/report.json" && \
+  grep -q '"zone_switch_reward": true' "$RES/attacker/report.json" && \
+  grep -qE '"zone_switch_reward_xp": [1-9][0-9]*' "$RES/attacker/report.json" && \
+  [ -f "$RES/attacker/10b_zone_return.png" ] && \
+  [ -f "$RES/observer/10b_zone_return.png" ] && \
+  echo "M6-1A acceptance PASS"
