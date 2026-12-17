@@ -80,8 +80,8 @@ func keepAliveTick(b *bot) {
 	b.mu.Lock()
 	var tick uint32
 	var yaw uint16
-	if n := len(b.snapshots); n > 0 {
-		s := b.snapshots[n-1]
+	if b.snapArrivals > 0 {
+		s := b.lastSnap
 		tick = s.ServerTick + 8
 		yaw = s.Own.Yaw
 	}
@@ -178,10 +178,10 @@ func deathSeen(b *bot, id uint16) bool {
 func fortRecord(b *bot, fortID uint16) (protocol.EntityRecord, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if len(b.snapshots) == 0 {
+	if b.snapArrivals == 0 {
 		return protocol.EntityRecord{}, false
 	}
-	snap := b.snapshots[len(b.snapshots)-1]
+	snap := b.lastSnap
 	for _, rec := range snap.Entities {
 		if rec.NetID == fortID {
 			return rec, true
@@ -244,8 +244,8 @@ func walkTo(t *testing.T, b *bot, target game.Vec3, stopDist float64, timeout ti
 		}
 		b.mu.Lock()
 		var snap protocol.Snapshot
-		if n := len(b.snapshots); n > 0 {
-			snap = b.snapshots[n-1]
+		if b.snapArrivals > 0 {
+			snap = b.lastSnap
 		}
 		b.mu.Unlock()
 		if snap.ServerTick == 0 {
@@ -293,8 +293,8 @@ func swingUntil(t *testing.T, b *bot, target game.Vec3, what string,
 		}
 		b.mu.Lock()
 		var snap protocol.Snapshot
-		if n := len(b.snapshots); n > 0 {
-			snap = b.snapshots[n-1]
+		if b.snapArrivals > 0 {
+			snap = b.lastSnap
 		}
 		b.mu.Unlock()
 		if snap.ServerTick == 0 {

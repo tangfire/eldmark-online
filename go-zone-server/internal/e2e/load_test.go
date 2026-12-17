@@ -129,6 +129,19 @@ type loadReportPayload struct {
 		AttacksStarted uint64 `json:"attacks_started"`
 	} `json:"game"`
 
+	// Wire separates snapshot frames from sharded datagrams and records the
+	// reliable-event ledger plus control-queue shedding — the M6-1C §4.2
+	// event ack/retransmit/drop and snapshots_sent-vs-parts evidence.
+	Wire struct {
+		SnapshotPartsSent     uint64 `json:"snapshot_parts_sent"`
+		SnapshotFramesSharded uint64 `json:"snapshot_frames_sharded"`
+		EventsAcked           uint64 `json:"events_acked"`
+		EventsDropped         uint64 `json:"events_dropped"`
+		ControlDrops          uint64 `json:"control_drops"`
+		ControlDropsCritical  uint64 `json:"control_drops_critical"`
+		Note                  string `json:"note"`
+	} `json:"wire"`
+
 	Bots struct {
 		BatchesSent       uint64 `json:"batches_sent"`
 		SnapshotsReceived uint64 `json:"snapshots_received"`
@@ -166,7 +179,10 @@ func TestZoneLoad(t *testing.T) {
 	bots := make([]*bot, 0, *loadClients)
 	for i := 0; i < *loadClients; i++ {
 		name := fmt.Sprintf("Load%02d", i)
-		b, _, _, _ := join(t, fx, fmt.Sprintf("char-load-%02d", i), name)
+		// Auto per-arrival acks from the first packet (real-client
+		// behavior): acking only the newest seq left the whole join
+		// backlog on the server's retransmit rotation (M6-1C §1.2).
+		b, _, _, _ := joinAuto(t, fx, fmt.Sprintf("char-load-%02d", i), name)
 		bots = append(bots, b)
 	}
 	ramp := time.Since(rampStart)
@@ -185,26 +201,19 @@ func TestZoneLoad(t *testing.T) {
 			moveX, moveY := loadMoveFor(i)
 			var nextTick uint32
 			var prevTick uint32
-			lastEventAck := uint32(0)
+			var prevButtons uint16
 			for time.Now().Before(deadline) {
 				b.mu.Lock()
-				n := len(b.snapshots)
+				n := b.snapArrivals
 				var snapTick uint32
 				if n > 0 {
-					snapTick = b.snapshots[n-1].ServerTick
-				}
-				var evSeq uint32
-				if m := len(b.events); m > 0 {
-					evSeq = b.events[m-1].Seq
+					snapTick = b.lastSnap.ServerTick
 				}
 				b.mu.Unlock()
-				// Real clients auto-ack events (GoZoneTransport does); without
-				// this the join backlog would retransmit for its full budget.
-				if evSeq > lastEventAck {
-					if err := b.eventAck(evSeq); err == nil {
-						lastEventAck = evSeq
-					}
-				}
+				// Event acks happen in the receive loop (autoAck mode) — the
+				// old "ack only the newest seq" logic here is gone: per-event
+				// ACK removes exactly one seq, so every earlier arrival stayed
+				// unacked and retransmitted (M6-1C §1.2).
 				if snapTick == 0 {
 					time.Sleep(5 * time.Millisecond)
 					continue
@@ -229,8 +238,11 @@ func TestZoneLoad(t *testing.T) {
 				}
 				inputs := []protocol.Input{{Tick: tick, MoveX: moveX, MoveY: moveY, Buttons: buttons}}
 				if prevTick > 0 && prevTick < tick {
+					// The redundant copy replays the PREVIOUS tick with the
+					// buttons actually sent for it — recomputing today's keys
+					// would invent jumps/attacks on a tick that never had them.
 					inputs = append([]protocol.Input{{Tick: prevTick, MoveX: moveX,
-						MoveY: moveY, Buttons: buttons}}, inputs...)
+						MoveY: moveY, Buttons: prevButtons}}, inputs...)
 				}
 				if err := b.inputBatch(tick, inputs); err != nil {
 					failedBatches.Add(1)
@@ -238,6 +250,7 @@ func TestZoneLoad(t *testing.T) {
 				}
 				batchesSent.Add(1)
 				prevTick = tick
+				prevButtons = buttons
 				// ~60 Hz: the real client sends one batch per physics tick.
 				time.Sleep(16 * time.Millisecond)
 			}
@@ -397,6 +410,13 @@ func TestZoneLoad(t *testing.T) {
 	out.Network.PacketsIn = txStats.PacketsIn
 	out.Network.PacketsOut = txStats.PacketsOut
 	out.Network.Note = "cumulative since process start (includes ramp and warm-up)"
+	out.Wire.SnapshotPartsSent = rep1.SnapshotPartsSent
+	out.Wire.SnapshotFramesSharded = rep1.SnapshotFramesSharded
+	out.Wire.EventsAcked = rep1.EventsAcked - rep0.EventsAcked
+	out.Wire.EventsDropped = rep1.EventsDropped - rep0.EventsDropped
+	out.Wire.ControlDrops = rep1.ControlDrops - rep0.ControlDrops
+	out.Wire.ControlDropsCritical = rep1.ControlDropsCritical - rep0.ControlDropsCritical
+	out.Wire.Note = "window diffs; snapshot_parts_sent/frames_sharded are cumulative counters (no window baseline)"
 	out.Game.Sessions = rep1.Sessions
 	out.Game.AuthAccepted = rep1.AuthAccepted
 	out.Game.SnapshotsSent = rep1.SnapshotsSent
@@ -411,7 +431,8 @@ func TestZoneLoad(t *testing.T) {
 	t.Logf("load %d clients × %.0fs window (warmup %.0fs, ramp %.1fs): "+
 		"p50/p95/p99/max = %d/%d/%d/%d µs over %d samples (cap %d); "+
 		"window ticks=%d zero=%d over=%d lag=%d; snap %.1f Hz/client, batches %.1f/s/client; "+
-		"cpu %.1f%% (%.1fs), heap %.1f MB, net in/out %.1f/%.1f MB (%d/%d pkts)",
+		"cpu %.1f%% (%.1fs), heap %.1f MB, net in/out %.1f/%.1f MB (%d/%d pkts); "+
+		"parts=%d sharded=%d evAck=%d evDrop=%d ctlDrop=%d",
 		out.Clients, out.DurationSec, out.WarmupSec, out.RampSec,
 		out.TickPercentiles.P50Us, out.TickPercentiles.P95Us,
 		out.TickPercentiles.P99Us, out.TickPercentiles.MaxUs,
@@ -421,7 +442,9 @@ func TestZoneLoad(t *testing.T) {
 		out.CPU.PercentOfOneCore, out.CPU.ProcessCPUSec,
 		float64(out.Memory.HeapInuseBytes)/1e6,
 		float64(out.Network.BytesIn)/1e6, float64(out.Network.BytesOut)/1e6,
-		out.Network.PacketsIn, out.Network.PacketsOut)
+		out.Network.PacketsIn, out.Network.PacketsOut,
+		out.Wire.SnapshotPartsSent, out.Wire.SnapshotFramesSharded,
+		out.Wire.EventsAcked, out.Wire.EventsDropped, out.Wire.ControlDrops)
 
 	if *loadReport != "" {
 		raw, err := json.MarshalIndent(out, "", "\t")

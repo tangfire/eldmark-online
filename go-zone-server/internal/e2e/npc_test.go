@@ -72,8 +72,8 @@ func TestNpcAggroDuelAndRespawnThroughWire(t *testing.T) {
 		a.mu.Lock()
 		var snap protocol.Snapshot
 		var haveSnap bool
-		if n := len(a.snapshots); n > 0 {
-			snap, haveSnap = a.snapshots[n-1], true
+		if a.snapArrivals > 0 {
+			snap, haveSnap = a.lastSnap, true
 		}
 		died := false
 		for _, e := range a.events {
@@ -123,11 +123,11 @@ func TestNpcAggroDuelAndRespawnThroughWire(t *testing.T) {
 		}
 		prevTick = tick
 		a.mu.Lock()
-		waitFor := len(a.snapshots)
+		waitFor := a.snapArrivals
 		a.mu.Unlock()
 		for time.Now().Before(deadline) {
 			a.mu.Lock()
-			c := len(a.snapshots)
+			c := a.snapArrivals
 			a.mu.Unlock()
 			if c > waitFor {
 				break
@@ -166,8 +166,8 @@ func TestNpcAggroDuelAndRespawnThroughWire(t *testing.T) {
 	restored := false
 	for time.Now().Before(healthDeadline) && !restored {
 		a.mu.Lock()
-		if n := len(a.snapshots); n > 0 {
-			for _, rec := range a.snapshots[n-1].Entities {
+		if a.snapArrivals > 0 {
+			for _, rec := range a.lastSnap.Entities {
 				if rec.NetID == npc.NetID && rec.Health == 200 {
 					restored = true
 				}

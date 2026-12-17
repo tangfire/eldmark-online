@@ -110,8 +110,8 @@ func impairedChain(t *testing.T, cfg netsim.Config) {
 	dummyHealth := uint16(0)
 	for time.Now().Before(deadline) {
 		a.mu.Lock()
-		if n := len(a.snapshots); n > 0 {
-			s := a.snapshots[n-1]
+		if a.snapArrivals > 0 {
+			s := a.lastSnap
 			for _, e := range s.Entities {
 				if e.NetID == dummyID {
 					dummyHealth = e.Health
@@ -141,7 +141,7 @@ func impairedChain(t *testing.T, cfg netsim.Config) {
 
 	// Movement still works with the delayed, lossy link.
 	a.mu.Lock()
-	zBefore := a.snapshots[len(a.snapshots)-1].Own.Z
+	zBefore := a.lastSnap.Own.Z
 	a.mu.Unlock()
 	snapCountBefore := snapshotCount(a)
 	sendUntil(t, a, time.Now().Add(800*time.Millisecond), 0, 127, nil)

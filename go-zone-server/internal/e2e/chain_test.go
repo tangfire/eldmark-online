@@ -8,10 +8,22 @@ import (
 )
 
 // join performs auth + ready and returns the bot, welcome, first snapshot and
-// the assigned net id.
+// the assigned net id (manual event acks — the loss tests need them).
 func join(t *testing.T, fx *zoneFixture, characterID, name string) (*bot, protocol.Welcome, protocol.Snapshot, uint16) {
+	return joinMode(t, fx, characterID, name, false)
+}
+
+// joinAuto is join with receive-loop per-arrival event acks (the real
+// client's behavior): the first copy and every retransmit confirm their own
+// seq, so the join backlog never rides the retransmit rotation. The load and
+// late-join tests use it; loss/retransmit tests keep join's manual mode.
+func joinAuto(t *testing.T, fx *zoneFixture, characterID, name string) (*bot, protocol.Welcome, protocol.Snapshot, uint16) {
+	return joinMode(t, fx, characterID, name, true)
+}
+
+func joinMode(t *testing.T, fx *zoneFixture, characterID, name string, autoAck bool) (*bot, protocol.Welcome, protocol.Snapshot, uint16) {
 	t.Helper()
-	b := newBot(t, fx.addr)
+	b := newBotMode(t, fx.addr, autoAck)
 	if err := b.auth(ticket(t, characterID, name, "vado_gris", time.Now().Add(30*time.Second).Unix())); err != nil {
 		t.Fatal(err)
 	}
@@ -49,9 +61,9 @@ func sendUntil(t *testing.T, b *bot, deadline time.Time, buttons uint16, moveY i
 	for time.Now().Before(deadline) {
 		b.mu.Lock()
 		var snapTick uint32
-		n := len(b.snapshots)
+		n := b.snapArrivals
 		if n > 0 {
-			snapTick = b.snapshots[n-1].ServerTick
+			snapTick = b.lastSnap.ServerTick
 		}
 		b.mu.Unlock()
 		if snapTick == 0 {
@@ -80,7 +92,7 @@ func sendUntil(t *testing.T, b *bot, deadline time.Time, buttons uint16, moveY i
 		waitUntil := time.Now().Add(200 * time.Millisecond)
 		for time.Now().Before(waitUntil) {
 			b.mu.Lock()
-			c := len(b.snapshots)
+			c := b.snapArrivals
 			b.mu.Unlock()
 			if c > n {
 				break
@@ -144,8 +156,8 @@ func TestFullChainJoinMoveAttackLeave(t *testing.T) {
 	sawDamage := false
 	for time.Now().Before(deadline) {
 		b.mu.Lock()
-		if n := len(b.snapshots); n > 0 {
-			s := b.snapshots[n-1]
+		if b.snapArrivals > 0 {
+			s := b.lastSnap
 			for _, e := range s.Entities {
 				if e.NetID == dummyID && e.Health == 210 {
 					sawDamage = true
@@ -164,8 +176,8 @@ func TestFullChainJoinMoveAttackLeave(t *testing.T) {
 
 	// --- Movement: run forward for ~0.6 s and verify authoritative displacement.
 	a.mu.Lock()
-	before := a.snapshots[len(a.snapshots)-1]
-	n0 := len(a.snapshots)
+	before := a.lastSnap
+	n0 := int(a.snapArrivals)
 	a.mu.Unlock()
 	zBefore := before.Own.Z
 	sendUntil(t, a, time.Now().Add(600*time.Millisecond), 0, 127, nil)
@@ -184,8 +196,8 @@ func TestFullChainJoinMoveAttackLeave(t *testing.T) {
 	// --- B observes A's entity moving in its snapshots.
 	b.mu.Lock()
 	var aZ float32 = 0
-	if n := len(b.snapshots); n > 0 {
-		s := b.snapshots[n-1]
+	if b.snapArrivals > 0 {
+		s := b.lastSnap
 		for _, e := range s.Entities {
 			if e.NetID == netA {
 				aZ = e.Z

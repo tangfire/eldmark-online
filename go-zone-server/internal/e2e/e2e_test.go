@@ -84,20 +84,58 @@ func startZoneNamed(t *testing.T, zoneID string, cfg *netsim.Config, maxSessions
 
 // bot is a minimal protocol client: it owns one UDP socket and records every
 // decoded server message.
+//
+// Snapshot handling is protocol v2: MsgSnapshot and MsgSnapshotPart both feed
+// one protocol.SnapshotAssembler (the same one the GDScript client uses), and
+// only COMPLETE frames advance snapshots — a >55-record frame arrives as two
+// parts and a bot that ignored parts would never see its first snapshot at
+// 56+ sessions (M6-1C §1). Completed-frame storage is bounded: snapArrivals
+// is the monotonic counter tests wait on, lastSnap the newest frame.
+//
+// seq and sessionID are shared between the receive loop and the input/ack
+// senders; both are guarded by mu. Code already holding mu must build ack
+// headers inline (nextHeader takes mu — never call it while holding it).
 type bot struct {
 	t testing.TB
 
 	conn       *net.UDPConn
 	serverAddr *net.UDPAddr
-	sessionID  uint64
-	seq        uint32
+	sessionID  uint64 // guarded by mu
+	seq        uint32 // guarded by mu
 
-	mu        sync.Mutex
-	welcomes  []protocol.Welcome
-	rejects   []protocol.Reject
-	snapshots []protocol.Snapshot
-	events    []protocol.Event
-	pongs     []protocol.Pong
+	mu           sync.Mutex
+	welcomes     []protocol.Welcome
+	rejects      []protocol.Reject
+	snapArrivals uint64            // completed frames, monotonic (guarded by mu)
+	lastSnap     protocol.Snapshot // newest completed frame (guarded by mu)
+	events       []protocol.Event
+	pongs        []protocol.Pong
+
+	// autoAck acknowledges every event arrival (first-time AND retransmit)
+	// from the receive loop, the way the real client does (GoZoneTransport);
+	// without it the join backlog retransmits for its full budget. Manual
+	// acks (eventAck) stay available for the loss/retransmit tests.
+	autoAck bool
+
+	// asm is the v2 frame assembler. Only the receive loop touches it; it is
+	// still read/written under mu so tests can inspect counters safely.
+	asm *protocol.SnapshotAssembler
+	// pendTick/pendBytes accumulate the datagram bytes of the frame currently
+	// being assembled (reset when a newer tick starts).
+	pendTick  uint32
+	pendBytes int
+
+	// Per-frame verification and window accounting, set/reset by tests under
+	// mu before a measurement window; updated by the receive loop under mu.
+	expectIDs       map[uint16]bool // expected remote entity set; nil = off
+	frameViolations uint64          // completed frames whose entity set differs
+	firstBadTick    uint32
+	frameTicks      []uint32 // completed frame ticks within the window
+	frameRecs       []int    // entity records per completed frame
+	frameBytes      []int    // datagram bytes per completed frame
+	maxDatagram     int      // largest snapshot(-part) datagram seen
+	badDatagrams    int      // datagrams over protocol.MaxDatagram
+	windowArrivals  uint64   // completed frames since resetFrameWindow
 
 	closed chan struct{}
 	once   sync.Once
@@ -107,11 +145,18 @@ type bot struct {
 }
 
 func newBot(t testing.TB, addr *net.UDPAddr) *bot {
+	return newBotMode(t, addr, false)
+}
+
+// newBotMode is newBot with an explicit auto-ack mode (set before the
+// receive goroutine starts, so the flag is never written concurrently).
+func newBotMode(t testing.TB, addr *net.UDPAddr, autoAck bool) *bot {
 	conn, err := net.DialUDP("udp", nil, addr)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := &bot{t: t, conn: conn, serverAddr: addr, closed: make(chan struct{})}
+	b := &bot{t: t, conn: conn, serverAddr: addr, closed: make(chan struct{}),
+		autoAck: autoAck, asm: protocol.NewSnapshotAssembler()}
 	go b.recvLoop()
 	t.Cleanup(b.close)
 	return b
@@ -154,11 +199,39 @@ func (b *bot) recvLoop() {
 			}
 		case protocol.MsgSnapshot:
 			if _, s, err := protocol.DecodeSnapshot(buf[:n]); err == nil {
-				b.snapshots = append(b.snapshots, s)
+				b.trackDatagram(n)
+				b.asm.Expire(s.ServerTick)
+				if f, ok := b.asm.Push(s); ok {
+					b.acceptFrame(f)
+				}
+			}
+		case protocol.MsgSnapshotPart:
+			if _, p, err := protocol.DecodeSnapshotPart(buf[:n]); err == nil {
+				tick := p.Snap.ServerTick
+				b.trackDatagram(n)
+				b.asm.Expire(tick)
+				if f, ok := b.asm.PushPart(p); ok {
+					b.acceptFrame(f)
+				}
 			}
 		case protocol.MsgEvent:
 			if _, e, err := protocol.DecodeEvent(buf[:n]); err == nil {
 				b.events = append(b.events, e)
+				if b.autoAck {
+					// Per-arrival ack from the first packet: the first copy
+					// and every retransmit confirm this exact seq (the
+					// per-event ACK contract). Inline header build: we hold
+					// b.mu and nextHeader takes it.
+					b.seq++
+					ack, err := protocol.EncodeEventAck(protocol.Header{
+						Magic: protocol.Magic, Version: protocol.Version,
+						Type: protocol.MsgEventAck, SessionID: b.sessionID,
+						Sequence: b.seq,
+					}, protocol.EventAck{Seq: e.Seq})
+					if err == nil {
+						_, _ = b.conn.Write(ack)
+					}
+				}
 			}
 		case protocol.MsgPong:
 			if _, p, err := protocol.DecodePong(buf[:n]); err == nil {
@@ -169,12 +242,119 @@ func (b *bot) recvLoop() {
 	}
 }
 
+// trackDatagram records snapshot(-part) wire sizes (caller holds b.mu).
+func (b *bot) trackDatagram(n int) {
+	if n > b.maxDatagram {
+		b.maxDatagram = n
+	}
+	if n > protocol.MaxDatagram {
+		b.badDatagrams++
+	}
+	if b.pendTick == 0 {
+		b.pendTick = 1 // sentinel: a frame is being accumulated
+		b.pendBytes = 0
+	}
+	b.pendBytes += n
+}
+
+// acceptFrame hands a completed frame to the app: bounded accounting only,
+// no unbounded frame storage (caller holds b.mu).
+func (b *bot) acceptFrame(f protocol.AssembledFrame) {
+	b.snapArrivals++
+	b.lastSnap = f.Snapshot
+	b.windowArrivals++
+	bytes := b.pendBytes
+	b.pendTick, b.pendBytes = 0, 0
+
+	if b.expectIDs != nil {
+		ok := true
+		seen := make(map[uint16]bool, len(f.Snapshot.Entities))
+		for _, e := range f.Snapshot.Entities {
+			seen[e.NetID] = true
+		}
+		if len(seen) != len(b.expectIDs) {
+			ok = false
+		}
+		for id := range b.expectIDs {
+			if !seen[id] {
+				ok = false
+				break
+			}
+		}
+		if !ok {
+			b.frameViolations++
+			if b.firstBadTick == 0 {
+				b.firstBadTick = f.Snapshot.ServerTick
+			}
+		}
+	}
+	if b.frameTicks != nil {
+		if len(b.frameTicks) < cap(b.frameTicks) {
+			b.frameTicks = append(b.frameTicks, f.Snapshot.ServerTick)
+			b.frameRecs = append(b.frameRecs, len(f.Snapshot.Entities))
+			b.frameBytes = append(b.frameBytes, bytes)
+		}
+	}
+}
+
+// resetFrameWindow starts a new measurement window for per-frame accounting
+// (call after the roster is stable; frames already completed are excluded).
+// expectIDs is left untouched.
+func (b *bot) resetFrameWindow(capacity int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.windowArrivals = 0
+	b.frameViolations = 0
+	b.firstBadTick = 0
+	b.frameTicks = make([]uint32, 0, capacity)
+	b.frameRecs = make([]int, 0, capacity)
+	b.frameBytes = make([]int, 0, capacity)
+}
+
+// setExpectIDs installs the expected remote entity set (nil clears it).
+func (b *bot) setExpectIDs(ids []uint16) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if ids == nil {
+		b.expectIDs = nil
+		return
+	}
+	m := make(map[uint16]bool, len(ids))
+	for _, id := range ids {
+		m[id] = true
+	}
+	b.expectIDs = m
+}
+
+// resetAssembly clears frame assembly state: a (re)built connection must not
+// merge parts of the old session with the new one.
+func (b *bot) resetAssembly() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.asm = protocol.NewSnapshotAssembler()
+	b.pendTick, b.pendBytes = 0, 0
+}
+
+// frameWindow returns the per-frame window accounting (call after the run).
+func (b *bot) frameWindow() (ticks []uint32, recs, bytes []int, violations uint64, firstBad uint32,
+	maxDgram, badDgram int, arrivals uint64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.frameTicks, b.frameRecs, b.frameBytes, b.frameViolations,
+		b.firstBadTick, b.maxDatagram, b.badDatagrams, b.windowArrivals
+}
+
 func (b *bot) send(data []byte) error {
 	_, err := b.conn.Write(data)
 	return err
 }
 
+// nextHeader builds the next outgoing header. seq and sessionID are shared
+// with the receive loop, so both are read under mu — callers must NOT hold
+// mu when calling this.
 func (b *bot) nextHeader(t uint8) protocol.Header {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.seq++
 	return protocol.Header{
 		Magic: protocol.Magic, Version: protocol.Version, Type: t,
@@ -183,8 +363,19 @@ func (b *bot) nextHeader(t uint8) protocol.Header {
 }
 
 func (b *bot) auth(ticket string) error {
-	data, err := protocol.EncodeAuth(b.nextHeader(protocol.MsgAuth), protocol.Auth{
-		Ticket: []byte(ticket), ClientNonce: uint64(b.seq),
+	// A fresh handshake starts a fresh assembly window (M6-1C §1.1:
+	// connection rebuilds must reset frame state).
+	b.resetAssembly()
+	b.mu.Lock()
+	b.seq++
+	header := protocol.Header{
+		Magic: protocol.Magic, Version: protocol.Version, Type: protocol.MsgAuth,
+		SessionID: b.sessionID, Sequence: b.seq,
+	}
+	nonce := uint64(b.seq)
+	b.mu.Unlock()
+	data, err := protocol.EncodeAuth(header, protocol.Auth{
+		Ticket: []byte(ticket), ClientNonce: nonce,
 	})
 	if err != nil {
 		return err
@@ -222,10 +413,10 @@ func (b *bot) inputBatch(tick uint32, inputs []protocol.Input) error {
 func (b *bot) lastAckTick() uint32 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if len(b.snapshots) == 0 {
+	if b.snapArrivals == 0 {
 		return 0
 	}
-	return b.snapshots[len(b.snapshots)-1].ServerTick
+	return b.lastSnap.ServerTick
 }
 
 func (b *bot) eventAck(seq uint32) error {
@@ -239,7 +430,7 @@ func (b *bot) eventAck(seq uint32) error {
 func (b *bot) counts() (welcomes, rejects, snapshots, events int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return len(b.welcomes), len(b.rejects), len(b.snapshots), len(b.events)
+	return len(b.welcomes), len(b.rejects), int(b.snapArrivals), len(b.events)
 }
 
 func (b *bot) waitWelcome(timeout time.Duration) (protocol.Welcome, error) {
@@ -277,14 +468,14 @@ func (b *bot) waitReject(timeout time.Duration) (protocol.Reject, error) {
 	return protocol.Reject{}, errTimeout("reject")
 }
 
-// waitSnapshotAfter waits until at least n+1 snapshots arrived and returns the
-// newest one.
+// waitSnapshotAfter waits until more than n completed frames have arrived
+// (snapArrivals is monotonic) and returns the newest one.
 func (b *bot) waitSnapshotAfter(n int, timeout time.Duration) (protocol.Snapshot, error) {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		b.mu.Lock()
-		if len(b.snapshots) > n {
-			s := b.snapshots[len(b.snapshots)-1]
+		if b.snapArrivals > uint64(n) {
+			s := b.lastSnap
 			b.mu.Unlock()
 			return s, nil
 		}
