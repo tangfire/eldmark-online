@@ -60,9 +60,13 @@ const STATE_GROUNDED: int = 1 << 0
 const STATE_SPRINT: int = 1 << 1
 const STATE_DEAD: int = 1 << 2
 
-# Entity record flags (wire flags of our records: bit0 dead, bit1 player).
+# Entity record flags (wire flags of our records: bit0 dead, bit1 player,
+# bit2 grounded — bit2 is Eldmark's addition on the shared flags byte, set
+# by the zone from CharState.Grounded so remote bodies can play real
+# jump/land/fall (M6-1C §2); bits3-7 reserved).
 const ENT_FLAG_DEAD: int = 1 << 0
 const ENT_FLAG_PLAYER: int = 1 << 1
+const ENT_FLAG_GROUNDED: int = 1 << 2
 
 # Event kinds.
 const EVENT_HIT: int = 1

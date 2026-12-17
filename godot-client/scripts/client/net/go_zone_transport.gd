@@ -55,15 +55,32 @@ var _leave_close_at: int = -1
 # _now_tick, _app_in and _app_out are inherited from NetTransport.
 var _last_ping_tick: int = -999999
 var _rtt_ms: float = 0.0
-var _last_event_seq: int = 0
-## Seqs already delivered: events ride plain UDP and can arrive out of order,
-## so "seq <= last" alone would drop a first-time event that overtakes a newer
-## one (the reliable ENet channel used to guarantee order). Bounded: only the
-## most recent window is remembered, older retransmits are re-acked anyway.
-var _seen_event_seqs: Dictionary = {}
+## M6-1C §3 — the three guarantees of the reliable event lane, separated:
+## [br]- per-event ACK: every ARRIVAL (first copy and retransmit) confirms
+##   its own seq; delivery is exactly-once per seq regardless of arrival
+##   order (lost acks recover via retransmit + re-ack);
+## [br]- dedup: an arrival whose seq is already at or behind the playout
+##   cursor, or already buffered, is re-acked and not delivered twice;
+## [br]- business ORDER: the original stack consumed ENet's reliable
+##   ORDERED events, so spawn/hit/despawn are applied in SERVER SEQ ORDER
+##   via this playout buffer — UDP reorders arrivals, the buffer reorders
+##   them back. A seq the server dropped after its retransmission bound
+##   never arrives: once the head has waited [member event_skip_wait_us]
+##   (above that bound) the gap is skipped and counted in
+##   [member event_apply_gaps], so one lost event cannot stall the lane.
+var _next_event_seq: int = 1
+var _event_buffer: Dictionary = {} # seq(int) -> decoded event dict
+var _event_head_wait_us: int = 0
+## Client-side skip rule: > the server's EventMaxSends*EventRetransmitTicks
+## (~3 s), so a seq skipped here has already been given up on.
+var event_skip_wait_us: int =3500000
+## Seqs skipped because the server dropped them (diagnostic).
+var event_apply_gaps: int =0
+## Hard bound on the buffer (stats/liveness safety; the skip rule keeps it
+## far below this under the server's own event rate).
+const EVENT_BUFFER_CAP: int =512
 ## Reassembles sharded snapshot frames (v2 MSG_SNAPSHOT_PART).
 var _snapshot_asm := GoSnapshotAssembler.new()
-const SEEN_EVENT_CAP: int = 256
 var _own_net_id: int = 0
 var _dummy_net_id: int = 0
 var _own_attack_catalog_id: int = 0
@@ -283,8 +300,13 @@ func _reset_session() -> void:
 	_last_auth_tick = -999999
 	_leave_close_at = -1
 	_last_ping_tick = -999999
-	_last_event_seq = 0
-	_seen_event_seqs.clear()
+	# M6-1C §2: a session switch starts a fresh frame/gap window — the old
+	# session's last tick must not seed the new stream's loss statistics,
+	# and the playout buffer holds the old session's undelivered events.
+	_last_snapshot_tick = 0
+	_next_event_seq = 1
+	_event_buffer.clear()
+	_event_head_wait_us = 0
 	_snapshot_asm.reset()
 	_own_net_id = 0
 	_own_attack_catalog_id = 0
@@ -328,27 +350,36 @@ func _read_packets() -> void:
 	while _socket != null and _socket.get_available_packet_count() > 0:
 		var packet: PackedByteArray = _socket.get_packet()
 		_app_in += packet.size()
-		var header: Dictionary = GoProtocol.read_header(packet)
-		if header.is_empty():
-			_malformed += 1
-			continue
-		if _state == St.AUTH_SENT:
-			_last_server_seq = maxi(_last_server_seq, header["sequence"])
-		match header["type"]:
-			GoProtocol.MSG_WELCOME:
-				_on_welcome(packet)
-			GoProtocol.MSG_REJECT:
-				_on_reject(packet)
-			GoProtocol.MSG_SNAPSHOT:
-				_on_snapshot(packet)
-			GoProtocol.MSG_SNAPSHOT_PART:
-				_on_snapshot_part(packet)
-			GoProtocol.MSG_EVENT:
-				_on_event(packet)
-			GoProtocol.MSG_PONG:
-				_on_pong(packet)
-			_:
-				_dropped_in += 1
+		_handle_datagram(packet)
+
+
+## The real receive entry: header decode plus type dispatch. _read_packets
+## pulls datagrams off the socket and lands here, and the M6-1C §2 tests
+## inject ENCODED bytes here so the full decode path runs — calling the
+## snapshot/event handlers directly would bypass exactly the dispatch and
+## assembly under test.
+func _handle_datagram(packet: PackedByteArray) -> void:
+	var header: Dictionary = GoProtocol.read_header(packet)
+	if header.is_empty():
+		_malformed += 1
+		return
+	if _state == St.AUTH_SENT:
+		_last_server_seq = maxi(_last_server_seq, header["sequence"])
+	match header["type"]:
+		GoProtocol.MSG_WELCOME:
+			_on_welcome(packet)
+		GoProtocol.MSG_REJECT:
+			_on_reject(packet)
+		GoProtocol.MSG_SNAPSHOT:
+			_on_snapshot(packet)
+		GoProtocol.MSG_SNAPSHOT_PART:
+			_on_snapshot_part(packet)
+		GoProtocol.MSG_EVENT:
+			_on_event(packet)
+		GoProtocol.MSG_PONG:
+			_on_pong(packet)
+		_:
+			_dropped_in += 1
 
 
 func _on_welcome(packet: PackedByteArray) -> void:
@@ -539,7 +570,14 @@ func _on_snapshot(packet: PackedByteArray) -> void:
 	if d.is_empty():
 		_malformed += 1
 		return
-	_apply_snapshot(d)
+	# M6-1C §2: whole snapshots go through the SAME assembler as sharded
+	# parts — only a non-empty complete frame may update the gap window,
+	# the input ack and the entity list. A stale single behind a newer
+	# assembled frame is dropped here (push_single), not applied.
+	var frame: Dictionary = _snapshot_asm.push_single(d)
+	if frame.is_empty():
+		return
+	_apply_snapshot(frame)
 
 
 ## One datagram of a sharded frame: feed the assembler and apply the frame
@@ -589,13 +627,17 @@ func _apply_snapshot(d: Dictionary) -> void:
 		record.position = Vector3(entity["x"], entity["y"], entity["z"])
 		record.yaw = NetMath.dequantize_yaw16(entity["yaw"])
 		record.velocity = Vector3.ZERO # not replicated by the Go zone slice
-		# The Go zone's record flags are dead/player bits, but the client
-		# wire uses bit0 = FLAG_GROUNDED and bits1-2 = the teleport counter.
-		# The slice's entities live on the flat floor (jump height is not
-		# replicated either), so every record is grounded: passing the Go
-		# bits through cleared bit0 and made remote bodies play the falling
-		# animation while standing on the ground.
-		record.flags = EntityRecord.FLAG_GROUNDED
+		# The zone record flags carry the Go semantics (bit0 dead, bit1
+		# player, bit2 grounded — Eldmark's schema on the shared flags byte,
+		# M6-1C §2). Translate to the client wire: bit0 = FLAG_GROUNDED,
+		# bits1-2 = teleport counter (the zone slice never teleports, so0).
+		# Before this the client hardcoded FLAG_GROUNDED because the Go bit0
+		# meant DEAD — remote bodies never played the falling animation but
+		# also never showed a real jump/landing (grounded was a constant).
+		if int(entity["flags"]) & GoProtocol.ENT_FLAG_GROUNDED != 0:
+			record.flags = EntityRecord.FLAG_GROUNDED
+		else:
+			record.flags = 0
 		record.action = entity["action"]
 		# The training dummy keeps its original 300 HP on the zone; players 100.
 		var max_health: int = 300 if entity["net_id"] == _dummy_net_id else 100
@@ -667,19 +709,72 @@ func _on_event(packet: PackedByteArray) -> void:
 		_malformed += 1
 		return
 	var seq: int = d["seq"]
-	if _seen_event_seqs.has(seq):
-		# Duplicate (retransmission): re-acknowledge, do not deliver twice.
-		_send_event_ack(seq)
-		return
-	_seen_event_seqs[seq] = true
-	if seq > _last_event_seq:
-		_last_event_seq = seq
-		if _seen_event_seqs.size() > SEEN_EVENT_CAP:
-			var floor_seq: int = seq - SEEN_EVENT_CAP
-			for seen: int in _seen_event_seqs.keys():
-				if seen <= floor_seq:
-					_seen_event_seqs.erase(seen)
+	# Transport-level ack on EVERY arrival (first copy and retransmit) —
+	# independent of playout: a lost ack is recovered by the server's
+	# retransmit plus this re-ack (per-event ACK contract).
 	_send_event_ack(seq)
+	# Already delivered? (behind the playout cursor — wrap-safe distance.)
+	if _delta_seq(_next_event_seq, seq) > 0:
+		return
+	if _event_buffer.has(seq):
+		return # duplicate of an event still waiting for its predecessors
+	_event_buffer[seq] = d
+	if _event_head_wait_us == 0 and not _event_buffer.has(_next_event_seq):
+		_event_head_wait_us = Time.get_ticks_usec()
+	if _event_buffer.size() > EVENT_BUFFER_CAP:
+		_skip_event_gap()
+		return
+	_flush_events()
+
+
+## Delivers the contiguous run starting at the playout cursor, then applies
+## the skip rule when the head never arrives (server dropped it after its
+## retransmission bound).
+func _flush_events() -> void:
+	while _event_buffer.has(_next_event_seq):
+		var d: Dictionary = _event_buffer[_next_event_seq]
+		_event_buffer.erase(_next_event_seq)
+		_next_event_seq = (_next_event_seq + 1) & 0xFFFFFFFF
+		if _next_event_seq == 0:
+			_next_event_seq = 1 # seq0 is reserved ("no ack yet")
+		_event_head_wait_us = 0
+		_deliver_event_dict(d)
+	if not _event_buffer.is_empty() and _event_head_wait_us != 0 \
+			and Time.get_ticks_usec() - _event_head_wait_us > event_skip_wait_us:
+		_skip_event_gap()
+
+
+## Advances the cursor to the nearest buffered seq, counting the skipped run
+## (wrap-safe): one event the server gave up on must not stall the lane.
+func _skip_event_gap() -> void:
+	var best := 0
+	var have := false
+	for s: int in _event_buffer.keys():
+		if not have or _delta_seq(s, _next_event_seq) < _delta_seq(best, _next_event_seq):
+			best = s
+			have = true
+	if not have:
+		return
+	var skipped := _delta_seq(best, _next_event_seq)
+	if skipped > 0:
+		event_apply_gaps += skipped
+	_next_event_seq = best
+	_event_head_wait_us = 0
+	_flush_events()
+
+
+## Signed distance a-b across the uint32 wraparound (same convention as the
+## snapshot assembler): positive means a is behind b.
+func _delta_seq(a: int, b: int) -> int:
+	var d: int = (a - b) & 0xFFFFFFFF
+	if d >= 0x80000000:
+		d -= 0x100000000
+	return d
+
+
+## Hands one decoded event to the application (the ordered playout's
+## delivery point).
+func _deliver_event_dict(d: Dictionary) -> void:
 	match d["kind"]:
 		GoProtocol.EVENT_SPAWN:
 			_emit_spawn(d)

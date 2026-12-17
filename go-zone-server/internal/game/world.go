@@ -725,6 +725,13 @@ func (w *World) BuildOwnState(e *Entity, tick uint32) protocol.OwnState {
 	}
 }
 
+// EntFlagGrounded is Eldmark's bit2 on the shared record flags byte.
+// TickFire defines only bit0 dead / bit1 player; the remaining bits of the
+// game-declared schema are ours (ARCHITECTURE: the adapter declares its
+// schema). The client maps bit2 to its FLAG_GROUNDED so remote bodies play
+// real jump/land/fall instead of a hardcoded standing state (M6-1C §2).
+const EntFlagGrounded uint8 = 1 << 2
+
 // EntityRecords fills every replicated body except the recipient's own.
 func (w *World) EntityRecords(exclude uint16) []protocol.EntityRecord {
 	out := make([]protocol.EntityRecord, 0, len(w.order))
@@ -739,6 +746,9 @@ func (w *World) EntityRecords(exclude uint16) []protocol.EntityRecord {
 		}
 		if e.Type == EntityPlayer {
 			flags |= protocol.EntFlagPlayer
+		}
+		if e.Char.Grounded {
+			flags |= EntFlagGrounded
 		}
 		health := e.Health
 		if health < 0 {
