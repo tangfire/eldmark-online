@@ -171,6 +171,11 @@ func mapZoneErr(err error) error {
 		return errZoneUnavailableRPC
 	case errZoneBadArg, ErrBadAmount, errHandoffBadSaveID:
 		return errZoneBadArgRPC
+	case errHandoffZoneConflict, errHandoffNoReceipt, ErrVersionConflict:
+		// FAILED_PRECONDITION: well-formed request conflicting with recorded
+		// state (receipt origin mismatch, legacy id without snapshot, or an
+		// OCC retry budget exhausted) — the client may retry or re-save.
+		return runtime.NewError(err.Error(), 9)
 	case ErrForbiddenUser:
 		return runtime.NewError(err.Error(), 7) // PERMISSION_DENIED
 	case errCharacterNotFound:

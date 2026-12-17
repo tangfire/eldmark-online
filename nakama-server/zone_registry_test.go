@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -169,8 +171,26 @@ func TestHandoffSaveIdempotentReceipt(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("read back: %v found=%v", err, found)
 	}
-	if strings.Count(raw, "save-1") != 1 {
-		t.Fatalf("save_id must be stored exactly once: %s", raw)
+	// The id is recorded exactly once in the legacy list and once in the
+	// receipt snapshot (never duplicated within either).
+	var persisted CharacterState
+	if err := json.Unmarshal([]byte(raw), &persisted); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	listed := 0
+	for _, id := range persisted.HandoffSaves {
+		if id == "save-1" {
+			listed++
+		}
+	}
+	receipts := 0
+	for _, r := range persisted.HandoffReceipts {
+		if r.SaveID == "save-1" {
+			receipts++
+		}
+	}
+	if listed != 1 || receipts != 1 {
+		t.Fatalf("save_id must be stored exactly once per field: list=%d receipts=%d", listed, receipts)
 	}
 	// Distinct save ids accumulate (bounded list keeps the newest).
 	for i := 0; i < handoffSaveCap+3; i++ {
@@ -202,5 +222,273 @@ func TestHandoffSaveRejectsMissingIDs(t *testing.T) {
 	}
 	if _, err := handoffSaveOn(store, "u1", "", "s1", "z"); !errors.Is(err, errHandoffBadSaveID) {
 		t.Fatalf("missing character: %v", err)
+	}
+}
+
+// --- M6-1A: immutable receipts ----------------------------------------------
+
+// grantGold applies an async combat reward the way the settle path does —
+// outside any handoff call, after the receipt was already captured.
+func grantGold(t *testing.T, store *fakeStore, user, char string, amount int64) {
+	t.Helper()
+	if _, err := mutateCharacter(context.Background(), store, user, char, false,
+		func(st *CharacterState) error { return st.AddGold(amount) }); err != nil {
+		t.Fatalf("grant gold: %v", err)
+	}
+}
+
+// readState loads the persisted character without going through a helper
+// that might write (the write counter is part of the assertions below).
+func readState(t *testing.T, store *fakeStore, user, char string) *CharacterState {
+	t.Helper()
+	raw, _, found, err := store.ReadCharacter(context.Background(), user, char)
+	if err != nil || !found {
+		t.Fatalf("read back: err=%v found=%v", err, found)
+	}
+	st := &CharacterState{}
+	if err := json.Unmarshal([]byte(raw), st); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	return st
+}
+
+// The headline defect: the first save captured gold=0, the character then
+// earned 7 gold, and a replay of the same save_id answered gold=7 (current
+// state leaking into the "receipt") while writing the character once more.
+func TestHandoffSaveReplayReturnsOriginalReceipt(t *testing.T) {
+	store := newFakeStore()
+	first, err := handoffSaveOn(store, "u1", "c1", "save-A", "vado_gris_a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Duplicate || first.Gold != 0 || first.SaveID != "save-A" {
+		t.Fatalf("first receipt: %+v", first)
+	}
+
+	// Delayed async reward lands AFTER the save barrier.
+	grantGold(t, store, "u1", "c1", 7)
+	writesBeforeReplay := store.writes
+
+	rep, err := handoffSaveOn(store, "u1", "c1", "save-A", "vado_gris_a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rep.Duplicate {
+		t.Fatal("replay must be flagged duplicate")
+	}
+	// The receipt is immutable: gold stays at the original 0 even though the
+	// character now holds 7.
+	if rep.Gold != 0 {
+		t.Fatalf("replay receipt gold = %d, want the original 0", rep.Gold)
+	}
+	if rep.Level != first.Level || rep.XPTotal != first.XPTotal ||
+		rep.QuestsActive != first.QuestsActive ||
+		rep.QuestsCompleted != first.QuestsCompleted ||
+		rep.UpdatedAt != first.UpdatedAt || rep.FromZone != first.FromZone {
+		t.Fatalf("replay receipt drifted:\nfirst=%+v\nreplay=%+v", first, rep)
+	}
+	// A replay must not write the character at all.
+	if store.writes != writesBeforeReplay {
+		t.Fatalf("replay performed an extra write: writes=%d want=%d",
+			store.writes, writesBeforeReplay)
+	}
+
+	// The current profile is still the latest truth: gold7.
+	if st := readState(t, store, "u1", "c1"); st.Gold != 7 {
+		t.Fatalf("current profile gold = %d, want 7", st.Gold)
+	}
+
+	// A fresh save_id captures the CURRENT state (gold7) and replays it.
+	second, err := handoffSaveOn(store, "u1", "c1", "save-B", "vado_gris_a")
+	if err != nil || second.Duplicate || second.Gold != 7 {
+		t.Fatalf("fresh save: %+v err=%v", second, err)
+	}
+	repB, err := handoffSaveOn(store, "u1", "c1", "save-B", "vado_gris_a")
+	if err != nil || !repB.Duplicate || repB.Gold != 7 ||
+		repB.UpdatedAt != second.UpdatedAt {
+		t.Fatalf("replay of B: %+v err=%v", repB, err)
+	}
+	if store.writes != writesBeforeReplay+1 {
+		t.Fatalf("replays wrote the character: writes=%d want=%d",
+			store.writes, writesBeforeReplay+1)
+	}
+}
+
+func TestHandoffSaveSameIDOtherZoneRejected(t *testing.T) {
+	store := newFakeStore()
+	orig, err := handoffSaveOn(store, "u1", "c1", "save-A", "vado_gris_a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := handoffSaveOn(store, "u1", "c1", "save-A", "vado_gris_b"); !errors.Is(err, errHandoffZoneConflict) {
+		t.Fatalf("same save_id from another zone must be refused, got %v", err)
+	}
+	// The refusal changes nothing: the original receipt still replays.
+	rep, err := handoffSaveOn(store, "u1", "c1", "save-A", "vado_gris_a")
+	if err != nil || !rep.Duplicate || rep.Gold != orig.Gold ||
+		rep.UpdatedAt != orig.UpdatedAt {
+		t.Fatalf("receipt after conflict: %+v err=%v", rep, err)
+	}
+}
+
+func TestHandoffSaveConcurrentFirstSubmission(t *testing.T) {
+	store := newFakeStore()
+	if _, err := handoffSaveOn(store, "u1", "c1", "seed", "vado_gris_a"); err != nil {
+		t.Fatal(err)
+	}
+	const n = 8
+	var wg sync.WaitGroup
+	res := make([]handoffSaveResponse, n)
+	errs := make([]error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			res[i], errs[i] = handoffSaveOn(store, "u1", "c1", "save-race", "vado_gris_a")
+		}(i)
+	}
+	wg.Wait()
+
+	firsts := 0
+	for i := 0; i < n; i++ {
+		if errs[i] != nil {
+			t.Fatalf("goroutine %d: %v", i, errs[i])
+		}
+		if !res[i].Duplicate {
+			firsts++
+		}
+		// Every attempt must see the SAME business fields.
+		if res[i].SaveID != "save-race" || res[i].Level != res[0].Level ||
+			res[i].XPTotal != res[0].XPTotal || res[i].Gold != res[0].Gold ||
+			res[i].UpdatedAt != res[0].UpdatedAt {
+			t.Fatalf("receipt divergence at %d: %+v vs %+v", i, res[i], res[0])
+		}
+	}
+	if firsts != 1 {
+		t.Fatalf("exactly one first save expected, got %d", firsts)
+	}
+	// seed write + exactly one receipt commit; conflicted attempts and
+	// read-only replays never land a second receipt write.
+	if store.committed != 2 {
+		t.Fatalf("committed writes=%d, want 2 (seed + one receipt)", store.committed)
+	}
+	st := readState(t, store, "u1", "c1")
+	raced := 0
+	for _, r := range st.HandoffReceipts {
+		if r.SaveID == "save-race" {
+			raced++
+		}
+	}
+	if raced != 1 || len(st.HandoffReceipts) != 2 {
+		t.Fatalf("save-race receipts=%d (total %d), want 1 (total 2 with seed)",
+			raced, len(st.HandoffReceipts))
+	}
+}
+
+func TestHandoffSaveOCCConflictRetriesCleanly(t *testing.T) {
+	store := newFakeStore()
+	store.writeConflicts = 1 // first write loses, the retry must re-read
+	resp, err := handoffSaveOn(store, "u1", "c1", "save-occ", "vado_gris_a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Duplicate {
+		t.Fatal("conflicted first attempt must commit as a fresh save after retry")
+	}
+	st := readState(t, store, "u1", "c1")
+	listed := 0
+	for _, id := range st.HandoffSaves {
+		if id == "save-occ" {
+			listed++
+		}
+	}
+	if listed != 1 || len(st.HandoffReceipts) != 1 {
+		t.Fatalf("save_id must be recorded exactly once: list=%d receipts=%d", listed, len(st.HandoffReceipts))
+	}
+	r := st.HandoffReceipts[0]
+	if r.SaveID != resp.SaveID || r.FromZone != resp.FromZone || r.Level != resp.Level ||
+		r.XPTotal != resp.XPTotal || r.Gold != resp.Gold || r.UpdatedAt != resp.UpdatedAt {
+		t.Fatalf("stored receipt != response: %+v vs %+v", r, resp)
+	}
+}
+
+func TestHandoffSaveReceiptSurvivesRestart(t *testing.T) {
+	store := newFakeStore()
+	first, err := handoffSaveOn(store, "u1", "c1", "save-R", "vado_gris_a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	grantGold(t, store, "u1", "c1", 7)
+	raw, _, found, err := store.ReadCharacter(context.Background(), "u1", "c1")
+	if err != nil || !found {
+		t.Fatalf("persist: %v found=%v", err, found)
+	}
+
+	// Simulated server restart against the same storage volume: a fresh
+	// process only sees the persisted bytes.
+	restarted := newFakeStore()
+	restarted.chars["c1"] = &fakeRecord{value: raw, version: "999", owner: "u1"}
+	rep, err := handoffSaveOn(restarted, "u1", "c1", "save-R", "vado_gris_a")
+	if err != nil || !rep.Duplicate {
+		t.Fatalf("restart replay: %+v err=%v", rep, err)
+	}
+	if rep.Gold != first.Gold || rep.Level != first.Level ||
+		rep.XPTotal != first.XPTotal || rep.UpdatedAt != first.UpdatedAt {
+		t.Fatalf("receipt changed across restart:\nbefore=%+v\nafter=%+v", first, rep)
+	}
+	if restarted.writes != 0 {
+		t.Fatalf("restart replay wrote: %d", restarted.writes)
+	}
+	// The current profile after restart is still the latest truth (gold7).
+	if st := readState(t, restarted, "u1", "c1"); st.Gold != 7 {
+		t.Fatalf("post-restart profile gold = %d, want 7", st.Gold)
+	}
+}
+
+func TestHandoffSaveWindowAndLegacyIDs(t *testing.T) {
+	// Legacy character data: handoff_saves entries without receipt snapshots.
+	// A replay must fail explicitly — never answer with current state.
+	legacy := NewCharacterState("u1", "c1", "", 0)
+	legacy.HandoffSaves = []string{"legacy-1"}
+	body, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := newFakeStore()
+	store.chars["c1"] = &fakeRecord{value: string(body), version: "1", owner: "u1"}
+	if _, err := handoffSaveOn(store, "u1", "c1", "legacy-1", "vado_gris_a"); !errors.Is(err, errHandoffNoReceipt) {
+		t.Fatalf("legacy save_id must be an explicit error, got %v", err)
+	}
+
+	// Retention window: handoffSaveCap receipts are kept; an evicted save_id
+	// behaves as a fresh save (documented window-out semantics).
+	store2 := newFakeStore()
+	if _, err := handoffSaveOn(store2, "u1", "c1", "save-old", "vado_gris_a"); err != nil {
+		t.Fatal(err)
+	}
+	grantGold(t, store2, "u1", "c1", 7)
+	for i := 0; i < handoffSaveCap; i++ {
+		if _, err := handoffSaveOn(store2, "u1", "c1", fmt.Sprintf("save-w-%d", i), "vado_gris_a"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kept, err := handoffSaveOn(store2, "u1", "c1", "save-w-7", "vado_gris_a")
+	if err != nil || !kept.Duplicate || kept.Gold != 7 {
+		t.Fatalf("in-window replay: %+v err=%v", kept, err)
+	}
+	evicted, err := handoffSaveOn(store2, "u1", "c1", "save-old", "vado_gris_a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if evicted.Duplicate {
+		t.Fatal("evicted save_id must be treated as a fresh save (window-out semantics)")
+	}
+	if evicted.Gold != 7 {
+		t.Fatalf("window-out receipt gold = %d, want current 7", evicted.Gold)
+	}
+	st := readState(t, store2, "u1", "c1")
+	if len(st.HandoffReceipts) != handoffSaveCap {
+		t.Fatalf("receipts kept = %d, want the %d-entry window",
+			len(st.HandoffReceipts), handoffSaveCap)
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"crypto/hmac"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/heroiclabs/nakama-common/runtime"
@@ -29,8 +30,8 @@ const (
 )
 
 // RPC error codes (gRPC status):5 NOT_FOUND,6 ALREADY_EXISTS,
-//7 PERMISSION_DENIED,8 RESOURCE_EXHAUSTED,9 FAILED_PRECONDITION,
-//3 INVALID_ARGUMENT,14 UNAVAILABLE.
+// 7 PERMISSION_DENIED,8 RESOURCE_EXHAUSTED,9 FAILED_PRECONDITION,
+// 3 INVALID_ARGUMENT,14 UNAVAILABLE.
 var (
 	errZoneUnknownRPC     = runtime.NewError(errZoneUnknown.Error(), 5)
 	errZoneFullRPC        = runtime.NewError(errZoneFull.Error(), 8)
@@ -38,6 +39,32 @@ var (
 	errZoneBadArgRPC      = runtime.NewError(errZoneBadArg.Error(), 3)
 	errHandoffBadSaveID   = runtime.NewError("save_id required", 3)
 )
+
+// handoff domain errors mapped by mapZoneErr (FAILED_PRECONDITION: the
+// request itself is well-formed but conflicts with recorded state).
+var (
+	// errHandoffZoneConflict: the same save_id replayed with a different
+	// source zone — a receipt can only ever describe one origin.
+	errHandoffZoneConflict = errors.New("save_id already recorded from another zone")
+	// errHandoffNoReceipt: the save_id is known from pre-M6-1A data
+	// (handoff_saves without a receipt snapshot); current state must never
+	// masquerade as the original receipt.
+	errHandoffNoReceipt = errors.New("no receipt snapshot for save_id")
+)
+
+// HandoffReceipt is the immutable business snapshot captured the first time
+// a save_id is recorded. Replays return it verbatim (duplicate=true) and
+// never re-read the character's current values.
+type HandoffReceipt struct {
+	SaveID          string `json:"save_id"`
+	FromZone        string `json:"from_zone"`
+	Level           int    `json:"level"`
+	XPTotal         int64  `json:"xp_total"`
+	Gold            int64  `json:"gold"`
+	QuestsActive    int    `json:"quests_active"`
+	QuestsCompleted int    `json:"quests_completed"`
+	UpdatedAt       int64  `json:"updated_at"`
+}
 
 // --- zone_heartbeat --------------------------------------------------------
 
@@ -141,15 +168,15 @@ type handoffSaveRequest struct {
 }
 
 type handoffSaveResponse struct {
-	SaveID           string `json:"save_id"`
-	FromZone         string `json:"from_zone"`
-	Duplicate        bool   `json:"duplicate"`
-	Level            int    `json:"level"`
-	XPTotal          int64  `json:"xp_total"`
-	Gold             int64  `json:"gold"`
-	QuestsActive     int    `json:"quests_active"`
-	QuestsCompleted  int    `json:"quests_completed"`
-	UpdatedAt        int64  `json:"updated_at"`
+	SaveID          string `json:"save_id"`
+	FromZone        string `json:"from_zone"`
+	Duplicate       bool   `json:"duplicate"`
+	Level           int    `json:"level"`
+	XPTotal         int64  `json:"xp_total"`
+	Gold            int64  `json:"gold"`
+	QuestsActive    int    `json:"quests_active"`
+	QuestsCompleted int    `json:"quests_completed"`
+	UpdatedAt       int64  `json:"updated_at"`
 }
 
 // rpcHandoffSave is the pre-switch save barrier (requirement5): an
@@ -185,35 +212,119 @@ func rpcHandoffSave(io storageIO) nakamaRpcFunc {
 	}
 }
 
-// applyHandoffSave runs the OCC receipt write: the first occurrence of
-// save_id appends to the bounded idempotency list, any replay returns the
-// same snapshot flagged duplicate.
+// applyHandoffSave runs the receipt write (M6-1A): the first occurrence of
+// save_id captures an immutable receipt — save_id, from_zone, level, xp,
+// gold, quest counts, updated_at — committed in the SAME storage version as
+// the character. Any replay of the same (user, character, save_id, from_zone)
+// is a READ-ONLY return of that stored receipt flagged duplicate: it never
+// re-reads current values into the answer and never writes the object. A
+// replay with a different from_zone is refused (a receipt can only describe
+// one origin), and a save_id known only from pre-receipt data (legacy
+// handoff_saves entries) is refused rather than answered with current state.
+//
+// Retention: the newest handoffSaveCap (8) receipts are kept, lockstep with
+// the legacy handoff_saves list; a replay whose save_id fell out of that
+// window is indistinguishable from a never-seen id and therefore behaves as
+// a fresh save (duplicate=false, receipt captured from current state).
+//
+// OCC: every attempt re-reads and re-derives everything — no flag from a
+// failed attempt survives into the next one; a concurrent first submission
+// loses the compare-and-swap, re-reads the winner's receipt and replays it.
 func applyHandoffSave(ctx context.Context, io storageIO, userID, characterID, saveID, fromZone string) (handoffSaveResponse, error) {
+	if userID == "" {
+		return handoffSaveResponse{}, errNoUserIdFound
+	}
 	if characterID == "" || saveID == "" {
 		return handoffSaveResponse{}, errHandoffBadSaveID
 	}
-	duplicate := false
-	st, err := mutateCharacter(ctx, io, userID, characterID, true,
-		func(s *CharacterState) error {
-			for _, id := range s.HandoffSaves {
-				if id == saveID {
-					duplicate = true
-					return nil
-				}
+	var lastErr error
+	for attempt := 0; attempt < occAttempts; attempt++ {
+		value, version, found, err := io.ReadCharacter(ctx, userID, characterID)
+		if err != nil {
+			return handoffSaveResponse{}, err
+		}
+		var st *CharacterState
+		if found {
+			st = &CharacterState{}
+			if err := json.Unmarshal([]byte(value), st); err != nil {
+				return handoffSaveResponse{}, errUnmarshal
 			}
-			s.HandoffSaves = append(s.HandoffSaves, saveID)
-			if len(s.HandoffSaves) > handoffSaveCap {
-				s.HandoffSaves = s.HandoffSaves[len(s.HandoffSaves)-handoffSaveCap:]
+			if err := st.CheckLoaded(userID); err != nil {
+				return handoffSaveResponse{}, err
 			}
-			return nil
-		})
-	if err != nil {
-		return handoffSaveResponse{}, err
+		} else {
+			st = NewCharacterState(userID, characterID, "", 0)
+		}
+
+		// 1) A recorded receipt wins: replay it verbatim, read-only.
+		if r, ok := findHandoffReceipt(st, saveID); ok {
+			if r.FromZone != fromZone {
+				return handoffSaveResponse{}, errHandoffZoneConflict
+			}
+			return receiptResponse(r, true), nil
+		}
+		// 2) Known only from legacy data: explicit refusal, never current
+		// values dressed up as the original receipt.
+		for _, id := range st.HandoffSaves {
+			if id == saveID {
+				return handoffSaveResponse{}, errHandoffNoReceipt
+			}
+		}
+
+		// 3) First save: capture the receipt from the normalized state and
+		// commit id list + receipt atomically with the character.
+		st.Normalize()
+		r := HandoffReceipt{
+			SaveID: saveID, FromZone: fromZone,
+			Level: st.Level, XPTotal: st.XP, Gold: st.Gold,
+			QuestsActive:    len(st.Quests.Active),
+			QuestsCompleted: len(st.Quests.Completed),
+			UpdatedAt:       st.UpdatedAt,
+		}
+		st.HandoffSaves = append(st.HandoffSaves, saveID)
+		if len(st.HandoffSaves) > handoffSaveCap {
+			st.HandoffSaves = st.HandoffSaves[len(st.HandoffSaves)-handoffSaveCap:]
+		}
+		st.HandoffReceipts = append(st.HandoffReceipts, r)
+		if len(st.HandoffReceipts) > handoffSaveCap {
+			st.HandoffReceipts = st.HandoffReceipts[len(st.HandoffReceipts)-handoffSaveCap:]
+		}
+		body, err := json.Marshal(st)
+		if err != nil {
+			return handoffSaveResponse{}, errMarshal
+		}
+		writeErr := io.WriteCharacter(ctx, userID, characterID, string(body), version)
+		if writeErr == nil {
+			return receiptResponse(r, false), nil
+		}
+		if !isVersionConflict(writeErr) {
+			return handoffSaveResponse{}, writeErr
+		}
+		// Another writer won: the next attempt re-reads and re-derives — if
+		// it recorded our save_id we replay its receipt, otherwise we
+		// re-capture from the fresh state.
+		lastErr = ErrVersionConflict
 	}
+	return handoffSaveResponse{}, lastErr
+}
+
+// findHandoffReceipt looks the save_id up in the bounded receipt list.
+func findHandoffReceipt(st *CharacterState, saveID string) (HandoffReceipt, bool) {
+	for i := len(st.HandoffReceipts) - 1; i >= 0; i-- {
+		if st.HandoffReceipts[i].SaveID == saveID {
+			return st.HandoffReceipts[i], true
+		}
+	}
+	return HandoffReceipt{}, false
+}
+
+// receiptResponse projects a stored receipt into the RPC response; the
+// business fields are identical between first save and every replay.
+func receiptResponse(r HandoffReceipt, duplicate bool) handoffSaveResponse {
 	return handoffSaveResponse{
-		SaveID: saveID, FromZone: fromZone, Duplicate: duplicate,
-		Level: st.Level, XPTotal: st.XP, Gold: st.Gold,
-		QuestsActive: len(st.Quests.Active), QuestsCompleted: len(st.Quests.Completed),
-		UpdatedAt: st.UpdatedAt,
-	}, nil
+		SaveID: r.SaveID, FromZone: r.FromZone, Duplicate: duplicate,
+		Level: r.Level, XPTotal: r.XPTotal, Gold: r.Gold,
+		QuestsActive: r.QuestsActive, QuestsCompleted: r.QuestsCompleted,
+		UpdatedAt: r.UpdatedAt,
+	}
 }

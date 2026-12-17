@@ -24,7 +24,8 @@ type fakeStore struct {
 	chars          map[string]*fakeRecord
 	writeConflicts int // inject this many version conflicts, then succeed
 	versionSeq     int
-	writes         int
+	writes         int // attempted writes (includes OCC-conflicted attempts)
+	committed      int // writes that actually landed
 	reads          int
 }
 
@@ -60,12 +61,14 @@ func (f *fakeStore) WriteCharacter(_ context.Context, userID, characterID, value
 	if !ok {
 		f.versionSeq++
 		f.chars[characterID] = &fakeRecord{value: value, version: strconv.Itoa(f.versionSeq), owner: userID}
+		f.committed++
 		return nil
 	}
 	f.versionSeq++
 	rec.value = value
 	rec.version = strconv.Itoa(f.versionSeq)
 	rec.owner = userID
+	f.committed++
 	return nil
 }
 
