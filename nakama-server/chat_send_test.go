@@ -9,6 +9,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -35,6 +36,8 @@ type chatSendFixture struct {
 func newChatSendFixture(t *testing.T, peers func(sender string, channel int) (found bool, refs []string)) *chatSendFixture {
 	t.Helper()
 	resetChatPresence(t)
+	resetChatRates()
+	resetChatDedup()
 	store := newFakeSocialStore()
 	ana := makeChar(t, context.Background(), store, "u-ana", "char-ana", "Ana", 1)
 	boris := makeChar(t, context.Background(), store, "u-boris", "char-boris", "Boris", 1)
@@ -188,10 +191,11 @@ func TestChatSendRequestIDDedup(t *testing.T) {
 	if n := len(f.stream.sentData); n != 1 {
 		t.Fatalf("replay delivered %d times, want1", n)
 	}
-	// A DIFFERENT request id is a new message.
+	// A DIFFERENT request id with a DIFFERENT text is a new message
+	// (the same text would be the §5 repetition drop — covered below).
 	third, code, _ := f.send(t, map[string]any{
 		"request_id": "dup-2", "actor_ref": f.ana.CharRef,
-		"channel": chatChannelWhisper, "text": "ping", "target": f.boris.CharRef,
+		"channel": chatChannelWhisper, "text": "ping again", "target": f.boris.CharRef,
 	})
 	if code != 0 || third["dedup"] == true || third["message_id"] == first["message_id"] {
 		t.Fatalf("distinct request: %v code=%d", third, code)
@@ -230,7 +234,9 @@ func TestChatSendWhisperUnifiedNotConnected(t *testing.T) {
 			t.Fatalf("%s: msg = %q, want %q (indistinguishable answers)", tc.name, msg, want)
 		}
 	}
-	// Self-whisper has its own answer.
+	// Self-whisper has its own answer (fresh buckets: the three unified
+	// cases above already spent the burst).
+	resetChatRates()
 	_, code, msg := f.send(t, map[string]any{
 		"request_id": "self", "actor_ref": f.ana.CharRef,
 		"channel": chatChannelWhisper, "text": "hi", "target": f.ana.CharRef,
@@ -261,6 +267,7 @@ func TestChatSendAdmissionAndSanitize(t *testing.T) {
 		t.Fatal("send from an unbound session must fail")
 	}
 
+	resetChatRates()
 	// Over-long text → INVALID_ARGUMENT with the original problem text.
 	_, code, msg := f.send(t, map[string]any{
 		"actor_ref": f.ana.CharRef, "channel": chatChannelWhisper,
@@ -277,6 +284,7 @@ func TestChatSendAdmissionAndSanitize(t *testing.T) {
 	if code != 3 || !strings.Contains(msg, "vacío") {
 		t.Fatalf("empty: code=%d msg=%q", code, msg)
 	}
+	resetChatRates()
 	// Unsupported channel (party has no service in this slice).
 	_, code, msg = f.send(t, map[string]any{
 		"actor_ref": f.ana.CharRef, "channel": chatChannelParty,
@@ -285,6 +293,7 @@ func TestChatSendAdmissionAndSanitize(t *testing.T) {
 	if code != 9 || !strings.Contains(msg, "no está disponible") {
 		t.Fatalf("party: code=%d msg=%q", code, msg)
 	}
+	resetChatRates()
 	// Not in the world (presence expired) → refused.
 	chatPresenceMu.Lock()
 	delete(chatPresence, f.ana.CharRef)
@@ -353,4 +362,196 @@ func TestChatSendZoneRoutingFailureIsRetryable(t *testing.T) {
 	if len(f.stream.sent) != 0 {
 		t.Fatal("a failed route must not deliver")
 	}
+}
+
+// --- rates, repetition, blocks (M6-2B §7.1) --------------------------------
+
+// withFakeClock runs fn against a controllable clock (chatRates.now).
+func withFakeClock(t *testing.T, fn func(advance func(d time.Duration))) {
+	t.Helper()
+	resetChatRates()
+	real := chatRates.now
+	clock := time.Now()
+	chatRates.now = func() time.Time { return clock }
+	defer func() { chatRates.now = real; resetChatRates(); resetChatDedup() }()
+	fn(func(d time.Duration) { clock = clock.Add(d) })
+}
+
+func TestChatTalkRatePerCharacter(t *testing.T) {
+	withFakeClock(t, func(advance func(time.Duration)) {
+		f := newChatSendFixture(t, func(string, int) (bool, []string) {
+			return true, nil // no candidates: the echo still delivers
+		})
+		// Burst5 say messages, the6th is dropped with the rate line.
+		for i := 0; i < 5; i++ {
+			_, code, msg := f.send(t, map[string]any{
+				"request_id": fmt.Sprintf("say-%d", i), "actor_ref": f.ana.CharRef,
+				"channel": chatChannelSay, "text": fmt.Sprintf("hola %d", i),
+			})
+			if code != 0 {
+				t.Fatalf("say %d: code=%d msg=%s", i, code, msg)
+			}
+		}
+		_, code, msg := f.send(t, map[string]any{
+			"request_id": "say-6", "actor_ref": f.ana.CharRef,
+			"channel": chatChannelSay, "text": "hola5",
+		})
+		if code != 8 || msg != "Hablas demasiado rápido." {
+			t.Fatalf("6th say: code=%d msg=%q", code, msg)
+		}
+		// A throttled repeat of the warning is EMPTY (render nothing).
+		_, code, msg = f.send(t, map[string]any{
+			"request_id": "say-7", "actor_ref": f.ana.CharRef,
+			"channel": chatChannelSay, "text": "hola6",
+		})
+		if code != 8 || msg != "" {
+			t.Fatalf("throttled warning: code=%d msg=%q (want empty)", code, msg)
+		}
+		// After the refill window a new message goes through.
+		advance(2 * time.Second)
+		_, code, msg = f.send(t, map[string]any{
+			"request_id": "say-8", "actor_ref": f.ana.CharRef,
+			"channel": chatChannelSay, "text": "hola7",
+		})
+		if code != 0 {
+			t.Fatalf("after refill: code=%d msg=%s", code, msg)
+		}
+	})
+}
+
+func TestChatWhisperRateAndNewRecipientBucket(t *testing.T) {
+	withFakeClock(t, func(advance func(time.Duration)) {
+		f := newChatSendFixture(t, func(string, int) (bool, []string) {
+			return false, nil
+		})
+		// Whisper burst3, the4th is dropped.
+		for i := 0; i < 3; i++ {
+			_, code, msg := f.send(t, map[string]any{
+				"request_id": fmt.Sprintf("w-%d", i), "actor_ref": f.ana.CharRef,
+				"channel": chatChannelWhisper, "text": fmt.Sprintf("psst %d", i),
+				"target": f.boris.CharRef,
+			})
+			if code != 0 {
+				t.Fatalf("whisper %d: code=%d msg=%s", i, code, msg)
+			}
+		}
+		_, code, msg := f.send(t, map[string]any{
+			"request_id": "w-4", "actor_ref": f.ana.CharRef,
+			"channel": chatChannelWhisper, "text": "psst again",
+			"target": f.boris.CharRef,
+		})
+		if code != 8 {
+			t.Fatalf("4th whisper: code=%d msg=%q", code, msg)
+		}
+		// The whisper bucket refills independently of the talk bucket.
+		advance(2 * time.Second)
+		_, code, msg = f.send(t, map[string]any{
+			"request_id": "w-5", "actor_ref": f.ana.CharRef,
+			"channel": chatChannelWhisper, "text": "psst later",
+			"target": f.boris.CharRef,
+		})
+		if code != 0 {
+			t.Fatalf("after refill: code=%d msg=%s", code, msg)
+		}
+	})
+}
+
+func TestChatRepetitionDrop(t *testing.T) {
+	withFakeClock(t, func(advance func(time.Duration)) {
+		f := newChatSendFixture(t, func(string, int) (bool, []string) {
+			return true, nil
+		})
+		whisper := func(text, target, rid string) (int, string) {
+			_, code, msg := f.send(t, map[string]any{
+				"request_id": rid, "actor_ref": f.ana.CharRef,
+				"channel": chatChannelWhisper, "text": text, "target": target,
+			})
+			return code, msg
+		}
+		if code, msg := whisper("igual", f.boris.CharRef, "r1"); code != 0 {
+			t.Fatalf("first: %d %s", code, msg)
+		}
+		// The SAME text to the SAME recipient within10 s → dropped.
+		if code, msg := whisper("igual", f.boris.CharRef, "r2"); code != 9 || msg != "Ya has enviado ese mensaje." {
+			t.Fatalf("repeat: code=%d msg=%q", code, msg)
+		}
+		// Different text → fine; the SAME text to a DIFFERENT recipient
+		// is also fine (a whisper counts per recipient).
+		if code, msg := whisper("otra", f.boris.CharRef, "r3"); code != 0 {
+			t.Fatalf("different text: %d %s", code, msg)
+		}
+		// After the10 s window the same text is accepted again.
+		advance(11 * time.Second)
+		if code, msg := whisper("igual", f.boris.CharRef, "r4"); code != 0 {
+			t.Fatalf("after window: %d %s", code, msg)
+		}
+	})
+}
+
+func TestChatBlockFilteringAtDelivery(t *testing.T) {
+	withFakeClock(t, func(advance func(time.Duration)) {
+		advance(0)
+		var f *chatSendFixture
+		f = newChatSendFixture(t, func(string, int) (bool, []string) {
+			return true, []string{f.boris.CharRef, f.varga.CharRef}
+		})
+		// C (varga) is the enemy: the ZONE excludes it in production —
+		// here we verify the DELIVERY-side account block filter: Boris's
+		// account blocks Ana → his ref must be dropped from the list.
+		if err := socialBlock(context.Background(), f.store, "u-boris",
+			f.boris.CharRef, f.ana.CharRef); err != nil {
+			t.Fatal(err)
+		}
+		_, code, msg := f.send(t, map[string]any{
+			"request_id": "blk-1", "actor_ref": f.ana.CharRef,
+			"channel": chatChannelSay, "text": "hola",
+		})
+		if code != 0 {
+			t.Fatalf("say with blocked candidate: code=%d msg=%s", code, msg)
+		}
+		if len(f.stream.sent) != 1 {
+			t.Fatalf("one StreamSend expected, got %d", len(f.stream.sent))
+		}
+		sids := map[string]bool{}
+		for _, p := range f.stream.sent[0] {
+			sids[p.GetSessionId()] = true
+		}
+		if sids["sock-boris"] {
+			t.Fatal("a blocked account received the public message")
+		}
+		if !sids[f.sid] {
+			t.Fatal("the sender's echo must still arrive")
+		}
+
+		// The reverse direction: the CALLER blocked Boris's account →
+		// Boris is filtered from the caller's own public messages too.
+		if err := socialBlock(context.Background(), f.store, "u-ana",
+			f.ana.CharRef, f.boris.CharRef); err != nil {
+			t.Fatal(err)
+		}
+		f.stream.sent = nil
+		advance(2 * time.Second) // fresh talk token
+		_, code, msg = f.send(t, map[string]any{
+			"request_id": "blk-2", "actor_ref": f.ana.CharRef,
+			"channel": chatChannelSay, "text": "hola otra vez",
+		})
+		if code != 0 {
+			t.Fatalf("say after own block: code=%d msg=%s", code, msg)
+		}
+		for _, p := range f.stream.sent[0] {
+			if p.GetSessionId() == "sock-boris" {
+				t.Fatal("a caller-blocked account received the message")
+			}
+		}
+
+		// Whisper to a blocked account gets the unified answer.
+		_, code, msg = f.send(t, map[string]any{
+			"request_id": "blk-3", "actor_ref": f.ana.CharRef,
+			"channel": chatChannelWhisper, "text": "psst",
+			"target": f.boris.CharRef,
+		})
+		if code != 9 || !strings.Contains(msg, "no está conectado") {
+			t.Fatalf("blocked whisper: code=%d msg=%q", code, msg)
+		}
+	})
 }

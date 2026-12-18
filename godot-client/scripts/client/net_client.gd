@@ -630,6 +630,10 @@ func _on_chat_link_message(message: NetMessages.ChatMessage) -> void:
 
 
 func _on_chat_send_rejected(text: String) -> void:
+	# The server's per-second warning throttle returns an EMPTY message
+	# for drops it chose not to announce (social.md §5) — render nothing.
+	if text.strip_edges().is_empty():
+		return
 	chat_send_rejected.emit(text)
 
 

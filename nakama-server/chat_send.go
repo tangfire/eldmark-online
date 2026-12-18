@@ -81,6 +81,14 @@ var (
 	chatDedupLimit = 4096
 )
 
+// resetChatDedup clears the dedup cache (tests start clean; production
+// never calls this).
+func resetChatDedup() {
+	chatDedupMu.Lock()
+	chatDedup = map[string]chatDedupEntry{}
+	chatDedupMu.Unlock()
+}
+
 // chatDedupKey scopes retries per account (a stolen request_id from
 // another account must not short-circuit anything).
 func chatDedupKey(uid, requestID string) string { return uid + "\x00" + requestID }
@@ -165,6 +173,10 @@ func queryChatPeers(zoneAddr, senderRef string, channel int, key []byte) (peers 
 // --- the RPC ----------------------------------------------------------------------
 
 // rpcChatSend validates and delivers one chat intent (M6-2B §4.3).
+// Order follows social.md §12.2: dedup first (a replayed retry is the
+// same message — free and never re-delivered), THEN the channel's token
+// is spent (before sanitizing: empty/over-long text still costs), then
+// admission, sanitize, repetition, and the filtered route.
 // ticketKey signs the zone peers query.
 func rpcChatSend(io socialIO, stream chatStreamIO, ticketKey []byte) nakamaRpcFunc {
 	return func(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runtime.NakamaModule, payload string) (string, error) {
@@ -182,39 +194,9 @@ func rpcChatSend(io socialIO, stream chatStreamIO, ticketKey []byte) nakamaRpcFu
 				return "", errUnmarshal
 			}
 		}
-		if req.Channel != chatChannelSay && req.Channel != chatChannelZone &&
-			req.Channel != chatChannelWhisper {
-			return "", runtime.NewError("Ese canal aún no está disponible.", 9)
-		}
 
-		// Admission: a confirmed, in-world character bound on THIS socket.
-		st, err := resolveOwnRef(ctx, io, uid, req.ActorRef)
-		if err != nil {
-			return "", mapSocialErr(err)
-		}
-		if chatPresenceOf(st.CharRef) == nil {
-			return "", runtime.NewError("chat_send: character is not in the world", 9)
-		}
-		binding, err := chatBindingFor(stream, st.CharRef)
-		if err != nil || binding == nil || binding.GetSessionId() != sessionID {
-			return "", runtime.NewError("chat_send: not bound on this connection (rebind)", 9)
-		}
-
-		// Sanitize BEFORE anything else costs nothing extra here — the
-		// rate gate comes with the next commit (§0.4); the limits hold.
-		cleaned := chatClean(req.Text)
-		switch chatCheck(req.Text) {
-		case chatEmpty:
-			return "", runtime.NewError(chatProblemText(chatEmpty), 3)
-		case chatTooLong:
-			return "", runtime.NewError(chatProblemText(chatTooLong), 3)
-		}
-		if !chatWithinBytes(cleaned) {
-			return "", runtime.NewError(chatProblemText(chatTooLong), 3)
-		}
-		req.Text = cleaned
-
-		// Bounded request_id dedup: a replay returns the FIRST delivery.
+		// Bounded request_id dedup BEFORE any charge: a client retrying
+		// after a timeout must not burn tokens or re-deliver.
 		dedupKey := ""
 		if req.RequestID != "" {
 			dedupKey = chatDedupKey(uid, req.RequestID)
@@ -226,7 +208,51 @@ func rpcChatSend(io socialIO, stream chatStreamIO, ticketKey []byte) nakamaRpcFu
 			}
 		}
 
-		// Route.
+		// The actor (and its per-character buckets) — the payload's
+		// actor_ref is re-resolved against the session, never trusted.
+		st, err := resolveOwnRef(ctx, io, uid, req.ActorRef)
+		if err != nil {
+			return "", mapSocialErr(err)
+		}
+		rates := chatRates.forCharacter(st.CharRef)
+		now := chatRates.now()
+		isWhisper := req.Channel == chatChannelWhisper
+		bucket := rates.talk
+		if isWhisper {
+			bucket = rates.whisper
+		}
+		if !bucket.allow(now) {
+			return "", runtime.NewError(chatWarnLine(rates, "Hablas demasiado rápido."), 8)
+		}
+
+		// Admission: confirmed in-world, bound on THIS socket.
+		if chatPresenceOf(st.CharRef) == nil {
+			return "", runtime.NewError("chat_send: character is not in the world", 9)
+		}
+		binding, err := chatBindingFor(stream, st.CharRef)
+		if err != nil || binding == nil || binding.GetSessionId() != sessionID {
+			return "", runtime.NewError("chat_send: not bound on this connection (rebind)", 9)
+		}
+		if req.Channel != chatChannelSay && req.Channel != chatChannelZone &&
+			req.Channel != chatChannelWhisper {
+			// The talk token above was already spent (§12.2: no-service
+			// channels cost their token before answering).
+			return "", runtime.NewError("Ese canal aún no está disponible.", 9)
+		}
+
+		// Sanitize (shared ChatText port) with the code point / byte caps.
+		switch chatCheck(req.Text) {
+		case chatEmpty:
+			return "", runtime.NewError(chatProblemText(chatEmpty), 3)
+		case chatTooLong:
+			return "", runtime.NewError(chatProblemText(chatTooLong), 3)
+		}
+		cleaned := chatClean(req.Text)
+		if !chatWithinBytes(cleaned) {
+			return "", runtime.NewError(chatProblemText(chatTooLong), 3)
+		}
+		req.Text = cleaned
+
 		deliver := chatDeliver{
 			MessageID: nextChatMessageID(),
 			Channel:   req.Channel,
@@ -236,9 +262,9 @@ func rpcChatSend(io socialIO, stream chatStreamIO, ticketKey []byte) nakamaRpcFu
 		deliver.Sender.CharRef = st.CharRef
 		deliver.Sender.Name = st.Name
 		deliver.Sender.Realm = st.Realm
+		recipients := []runtime.Presence{}
+		scope := "pub"
 
-		recipients := []runtime.Presence{} // explicit, never empty (echo below)
-		echo := []runtime.Presence{binding}
 		switch req.Channel {
 		case chatChannelWhisper:
 			if req.Target == "" {
@@ -246,8 +272,8 @@ func rpcChatSend(io socialIO, stream chatStreamIO, ticketKey []byte) nakamaRpcFu
 			}
 			targetRef, _, err := resolveWhisperTarget(ctx, io, req.Target)
 			if err != nil {
-				// The UNIFIED answer: offline, unknown and enemy are
-				// indistinguishable (social.md §1) — with what the
+				// The UNIFIED answer: offline, unknown, enemy and blocked
+				// are indistinguishable (social.md §1/§10) — with what the
 				// player typed, not the canonical name.
 				return "", runtime.NewError(
 					fmt.Sprintf("%q no está conectado.", req.Target), 9)
@@ -260,54 +286,93 @@ func rpcChatSend(io socialIO, stream chatStreamIO, ticketKey []byte) nakamaRpcFu
 				return "", runtime.NewError(
 					fmt.Sprintf("%q no está conectado.", req.Target), 9)
 			}
+			targetUID, err := chatUIDFor(ctx, io, targetRef)
+			if err != nil {
+				return "", runtime.NewError(
+					fmt.Sprintf("%q no está conectado.", req.Target), 9)
+			}
+			blocked, err := chatWhisperBlocked(ctx, io, uid, targetUID)
+			if err != nil {
+				return "", err
+			}
+			if blocked {
+				return "", runtime.NewError(
+					fmt.Sprintf("%q no está conectado.", req.Target), 9)
+			}
+			// New-recipient bucket (5/min): a recent interlocutor (both
+			// sides pruned on every delivered whisper) is exempt.
+			if !rates.isRecentInterlocutor(targetRef, now) {
+				if !rates.recipients.allow(now) {
+					return "", runtime.NewError(chatWarnLine(rates, "Hablas demasiado rápido."), 8)
+				}
+			}
+			// Repetition: the same text to the SAME recipient within10 s.
+			if rates.isRepeat(cleaned, "w:"+targetRef, now) {
+				return "", runtime.NewError(chatWarnLine(rates, "Ya has enviado ese mensaje."), 9)
+			}
 			targetBinding, err := chatBindingFor(stream, targetRef)
 			if err != nil || targetBinding == nil {
 				return "", runtime.NewError(
 					fmt.Sprintf("%q no está conectado.", req.Target), 9)
 			}
-			// (Block filtering lands with the next commit — §0.4.)
 			deliver.Target = &struct {
 				CharRef string `json:"char_ref"`
 				Name    string `json:"name"`
 			}{CharRef: targetRef, Name: targetSt.Name}
 			recipients = []runtime.Presence{targetBinding}
+			scope = "w:" + targetRef
 
 		case chatChannelSay, chatChannelZone:
-			// The zone answers from its authoritative snapshot (same
-			// realm enforced there; say adds the30 m rule).
-			rec := chatPresenceOf(st.CharRef)
-			if rec == nil || rec.QueryAddr == "" {
+			if st2 := chatPresenceOf(st.CharRef); st2 == nil || st2.QueryAddr == "" {
 				return "", runtime.NewError("chat_send: zone routing unavailable, retry", 10)
-			}
-			peers, senderFound, err := queryChatPeers(rec.QueryAddr, st.CharRef, req.Channel, ticketKey)
-			if err != nil || !senderFound {
-				// Query failure or a transition instant: retryable, and
-				// NEVER a cached/stale list (CHAT_MIGRATION §6).
-				return "", runtime.NewError("chat_send: zone routing unavailable, retry", 10)
-			}
-			for _, peerRef := range peers {
-				peerBinding, err := chatBindingFor(stream, peerRef)
-				if err != nil || peerBinding == nil {
-					continue // candidate without a chat connection: skip
+			} else {
+				peers, senderFound, err := queryChatPeers(st2.QueryAddr, st.CharRef, req.Channel, ticketKey)
+				if err != nil || !senderFound {
+					return "", runtime.NewError("chat_send: zone routing unavailable, retry", 10)
 				}
-				recipients = append(recipients, peerBinding)
+				// Server-side block filtering BEFORE delivery: one block
+				// list read per unique account, charref→uid cached
+				// forever (immutable), so a committed block applies to
+				// THIS message and covers the target's other characters.
+				filtered, err := chatFilterRecipients(ctx, io, uid, peers)
+				if err != nil {
+					return "", err
+				}
+				for _, peerRef := range filtered {
+					peerBinding, err := chatBindingFor(stream, peerRef)
+					if err != nil || peerBinding == nil {
+						continue
+					}
+					recipients = append(recipients, peerBinding)
+				}
+			}
+			// Repetition: the same text in any public channel within10 s.
+			if rates.isRepeat(cleaned, "pub", now) {
+				return "", runtime.NewError(chatWarnLine(rates, "Ya has enviado ese mensaje."), 9)
 			}
 		}
 
 		// Deliver: echo to the sender + the resolved recipients, one
-		// transactional push with an EXPLICIT list (never empty — the
-		// echo guarantees at least the sender; chatStreamSend would
-		// refuse an empty list anyway).
+		// push with an EXPLICIT list (never empty — chatStreamSend
+		// refuses that; the echo guarantees at least the sender).
 		data, err := json.Marshal(deliver)
 		if err != nil {
 			return "", errMarshal
 		}
 		target := append([]runtime.Presence{}, recipients...)
-		target = append(target, echo...)
+		target = append(target, binding)
 		target = dedupePresences(target)
 		if err := chatStreamSend(stream, string(data), target); err != nil {
 			logger.Error("chat_send delivery: %v", err)
 			return "", runtime.NewError("chat_send: delivery failed, retry", 13)
+		}
+		// Accept the message into the conversation state.
+		rates.rememberAccepted(cleaned, scope, now)
+		if isWhisper && deliver.Target != nil {
+			rates.touchInterlocutor(deliver.Target.CharRef, now)
+			if other := chatRates.forCharacter(deliver.Target.CharRef); other != nil {
+				other.touchInterlocutor(st.CharRef, now)
+			}
 		}
 		if dedupKey != "" {
 			chatDedupStore(dedupKey, deliver.MessageID)
@@ -317,6 +382,17 @@ func rpcChatSend(io socialIO, stream chatStreamIO, ticketKey []byte) nakamaRpcFu
 		})
 		return string(out), nil
 	}
+}
+
+// chatWarnLine returns the system line for a drop, or "" when the
+// one-per-second warning throttle swallows it (the client renders nothing
+// for an empty line — §5 "at most one warning per second").
+func chatWarnLine(st *chatTalkState, msg string) string {
+	now := chatRates.now()
+	if !st.shouldWarn(now) {
+		return ""
+	}
+	return msg
 }
 
 // resolveWhisperTarget maps a typed target to a CharRef: an explicit
