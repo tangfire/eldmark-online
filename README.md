@@ -92,8 +92,18 @@
   账户级静默屏蔽、限速 1/2s 突发3、上限100/100、`sameRealm`/`isBlocked`
   供后续私聊/组队），**不用 Nakama Friends**（账户维度无法表达角色好友）。
   验收：`scripts/m6_social_e2e.sh` **SOCIAL_E2E=PASS**（三账号跨区真实
-  会话全矩阵、真实限速下100+100封顶、Nakama 容器重启读回、普通玩家输入
-  事件走完整好友窗口11张截图、探针对局期间同伴活在另一区）。
+  会话全矩阵、真实限速下100+100封顶、普通玩家输入事件走完整好友窗口
+  11张截图、探针对局期间同伴活在另一区）。
+- **好友名额与关系一致性（M6-2A.1，TickFire v0.5.1 不变）**：两个独立
+  复现的越界（满员接受→101、并发双接受→101）先入红回归
+  （`test-results/m6-2a1/capacity_before.txt`）再修复——`commitSocial`
+  把 pair+双方索引+钉住的屏蔽表放进**一次 Nakama 单事务**（整批
+  版本校验、失败整批回滚），提交前在内存模拟转换与双投影并做**双端
+  上限校验**；删除写墓碑、屏蔽与接受靠版本互斥（无内存锁）。验收：
+  **CAPACITY=PASS**（真库双 goroutine 末位名额恰一胜、文案区分
+  friend-limit/rate-limit）、**PERSIST=PASS**（重启后100夹具读回）、
+  只读审计报告超限/悬挂/漂移（不修复、不截断）。
+  明细 TEST_RESULTS §M6-2A.1、SOCIAL_MIGRATION §6.2。
   明细见根目录 TEST_RESULTS.md §M6-2A、architecture/SOCIAL_MIGRATION.md。
 
 **代码与单测**：
