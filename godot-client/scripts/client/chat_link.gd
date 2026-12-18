@@ -27,6 +27,16 @@ var _zone_id: String = ""
 var _actor_ref: String = ""
 var _reconnect_attempt: int = 0
 var _closing: bool = false
+## Set when the single-device kick notice arrives; a close right after
+## it must NOT reconnect (another connection owns the account now —
+## fighting it would evict the NEW connection in turn).
+var _kick_notice_ms: int = -1000000000
+## Last successful connect; a close right after it means a NEWER
+## connection owns the account (the kick notice can be lost in the
+## server's close race, so the timing is the reliable signal).
+var _connected_at_ms: int = -1000000000
+const KICK_NOTIFICATION_CODE: int = 101 # template notificationCodeSingleDevice
+const RECONNECT_MAX: int = 5
 ## The stream's channel topic (server: subject:subcontext:label with the
 ## chat stream's constants); receive filters on it.
 const TOPIC_PREFIX: String = "eldmark"
@@ -47,10 +57,21 @@ func is_open() -> bool:
 
 ## (Re)creates the socket for this session. The previous socket is closed
 ## FIRST and its generation invalidated — old callbacks die with it.
-func open(session: NakamaSession, client: NakamaClient, nakama_node: Node) -> void:
+## [param nakama_node] is deliberately UNTYPED: the retained SDK node
+## can arrive already FREED (the launcher scene swaps after joining) and
+## a typed parameter would reject the call at the CALL SITE — before this
+## function could rebuild it.
+func open(session: NakamaSession, client: NakamaClient, nakama_node) -> void:
 	reset()
-	if session == null or client == null or nakama_node == null:
+	if session == null or client == null:
 		return
+	if nakama_node == null or not is_instance_valid(nakama_node):
+		# The retained node can die with the scene that hosted the join
+		# (the launcher swaps scenes after joining) — rebuild it the same
+		# way NakamaFlow.rpc does, under THIS session's node.
+		if NakamaFlow.rebuild_client(get_parent()) == null:
+			return
+		nakama_node = NakamaFlow.last_nakama
 	_session = session
 	_client = client
 	_nakama_node = nakama_node
@@ -66,6 +87,9 @@ func open(session: NakamaSession, client: NakamaClient, nakama_node: Node) -> vo
 	socket.received_stream_state.connect(
 			_on_stream_data.bind(my_generation))
 	socket.received_error.connect(_on_socket_error.bind(my_generation))
+	socket.closed.connect(_on_socket_closed.bind(my_generation))
+	socket.received_notification.connect(
+			_on_socket_notification.bind(my_generation))
 	var res = await socket.connect_async(session, false, 3)
 	if my_generation != generation:
 		# Superseded while connecting: this socket is already dead weight.
@@ -77,6 +101,8 @@ func open(session: NakamaSession, client: NakamaClient, nakama_node: Node) -> vo
 		_socket = null
 		_schedule_reconnect()
 		return
+	print("[ChatLink] connected gen=%d" % generation)
+	_connected_at_ms = Time.get_ticks_msec()
 	# Subscribe to the chat stream's topic: server-side presence alone
 	# does not route the pushes to this socket (proven by phase0).
 	var join = await socket.join_chat_async(TOPIC_JOIN_TARGET,
@@ -90,6 +116,7 @@ func open(session: NakamaSession, client: NakamaClient, nakama_node: Node) -> vo
 		_schedule_reconnect()
 		return
 	_reconnect_attempt = 0
+	print("[ChatLink] open ok gen=%d link=%d sid=%s" % [generation, get_instance_id(), session.user_id])
 	# The bind follows once the zone confirms the character in-world
 	# (OnlineMain calls bind after the spawn / after a zone switch).
 
@@ -109,7 +136,11 @@ func reset() -> void:
 ## Binds this connection to [param actor_ref] inside [param zone_id]
 ## (re-called after every zone switch: the zone presence must confirm
 ## the CURRENT zone before routing may use this socket).
-func bind(actor_ref: String, zone_id: String) -> void:
+func bind(actor_ref: String, zone_id: String, attempt: int = 0) -> void:
+	print("[ChatLink] bind enter link=%d ref=%s zone=%s socket=%s bound=%s gen=%d attempt=%d" % [
+			get_instance_id(), actor_ref, zone_id,
+			str(_socket != null and is_instance_valid(_socket)),
+			str(_bound), generation, attempt])
 	if _socket == null or not is_instance_valid(_socket) or actor_ref.is_empty():
 		return
 	_actor_ref = actor_ref
@@ -123,9 +154,21 @@ func bind(actor_ref: String, zone_id: String) -> void:
 		return
 	if res.is_exception():
 		_bound = false
-		send_rejected.emit(str(res.get_exception().message))
+		var reason: String = str(res.get_exception().message)
+		print("[ChatLink] bind FAILED attempt=%d: %s" % [attempt, reason])
+		# The zone's presence roster can land a beat AFTER our READY, and
+		# a switch refuses until the new zone confirms — retry with a
+		# delay instead of staying dead (the system line only shows on
+		# the LAST attempt).
+		if attempt < 4 and not _closing:
+			await get_tree().create_timer(1.0).timeout
+			if my_generation == generation:
+				bind(actor_ref, zone_id, attempt + 1)
+			return
+		send_rejected.emit(reason)
 		return
 	_bound = true
+	print("[ChatLink] bound zone=%s" % zone_id)
 
 
 ## Sends one already-sanitized line through [param channel] (whisper target
@@ -199,11 +242,45 @@ func _on_socket_error(err, my_generation: int) -> void:
 	_schedule_reconnect()
 
 
+## The socket went away (server kick, network drop): tell the player and
+## recover — unless the single-device kick notice just named another
+## connection as the account's owner.
+func _on_socket_closed(my_generation: int) -> void:
+	if my_generation != generation or _closing:
+		return
+	_bound = false
+	if Time.get_ticks_msec() - _kick_notice_ms < 3000 \
+			or Time.get_ticks_msec() - _connected_at_ms < 8000:
+		# Evicted by a newer connection for this account (the notice
+		# itself can be lost): reconnecting would kick the NEW owner and
+		# start a war — yield, the player relogs on this device.
+		send_rejected.emit("Conectado desde otro dispositivo.")
+		return
+	push_warning("[ChatLink] socket closed unexpectedly")
+	send_rejected.emit("Conexión de chat perdida.")
+	_schedule_reconnect()
+
+
+## The template's single-device kick arrives as notification code101
+## shortly BEFORE the close it causes.
+func _on_socket_notification(msg, my_generation: int) -> void:
+	if my_generation != generation:
+		return
+	if int(msg.code) == KICK_NOTIFICATION_CODE:
+		_kick_notice_ms = Time.get_ticks_msec()
+
+
 func _schedule_reconnect() -> void:
 	if _closing or _socket == null:
 		return
+	if _reconnect_attempt >= RECONNECT_MAX:
+		# Endless retrying would fight whatever owns the account/network
+		# path now; say so once and stop.
+		_bound = false
+		send_rejected.emit("Chat desconectado.")
+		return
 	_bound = false
-	_reconnect_attempt = mini(_reconnect_attempt + 1, 5)
+	_reconnect_attempt += 1
 	var delay: float = minf(0.5 * pow(2, _reconnect_attempt), 8.0)
 	# Reconnect through the SAME session (it may still be valid); a dead
 	# session fails here and OnlineMain rebuilds the link on relogin.
@@ -211,11 +288,14 @@ func _schedule_reconnect() -> void:
 	await get_tree().create_timer(delay).timeout
 	if my_generation != generation or _closing or _session == null:
 		return
+	# Invalidate every callback of the socket being replaced — its own
+	# close event must not be mistaken for a fresh disconnect.
+	generation += 1
+	my_generation = generation
 	var socket: NakamaSocket = _socket
-	if socket == null or not is_instance_valid(socket):
-		return
-	socket.close()
 	_socket = null
+	if socket != null and is_instance_valid(socket):
+		socket.close()
 	var nakama_node: Node = _nakama_node
 	var client: NakamaClient = _client
 	if nakama_node == null or not is_instance_valid(nakama_node) or client == null:
@@ -224,6 +304,9 @@ func _schedule_reconnect() -> void:
 	_socket = fresh
 	fresh.received_stream_state.connect(_on_stream_data.bind(my_generation))
 	fresh.received_error.connect(_on_socket_error.bind(my_generation))
+	fresh.closed.connect(_on_socket_closed.bind(my_generation))
+	fresh.received_notification.connect(
+			_on_socket_notification.bind(my_generation))
 	var res = await fresh.connect_async(_session, false, 3)
 	if my_generation != generation:
 		fresh.close()
@@ -232,6 +315,7 @@ func _schedule_reconnect() -> void:
 		_schedule_reconnect()
 		return
 	_reconnect_attempt = 0
+	_connected_at_ms = Time.get_ticks_msec()
 	# Rebind the CURRENT character on the new connection.
 	if not _actor_ref.is_empty():
 		bind(_actor_ref, _zone_id)

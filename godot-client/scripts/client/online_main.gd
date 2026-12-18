@@ -512,12 +512,21 @@ func _create_session_nodes() -> void:
 	_client.notice_received.connect(_on_notice)
 	# M6-2B realtime chat: the session-scoped link. Opening needs the
 	# Nakama session (absent in the local/original mode → the link stays
-	# closed and send_chat keeps using the original transport).
+	# closed and send_chat keeps using the original transport). A second
+	# session begin replaces the previous link (its generation guard
+	# already invalidated its callbacks).
+	if _chat_link != null and is_instance_valid(_chat_link):
+		print("[ChatLink] replacing old link #%d" % _chat_link.get_instance_id())
+		_chat_link.reset()
+		_chat_link.free()
 	_chat_link = ChatLink.new()
 	_chat_link.name = "ChatLink"
 	add_child(_chat_link)
 	_client.attach_chat_link(_chat_link)
 	_client.entered_world.connect(_on_chat_entered_world)
+	print("[ChatLink] opening link #%d session=%s" % [
+			_chat_link.get_instance_id(),
+			str(NakamaFlow.last_session != null)])
 	_chat_link.open(NakamaFlow.last_session, NakamaFlow.last_client, NakamaFlow.last_nakama)
 	if _is_local():
 		_client.connect_timeout_ms = LocalServerLauncher.CONNECT_TIMEOUT_MS
