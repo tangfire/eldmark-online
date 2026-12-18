@@ -266,3 +266,33 @@ func TestDuplicateLoginEvictsAndRejoins(t *testing.T) {
 	t.Logf("duplicate login evicted and rejoined: kicks=%d auth_ok=%d",
 		rep.KickDuplicate, rep.AuthAccepted)
 }
+
+// TestSameNameDifferentAccountsKeepSeparateSessions (M6-2A §1.1): two
+// accounts whose characters share the legacy character id AND the display
+// name must not evict each other — the ticket's global charref is the
+// framework's session key. The same-character case (same ref) still evicts:
+// see TestDuplicateLoginEvictsAndRejoins.
+func TestSameNameDifferentAccountsKeepSeparateSessions(t *testing.T) {
+	fx := startZone(t)
+
+	// Same legacy cid+name, different accounts and different global refs.
+	first := joinAccount(t, fx, "user-x", "char-Ana", "Ana", "cr_AAA111", 1)
+	time.Sleep(300 * time.Millisecond)
+	frozenAt := snapshotCount(first)
+	if frozenAt == 0 {
+		t.Fatal("first session never received snapshots")
+	}
+
+	second := joinAccount(t, fx, "user-y", "char-Ana", "Ana", "cr_BBB222", 1)
+
+	time.Sleep(600 * time.Millisecond)
+	if got := snapshotCount(first); got <= frozenAt {
+		t.Fatalf("same-name account evicted the first session: %d -> %d snapshots", frozenAt, got)
+	}
+	rep := fx.metrics.Snapshot(16 * time.Millisecond)
+	if rep.KickDuplicate != 0 {
+		t.Fatalf("KickDuplicate = %d, want 0 — distinct global refs are distinct characters", rep.KickDuplicate)
+	}
+	t.Logf("same-name accounts coexist: first=%d snapshots, kicks=%d", frozenAt, rep.KickDuplicate)
+	_ = second
+}

@@ -692,6 +692,47 @@ func ticketRealm(t testing.TB, characterID, name, zoneID string, realm int, expi
 	return tok
 }
 
+// ticketAccount signs a ticket for an EXPLICIT account/character/ref triple
+// (M6-2A §1.1): two accounts may share a legacy character id and display
+// name — the global charref in the ticket is what keeps their sessions
+// apart.
+func ticketAccount(t testing.TB, userID, characterID, name, charRef, zoneID string, realm int, expiresAt int64) string {
+	t.Helper()
+	claims := auth.Claims{
+		UserID: userID, CharacterID: characterID, CharacterName: name,
+		ZoneID: zoneID, IssuedAt: time.Now().Unix(), ExpiresAt: expiresAt,
+		Nonce:    charRef + "-nonce-" + time.Now().Format("150405.000000000"),
+		Protocol: auth.ProtocolVersion,
+		Realm:    uint8(realm),
+		CharRef:  charRef,
+	}
+	tok, err := auth.Sign(claims, testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
+// joinAccount joins one account/character/ref without the shared join
+// helpers (they fix the user and leave the ref empty).
+func joinAccount(t *testing.T, fx *zoneFixture, userID, characterID, name, charRef string, realm int) *bot {
+	t.Helper()
+	b := newBotMode(t, fx.addr, false)
+	if err := b.auth(ticketAccount(t, userID, characterID, name, charRef, "vado_gris", realm, time.Now().Add(30*time.Second).Unix())); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.waitWelcome(2 * time.Second); err != nil {
+		t.Fatalf("%s welcome: %v", name, err)
+	}
+	if err := b.ready(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.waitSnapshotAfter(0, 2*time.Second); err != nil {
+		t.Fatalf("%s first snapshot: %v", name, err)
+	}
+	return b
+}
+
 // signNonce signs a ticket with an explicit nonce (for replay tests).
 func signNonce(t testing.TB, characterID, name, zoneID, nonce string) (string, error) {
 	t.Helper()
