@@ -605,8 +605,11 @@ func TestSocialHoldProbePeer(t *testing.T) {
 			t.Fatal("probe flag never arrived (probe did not finish)")
 		}
 		// Keepalive: a yaw-only input batch like the fortress bots send.
-		b.mu.Lock()
+		// lastAckTick() takes b.mu itself — read it BEFORE locking the
+		// snapshot fields or the mutex self-deadlocks (attempt6: the test
+		// goroutine parked on its own lock until the package timeout).
 		tick := b.lastAckTick()
+		b.mu.Lock()
 		if b.snapArrivals > 0 && b.lastSnap.ServerTick+8 > tick {
 			tick = b.lastSnap.ServerTick + 8
 		}
@@ -617,14 +620,14 @@ func TestSocialHoldProbePeer(t *testing.T) {
 
 	// Liveness after the probe: snapshots must still be flowing AND one
 	// more input must be acknowledged (a dead session does neither).
+	tick := b.lastAckTick()
 	b.mu.Lock()
 	snapsBefore := b.snapArrivals
-	tick := b.lastAckTick()
 	if b.snapArrivals > 0 && b.lastSnap.ServerTick+8 > tick {
 		tick = b.lastSnap.ServerTick + 8
 	}
 	b.mu.Unlock()
-	ackBefore := b.lastAckTick()
+	ackBefore := tick
 	_ = b.inputBatch(tick+1, []protocol.Input{{Tick: tick + 1}})
 	time.Sleep(1500 * time.Millisecond)
 	b.mu.Lock()
