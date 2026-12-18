@@ -238,7 +238,10 @@ func mzWaitStatus(t *testing.T, what string, timeout time.Duration, cond func() 
 // mzJoin issues join_zone and returns the inner payload plus the gRPC code.
 func mzJoin(t *testing.T, nakamaHTTP, token, zoneID string) (map[string]any, int) {
 	t.Helper()
-	payload := map[string]any{"character_id": mzCharID, "character_name": mzCharName}
+	// Realm intent (M6-2A): join_zone creates a fresh character only when
+	// the identity intent is complete (name + open realm); without it the
+	// RPC rejects with ErrRealmUnset.
+	payload := map[string]any{"character_id": mzCharID, "character_name": mzCharName, "realm": 1}
 	if zoneID != "" {
 		payload["zone_id"] = zoneID
 	}
