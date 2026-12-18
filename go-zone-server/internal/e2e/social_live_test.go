@@ -185,12 +185,21 @@ func socHasRef(list []any, ref string) bool {
 	return false
 }
 
-func socHasUserID(list []any, uid string) bool {
+// socBlockedHasRef asserts a blocked entry by its PUBLIC character ref
+// (M6-2A.1 §3) and fails the moment any entry carries the internal
+// account key — the wire shape is ref + name only.
+func socBlockedHasRef(t *testing.T, list []any, ref string) bool {
+	t.Helper()
 	for _, e := range list {
-		if m, ok := e.(map[string]any); ok {
-			if s, _ := m["user_id"].(string); s == uid {
-				return true
-			}
+		m, ok := e.(map[string]any)
+		if !ok {
+			continue
+		}
+		if _, leaked := m["user_id"]; leaked {
+			t.Fatalf("blocked entry leaks the internal account id: %v", m)
+		}
+		if r, _ := m["ref"].(string); r == ref {
+			return true
 		}
 	}
 	return false
@@ -375,8 +384,8 @@ func TestSocialLive(t *testing.T) {
 	}
 	// A's block list keys the ACCOUNT.
 	_, _, _, blockedA := socList(t, nakamaHTTP, tokA, refA)
-	if !socHasUserID(blockedA, uidB) {
-		t.Fatalf("A blocked list missing uidB: %v", blockedA)
+	if !socBlockedHasRef(t, blockedA, refB) {
+		t.Fatalf("A blocked list missing Boris's ref: %v", blockedA)
 	}
 	// B's SECOND character is covered (account dimension, SOC-16).
 	profB2 := socProfile(t, nakamaHTTP, tokB, socCharBorya, socNameBorya, 1)
@@ -411,7 +420,7 @@ func TestSocialLive(t *testing.T) {
 	socExpectErr(t, nakamaHTTP, tokD, "social_request", map[string]any{
 		"actor_ref": refD(t, nakamaHTTP, tokD), "char_ref": refA}, 5, "player not found")
 	_, _, _, blockedA3 := socList(t, nakamaHTTP, tokA, refA)
-	if !socHasUserID(blockedA3, uidD) {
+	if !socBlockedHasRef(t, blockedA3, refD(t, nakamaHTTP, tokD)) {
 		t.Fatalf("block marker missing: %v", blockedA3)
 	}
 	t.Logf("markers set: A-B friends, A blocked D (%s); relogin kept %d blocked",
@@ -426,7 +435,7 @@ func TestSocialLiveRestartPersist(t *testing.T) {
 
 	tokA, _ := deviceAuth(t, nakamaHTTP, socDeviceAna)
 	tokB, _ := deviceAuth(t, nakamaHTTP, socDeviceBoris)
-	tokD, uidD := deviceAuth(t, nakamaHTTP, socDeviceDave)
+	tokD, _ := deviceAuth(t, nakamaHTTP, socDeviceDave)
 
 	profA := socProfile(t, nakamaHTTP, tokA, socCharAna, socNameAna, 1)
 	profB := socProfile(t, nakamaHTTP, tokB, socCharBoris, socNameBoris, 1)
@@ -437,7 +446,7 @@ func TestSocialLiveRestartPersist(t *testing.T) {
 	if !socHasRef(frA, refB) {
 		t.Fatalf("friendship lost across restart: %v", frA)
 	}
-	if !socHasUserID(blockedA, uidD) {
+	if !socBlockedHasRef(t, blockedA, refD(t, nakamaHTTP, tokD)) {
 		t.Fatalf("block lost across restart: %v", blockedA)
 	}
 	frB, _, _, _ := socList(t, nakamaHTTP, tokB, refB)
