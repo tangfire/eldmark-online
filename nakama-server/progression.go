@@ -2,7 +2,9 @@ package main
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base32"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -126,11 +128,17 @@ type Item struct {
 // object; the original splits it across characters/character_progress/
 // item_instances/character_wallets tables).
 type CharacterState struct {
-	Format          int              `json:"format"`
-	UserID          string           `json:"user_id"`
-	CharacterID     string           `json:"character_id"`
-	Name            string           `json:"name"`
-	Realm           int              `json:"realm"`
+	Format      int    `json:"format"`
+	UserID      string `json:"user_id"`
+	CharacterID string `json:"character_id"`
+	Name        string `json:"name"`
+	Realm       int    `json:"realm"`
+	// CharRef is the server-generated GLOBAL character reference (M6-2A,
+	// SOCIAL_MIGRATION §2): unique across accounts, the public social code,
+	// carried in the zone ticket as the session key. It maps back to this
+	// record's (user_id, character_id) through the charref:<ref> index;
+	// empty until the first binding write.
+	CharRef         string           `json:"char_ref,omitempty"`
 	XP              int64            `json:"xp_total"` // the only XP truth
 	Level           int              `json:"level"`    // derived on every load/mutate
 	Gold            int64            `json:"gold"`
@@ -157,6 +165,13 @@ var (
 	ErrAlreadyClaimed  = errors.New("reward already claimed")
 	ErrClaimNotEarned  = errors.New("reward not earned yet")
 	ErrBadSignature    = errors.New("bad settle signature")
+	// Identity errors (M6-2A): explicit, never a silent overwrite of a
+	// persisted identity.
+	ErrRealmInvalid  = errors.New("realm is not open for this world")
+	ErrRealmUnset    = errors.New("realm was never chosen for this character")
+	ErrRealmConflict = errors.New("character realm differs from the request")
+	ErrNameConflict  = errors.New("character name differs from the request")
+	ErrNameUnset     = errors.New("character name was never chosen for this character")
 )
 
 // NewCharacterState builds the default profile for a first read (creation
@@ -208,6 +223,81 @@ func (s *CharacterState) CheckLoaded(sessionUser string) error {
 	if s.UserID != "" && s.UserID != sessionUser {
 		return ErrForbiddenUser
 	}
+	return nil
+}
+
+// --- identity: realm, name, global character reference (M6-2A) ---
+
+// OpenRealms are the realm codes this world accepts for creation and legacy
+// completion (eldmark-original opens Vardheim + Solmarch for Vado; Askarra
+// stays closed), as NetProtocol.Realm codes (1..3).
+var OpenRealms = map[int]bool{1: true, 2: true}
+
+// ValidateRealm reports whether realm may be persisted for a character.
+func ValidateRealm(realm int) error {
+	if !OpenRealms[realm] {
+		return ErrRealmInvalid
+	}
+	return nil
+}
+
+// identityConflict reports payload-vs-persisted mismatches WITHOUT writing:
+// an empty payload means "no opinion", a valid realm is checked against the
+// open set, and a DIFFERENT persisted value is a hard conflict. Ordinary
+// reads and zone switches never overwrite a stored identity (M6-2A §1.3).
+func identityConflict(s *CharacterState, name string, realm int) error {
+	if name != "" && s.Name != "" && s.Name != name {
+		return ErrNameConflict
+	}
+	if realm != 0 {
+		if err := ValidateRealm(realm); err != nil {
+			return err
+		}
+		if s.Realm != 0 && s.Realm != realm {
+			return ErrRealmConflict
+		}
+	}
+	return nil
+}
+
+// applyIdentityIntent applies the client's first-time/completion intent
+// inside an OCC mutation: conflict-check first, then fill a legacy blank
+// exactly once (name or realm), keeping every persisted value.
+func applyIdentityIntent(s *CharacterState, name string, realm int) error {
+	if err := identityConflict(s, name, realm); err != nil {
+		return err
+	}
+	if name != "" && s.Name == "" {
+		s.Name = name
+	}
+	if realm != 0 && s.Realm == 0 {
+		s.Realm = realm // one-time legacy completion / creation
+	}
+	return nil
+}
+
+// newCharRef mints the global character reference: "cr_" plus base32 of10
+// random bytes —80 collision bits in the unambiguous RFC4648 alphabet
+// (no I/L/O/U confusion), readable as the public social code.
+func newCharRef() (string, error) {
+	var raw [10]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	return "cr_" + base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(raw[:]), nil
+}
+
+// bindCharRef fills CharRef once; every later write keeps it (idempotent
+// under OCC retries: the loser re-reads the winner's committed ref).
+func bindCharRef(s *CharacterState) error {
+	if s.CharRef != "" {
+		return nil
+	}
+	ref, err := newCharRef()
+	if err != nil {
+		return err
+	}
+	s.CharRef = ref
 	return nil
 }
 

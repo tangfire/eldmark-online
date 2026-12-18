@@ -49,7 +49,7 @@ func loadZoneConfig() (zoneConfig, error) {
 		ZoneID:   envOr("ZONE_ID", "vado_gris"),
 		Host:     envOr("ZONE_HOST", "127.0.0.1"),
 		Port:     envOrInt("ZONE_PORT", 24700),
-		Protocol: 1,
+		Protocol: 2, // ticket claim version: mirrors go-zone auth.ProtocolVersion (v2)
 		SimVer:   1,
 	}
 	key := os.Getenv("ZONE_TICKET_KEY")
@@ -93,6 +93,11 @@ type ticketClaims struct {
 	ExpiresAt     int64  `json:"exp"`
 	Nonce         string `json:"n"`
 	Protocol      uint8  `json:"pv"`
+	// M6-2A: server-verified faction and the global character reference
+	// — field order must mirror go-zone-server/internal/auth.Claims
+	// exactly (the cross-repo golden vector pins it).
+	Realm   int    `json:"rl"`
+	CharRef string `json:"cr"`
 }
 
 // signTicket produces "b64url(claims).b64url(hmac-sha256)" — the exact format
@@ -125,6 +130,10 @@ type joinZoneRequest struct {
 	CharacterID   string `json:"character_id"`
 	CharacterName string `json:"character_name"`
 	ZoneID        string `json:"zone_id"`
+	// Realm is the creation/completion intent (M6-2A): accepted only
+	// when the stored identity is blank; a persisted realm is read,
+	// never overwritten.0/absent = no opinion.
+	Realm int `json:"realm"`
 }
 
 // joinZoneResponse tells the client where and how to join the Go Zone.
@@ -138,7 +147,7 @@ type joinZoneResponse struct {
 	ExpiresAt       int64  `json:"expires_at"`
 }
 
-func rpcJoinZone(cfg zoneConfig, reg *zoneRegistry) nakamaRpcFunc {
+func rpcJoinZone(cfg zoneConfig, reg *zoneRegistry, io storageIO) nakamaRpcFunc {
 	return func(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runtime.NakamaModule, payload string) (string, error) {
 		userID, ok := ctx.Value(runtime.RUNTIME_CTX_USER_ID).(string)
 		if !ok || userID == "" {
@@ -178,12 +187,47 @@ func rpcJoinZone(cfg zoneConfig, reg *zoneRegistry) nakamaRpcFunc {
 			zoneID = req.ZoneID
 		}
 
-		// MVP: no server-side character catalogue yet; default identity.
+		// Character identity (M6-2A §1.3): a COMPLETE stored identity is
+		// read-only — the ticket signs what the record says, never what the
+		// payload claims. Anything missing (first join, legacy blank) goes
+		// through the intent path that validates, completes and binds the
+		// global charref exactly once; a mismatched payload is an explicit
+		// conflict, never an overwrite.
 		if req.CharacterID == "" {
 			req.CharacterID = "char-1"
 		}
 		if req.CharacterName == "" {
 			req.CharacterName = "Hero"
+		}
+		st, found, err := peekCharacter(ctx, io, userID, req.CharacterID)
+		if err != nil {
+			logger.Error("join_zone read: %v", err)
+			return "", mapZoneErr(err)
+		}
+		if found {
+			if err := identityConflict(st, req.CharacterName, req.Realm); err != nil {
+				logger.Debug("join_zone identity conflict char=%s err=%v", req.CharacterID, err)
+				return "", mapZoneErr(err)
+			}
+			if !identityComplete(st) {
+				found = false // fall through to the one-time completion write
+			}
+		}
+		if !found {
+			st, err = mutateCharacter(ctx, io, userID, req.CharacterID, true,
+				func(s *CharacterState) error {
+					return applyIdentityIntent(s, req.CharacterName, req.Realm)
+				})
+			if err != nil {
+				logger.Error("join_zone create: %v", err)
+				return "", mapZoneErr(err)
+			}
+		}
+		if st.Realm == 0 {
+			return "", mapZoneErr(ErrRealmUnset)
+		}
+		if st.Name == "" {
+			return "", mapZoneErr(ErrNameUnset)
 		}
 
 		nonce, err := randomNonce()
@@ -195,12 +239,14 @@ func rpcJoinZone(cfg zoneConfig, reg *zoneRegistry) nakamaRpcFunc {
 		claims := ticketClaims{
 			UserID:        userID,
 			CharacterID:   req.CharacterID,
-			CharacterName: req.CharacterName,
+			CharacterName: st.Name,
 			ZoneID:        zoneID,
 			IssuedAt:      now.Unix(),
 			ExpiresAt:     now.Add(cfg.TTL).Unix(),
 			Nonce:         nonce,
 			Protocol:      protocol,
+			Realm:         st.Realm,
+			CharRef:       st.CharRef,
 		}
 		ticket, err := signTicket(claims, cfg.TicketKey)
 		if err != nil {

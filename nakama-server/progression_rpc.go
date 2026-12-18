@@ -85,6 +85,7 @@ type profileResponse struct {
 	CharacterID string `json:"character_id"`
 	Name        string `json:"name"`
 	Realm       int    `json:"realm"`
+	CharRef     string `json:"char_ref"`
 	Level       int    `json:"level"`
 	XPTotal     int64  `json:"xp_total"`
 	XPToNext    int    `json:"xp_to_next"`
@@ -97,7 +98,8 @@ type profileResponse struct {
 func profileOf(st *CharacterState) profileResponse {
 	return profileResponse{
 		CharacterID: st.CharacterID, Name: st.Name, Realm: st.Realm,
-		Level: st.Level, XPTotal: st.XP, XPToNext: XPToNext(st.Level),
+		CharRef: st.CharRef,
+		Level:   st.Level, XPTotal: st.XP, XPToNext: XPToNext(st.Level),
 		Gold: st.Gold, BagSlots: st.BagSlots, UpdatedAt: st.UpdatedAt,
 		Items: st.Items,
 	}
@@ -121,16 +123,14 @@ func rpcGetProfile(io storageIO) nakamaRpcFunc {
 		if req.CharacterID == "" {
 			return "", mapProgressionErr(ErrItemNotFound)
 		}
-		// One OCC loop covers create + the creation intent: name/realm
-		// apply only while the profile is still unnamed; level/XP/gold are
-		// never accepted from a payload.
+		// One OCC loop covers create + the identity intent (M6-2A §1.3):
+		// name and realm fill a legacy blank exactly once, a DIFFERENT
+		// persisted value is an explicit conflict (never an overwrite),
+		// and the global charref binds inside the same commit. Level/XP/
+		// gold are never accepted from a payload.
 		st, err := mutateCharacter(ctx, io, userID, req.CharacterID, true,
 			func(s *CharacterState) error {
-				if s.Name == "" && req.CharacterName != "" {
-					s.Name = req.CharacterName
-					s.Realm = req.Realm
-				}
-				return nil
+				return applyIdentityIntent(s, req.CharacterName, req.Realm)
 			})
 		if err != nil {
 			logger.Error("get_profile: %v", err)

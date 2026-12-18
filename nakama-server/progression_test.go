@@ -27,10 +27,13 @@ type fakeStore struct {
 	writes         int // attempted writes (includes OCC-conflicted attempts)
 	committed      int // writes that actually landed
 	reads          int
+	// refs is the charref:<ref> index (M6-2A); system-owned like the real
+	// storage object.
+	refs map[string]string
 }
 
 func newFakeStore() *fakeStore {
-	return &fakeStore{chars: map[string]*fakeRecord{}}
+	return &fakeStore{chars: map[string]*fakeRecord{}, refs: map[string]string{}}
 }
 
 func (f *fakeStore) ReadCharacter(_ context.Context, userID, characterID string) (string, string, bool, error) {
@@ -70,6 +73,22 @@ func (f *fakeStore) WriteCharacter(_ context.Context, userID, characterID, value
 	rec.owner = userID
 	f.committed++
 	return nil
+}
+
+// WriteRefIndex upserts the charref index (M6-2A), system-owned.
+func (f *fakeStore) WriteRefIndex(_ context.Context, ref, value string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refs[ref] = value
+	return nil
+}
+
+// ReadRefIndex resolves charref:<ref>.
+func (f *fakeStore) ReadRefIndex(_ context.Context, ref string) (string, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	v, ok := f.refs[ref]
+	return v, ok, nil
 }
 
 // --- curve ----------------------------------------------------------------

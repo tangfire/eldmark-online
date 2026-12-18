@@ -32,6 +32,20 @@ type storageIO interface {
 	// WriteCharacter must pass version through unchanged: "" creates
 	// (unconditional), non-empty writes are compare-and-swap.
 	WriteCharacter(ctx context.Context, userID, characterID, value, version string) error
+	// WriteRefIndex upserts the global charref:<ref> → {user, character}
+	// index (M6-2A §2.2: written BEFORE the character commit so a committed
+	// ref always resolves; orphaned entries fail the resolve round trip).
+	WriteRefIndex(ctx context.Context, ref, value string) error
+	// ReadRefIndex resolves charref:<ref> ("" when absent).
+	ReadRefIndex(ctx context.Context, ref string) (string, bool, error)
+}
+
+// refIndexKey is the storage key of the global character reference index.
+const refIndexKeyPrefix = "charref:"
+
+// refIndexValue is what the index stores: the legacy, user-scoped key.
+func refIndexValue(userID, characterID string) string {
+	return `{"user_id":"` + userID + `","character_id":"` + characterID + `"}`
 }
 
 // nkStorage is the production backend over Nakama Storage.
@@ -67,6 +81,34 @@ func (s *nkStorage) WriteCharacter(ctx context.Context, userID, characterID, val
 		UserID:          userID,
 	}})
 	return err
+}
+
+// WriteRefIndex upserts the server-owned charref:<ref> index (M6-2A §2.2).
+func (s *nkStorage) WriteRefIndex(ctx context.Context, ref, value string) error {
+	_, err := s.nk.StorageWrite(ctx, []*runtime.StorageWrite{{
+		Collection:      collectionCharacters,
+		Key:             refIndexKeyPrefix + ref,
+		PermissionRead:  0, // server-owned: never client-readable
+		PermissionWrite: 0,
+		Value:           value,
+		UserID:          "", // system owner
+	}})
+	return err
+}
+
+// ReadRefIndex resolves charref:<ref> back to {user_id, character_id}.
+func (s *nkStorage) ReadRefIndex(ctx context.Context, ref string) (string, bool, error) {
+	objects, err := s.nk.StorageRead(ctx, []*runtime.StorageRead{{
+		Collection: collectionCharacters,
+		Key:        refIndexKeyPrefix + ref,
+	}})
+	if err != nil {
+		return "", false, err
+	}
+	if len(objects) == 0 {
+		return "", false, nil
+	}
+	return objects[0].GetValue(), true, nil
 }
 
 // isVersionConflict reports the OCC miss (Nakama phrases it around
@@ -109,8 +151,23 @@ func mutateCharacter(ctx context.Context, io storageIO, userID, characterID stri
 			}
 			st = NewCharacterState(userID, characterID, "", 0)
 		}
+		prevRef := st.CharRef
 		if err := fn(st); err != nil {
 			return nil, err // domain errors are never retried
+		}
+		// Global character reference (M6-2A §2.2): bound once per character,
+		// idempotent under OCC (the loser re-reads the winner's committed
+		// ref and keeps it). The index is written BEFORE the character so a
+		// committed ref always resolves; an orphan index entry fails the
+		// resolve round trip and is inert.
+		if err := bindCharRef(st); err != nil {
+			return nil, err
+		}
+		if prevRef == "" && st.CharRef != "" {
+			if err := io.WriteRefIndex(ctx, st.CharRef,
+				refIndexValue(userID, characterID)); err != nil {
+				return nil, err
+			}
 		}
 		st.Normalize()
 		body, err := json.Marshal(st)
@@ -152,4 +209,58 @@ func appendSettled(st *CharacterState, grantID string) bool {
 		st.SettledGrants = st.SettledGrants[len(st.SettledGrants)-settledCap:]
 	}
 	return true
+}
+
+// peekCharacter loads the character WITHOUT writing — the join_zone fast
+// path reads a complete identity without touching the record (M6-2A §1.3:
+// "后续 join_zone 只读取该角色身份"). Unlike readCharacter (which runs the
+// mutate path and re-stamps), this never writes. found=false when absent.
+func peekCharacter(ctx context.Context, io storageIO, userID, characterID string) (*CharacterState, bool, error) {
+	value, _, found, err := io.ReadCharacter(ctx, userID, characterID)
+	if err != nil || !found {
+		return nil, found, err
+	}
+	st := &CharacterState{}
+	if err := json.Unmarshal([]byte(value), st); err != nil {
+		return nil, false, errUnmarshal
+	}
+	if err := st.CheckLoaded(userID); err != nil {
+		return nil, false, err
+	}
+	return st, true, nil
+}
+
+// identityComplete reports whether the stored identity needs no further
+// write: name, an open realm and a bound global reference are all present.
+func identityComplete(st *CharacterState) bool {
+	return st.Name != "" && OpenRealms[st.Realm] && st.CharRef != ""
+}
+
+// ResolveCharRef maps a global character reference back to its legacy
+// (user_id, character_id) key and validates the round trip: an index entry
+// whose character no longer carries the ref (orphan from an interrupted
+// bind) resolves to not-found instead of a wrong character (M6-2A §2.2).
+func ResolveCharRef(ctx context.Context, io storageIO, ref string) (string, string, bool, error) {
+	if ref == "" {
+		return "", "", false, nil
+	}
+	raw, ok, err := io.ReadRefIndex(ctx, ref)
+	if err != nil || !ok {
+		return "", "", false, err
+	}
+	var idx struct {
+		UserID      string `json:"user_id"`
+		CharacterID string `json:"character_id"`
+	}
+	if err := json.Unmarshal([]byte(raw), &idx); err != nil {
+		return "", "", false, errUnmarshal
+	}
+	if idx.UserID == "" || idx.CharacterID == "" {
+		return "", "", false, nil
+	}
+	st, found, err := peekCharacter(ctx, io, idx.UserID, idx.CharacterID)
+	if err != nil || !found || st.CharRef != ref {
+		return "", "", false, err // orphan or mismatched index: not found
+	}
+	return idx.UserID, idx.CharacterID, true, nil
 }

@@ -62,7 +62,10 @@ func InitModule(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runti
 	heartbeatTTL := time.Duration(envOrInt("ZONE_HEARTBEAT_SECONDS", zoneHeartbeatDefaultS)) *
 		zoneHeartbeatLost * time.Second
 	zoneReg := newZoneRegistry(heartbeatTTL)
-	if err := initializer.RegisterRpc(rpcIdJoinZone, rpcJoinZone(zoneCfg, zoneReg)); err != nil {
+	// Character identity reads/writes (M6-2A): join_zone resolves the
+	// stored character before signing its ticket.
+	progIO := &nkStorage{nk: nk}
+	if err := initializer.RegisterRpc(rpcIdJoinZone, rpcJoinZone(zoneCfg, zoneReg, progIO)); err != nil {
 		return err
 	}
 	if err := initializer.RegisterRpc(rpcIdZoneHeartbeat, rpcZoneHeartbeat(zoneReg, zoneCfg.TicketKey)); err != nil {
@@ -73,8 +76,8 @@ func InitModule(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runti
 	}
 
 	// M5-3 character progression & persistence: profile/equip/claim are
-	// client intents; settle_combat is the zone's HMAC-signed reward path.
-	progIO := &nkStorage{nk: nk}
+	// client intents; settle_combat is the zone's HMAC-signed reward path
+	// (progIO is created above — join_zone shares it, M6-2A).
 	// M6-1 pre-switch save barrier (idempotent intent, same OCC store).
 	if err := initializer.RegisterRpc(rpcIdHandoffSave, rpcHandoffSave(progIO)); err != nil {
 		return err
