@@ -107,6 +107,10 @@ func (a *Adapter) Join(tick uint32, who zone.Identity) (zone.EntityID, bool) {
 	// The GLOBAL ref (M6-2B): the verifier's session key. Presence and
 	// chat routing publish this one; settlement keeps CharacterID.
 	e.CharRef = who.CharacterID
+	// Publish BEFORE the presence hook: the READY notification's roster
+	// must already contain this character, or a fast chat_bind races
+	// ahead of the first periodic beat and sees nobody in the world.
+	a.publishChatSnapshot(tick)
 	if a.presenceHook != nil {
 		a.presenceHook(e.CharRef, true)
 	}
@@ -135,10 +139,17 @@ func (a *Adapter) JoinEvents(tick uint32, who zone.Identity, entity zone.EntityI
 // report from an old zone can only ever remove its own zone's records —
 // CHAT_MIGRATION §5.1).
 func (a *Adapter) Leave(entity zone.EntityID, reason uint8) {
-	if e := a.world.Entity(uint16(entity)); e != nil && e.CharRef != "" && a.presenceHook != nil {
-		a.presenceHook(e.CharRef, false)
+	charRef := ""
+	if e := a.world.Entity(uint16(entity)); e != nil {
+		charRef = e.CharRef
 	}
 	a.world.RemoveEntity(uint16(entity), reason)
+	// Same ordering as Join: the snapshot no longer holds the leaver
+	// before the LEAVE notification goes out.
+	a.publishChatSnapshot(0)
+	if charRef != "" && a.presenceHook != nil {
+		a.presenceHook(charRef, false)
+	}
 }
 
 // Step converts wire inputs into simulation inputs, refreshes the rewind
