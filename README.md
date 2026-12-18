@@ -82,6 +82,19 @@
   `m6_manual_switch.sh` **无 E2E 角色的普通客户端**用真实输入事件走菜单
   完成两次切换（逐步菜单截图）。明细见根目录 TEST_RESULTS.md §M6-1A、
   architecture/MULTI_ZONE_MIGRATION.md §6。
+- **角色身份/阵营与好友屏蔽（M6-2A，TickFire v0.5.0/v0.5.1）**：
+  阵营不再由入场顺序分配——身份意图（名字+开放阵营各填一次、冲突显式不
+  覆盖、旧档一次补全）+ 服务端全局 CharRef + 票据携带已校验 `rl`/`cr`
+  （pv2）+ wire v3 SPAWN 携带 `realm` 与本人旗标（`SpawnFlagSelf`，不再按
+  显示名判本人；WELCOME 不改线，本人 SPAWN 回填 `welcome.realm`）；
+  `realm_identity_test` 红→绿（同角色跨区/换序/重启恒定侧）。好友/屏蔽为
+  Nakama Go RPC + 服务端 Storage 单真相（规范 ref 对状态机+双边索引、
+  账户级静默屏蔽、限速 1/2s 突发3、上限100/100、`sameRealm`/`isBlocked`
+  供后续私聊/组队），**不用 Nakama Friends**（账户维度无法表达角色好友）。
+  验收：`scripts/m6_social_e2e.sh` **SOCIAL_E2E=PASS**（三账号跨区真实
+  会话全矩阵、真实限速下100+100封顶、Nakama 容器重启读回、普通玩家输入
+  事件走完整好友窗口11张截图、探针对局期间同伴活在另一区）。
+  明细见根目录 TEST_RESULTS.md §M6-2A、architecture/SOCIAL_MIGRATION.md。
 
 **代码与单测**：
 
@@ -170,6 +183,10 @@ ZONE_TICKET_KEY='m6-matrix-key-2026' bash scripts/m6_handoff_matrix_e2e.sh
 # M6-1A 普通玩家手动切区（无 --e2e 角色：MenuProbe 用真实输入事件走 Esc 菜单
 # 完成 A→B→A；菜单截图+报告写 test-results/m6-manual-switch/）：
 ZONE_TICKET_KEY='m6-manual-key-2026' bash scripts/m6_manual_switch.sh
+
+# M6-2A 好友与屏蔽全量验收（三账号矩阵→真实限速100/100→重启读回→跨区
+# 持有会话→普通玩家 --social-probe 走完整窗口；证据 test-results/m6-social/）：
+ZONE_TICKET_KEY='m6-social-key-2026' bash scripts/m6_social_e2e.sh
 
 # Go Zone 负载（报告写 test-results/load/*.json）：
 # 分位数覆盖整个测量窗口；口径分层见根目录 TEST_RESULTS.md §m4.3
