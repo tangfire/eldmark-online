@@ -263,6 +263,9 @@ func _render_section(box: VBoxContainer, entries: Variant, empty_text: String,
 			var button: Button = Button.new()
 			button.text = String(action[0])
 			button.focus_mode = Control.FOCUS_ALL
+			# The action KEY travels as metadata so probes/tests find rows
+			# without matching localized labels.
+			button.set_meta("social_action", str(action[1]))
 			button.pressed.connect(_on_row_action.bind(str(action[1]),
 					str(entry.get("ref", ""))))
 			row.add_child(button)

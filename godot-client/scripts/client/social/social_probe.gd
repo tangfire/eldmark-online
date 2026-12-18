@@ -41,14 +41,18 @@ func _run() -> void:
 			func() -> bool: return _section_has("outgoing", "Dave"), "add dave"):
 		return
 	await _shot("02_outgoing.png")
-	if not await _row_action("outgoing", "Cancel",
+	if not await _row_action("outgoing", "remove",
 			func() -> bool: return not _section_has("outgoing", "Dave"), "cancel"):
 		return
 	_step("solicitud cancelada")
 
 	# Leg 2: the enemy realm refuses the request through the UI.
+	# The server message goes through L10n (es here), so the needle is the
+	# SAME msgid the window translates — never a hard-coded language.
+	var enemy_msg: String = L10n.t(
+			"players on opposing realms cannot become friends", &"friends")
 	if not await _find_and_activate("socialcyra", "Cyra", _win.get_add_button(),
-			func() -> bool: return _status_has("opposing realms"), "enemy add"):
+			func() -> bool: return _status_has(enemy_msg), "enemy add"):
 		return
 	await _shot("03_enemy_refused.png")
 	_step("rechazo de reino enemigo: %s" % _win.get_status_text())
@@ -60,7 +64,7 @@ func _run() -> void:
 		return
 	await _shot("04_blocked.png")
 	_step("bloqueo visible en la lista")
-	if not await _row_action("blocked", "Unblock",
+	if not await _row_action("blocked", "unblock",
 			func() -> bool: return not _section_has("blocked", "Dave"), "unblock"):
 		return
 	await _shot("05_unblocked.png")
@@ -70,14 +74,14 @@ func _run() -> void:
 	if not await _wait_for_incoming():
 		return
 	await _shot("06_incoming.png")
-	if not await _row_action("incoming", "Accept",
+	if not await _row_action("incoming", "accept",
 			func() -> bool: return _section_has("friends", "Boris"), "accept"):
 		return
 	await _shot("07_friends.png")
 	_step("aceptada: %s" % _friends_text())
 
 	# Leg 5: remove the new friend again (cleanup, both lists empty).
-	if not await _row_action("friends", "Remove",
+	if not await _row_action("friends", "remove",
 			func() -> bool: return not _section_has("friends", "Boris"), "remove"):
 		return
 	await _shot("08_removed.png")
@@ -174,7 +178,7 @@ static func _letter_key(c: String) -> Key:
 func _find_and_activate(name: String, result_needle: String, button: Button,
 		effect: Callable, tag: String) -> bool:
 	if not await _type_search(name):
-		_fail("%s: no escribió la búsqueda %q" % [tag, name])
+		_fail("%s: no escribió la búsqueda %s" % [tag, name])
 		return false
 	# The needle must match THIS search: a stale result from the previous
 	# leg could otherwise satisfy a generic "non-empty" check.
@@ -193,19 +197,20 @@ func _find_and_activate(name: String, result_needle: String, button: Button,
 	return true
 
 
-## Finds the row button labelled [param label] inside one section and
-## clicks it; waits for [param effect] (the HTTP refresh lands async).
-func _row_action(section: String, label: String, effect: Callable,
+## Finds the row button carrying [param action] (its metadata key — the
+## label is localized) inside one section and clicks it; waits for
+## [param effect] (the HTTP refresh lands async).
+func _row_action(section: String, action: String, effect: Callable,
 		tag: String) -> bool:
 	if _win == null:
 		return false
-	var button: Button = _find_row_button(section, label)
+	var button: Button = _find_row_button(section, action)
 	if button == null:
-		_fail("%s: sin botón %q en %s" % [tag, label, section])
+		_fail("%s: sin botón %s en %s" % [tag, action, section])
 		return false
 	if not await _activate(button, effect):
 		_fail("%s: %s en %s sin efecto (estado: %s)" % [
-				tag, label, section, _win.get_status_text()])
+				tag, action, section, _win.get_status_text()])
 		return false
 	return true
 
@@ -265,20 +270,20 @@ static func _contains_text(node: Node, needle: String) -> bool:
 	return false
 
 
-func _find_row_button(section: String, label: String) -> Button:
+func _find_row_button(section: String, action: String) -> Button:
 	if _win == null:
 		return null
 	var boxes: Dictionary = _win.get_section_boxes()
 	if not boxes.has(section):
 		return null
-	return _find_button_in(boxes[section], label)
+	return _find_action_in(boxes[section], action)
 
 
-static func _find_button_in(node: Node, label: String) -> Button:
-	if node is Button and str((node as Button).text) == label:
+static func _find_action_in(node: Node, action: String) -> Button:
+	if node is Button and str((node as Button).get_meta("social_action", "")) == action:
 		return node
 	for child: Node in node.get_children():
-		var hit: Button = _find_button_in(child, label)
+		var hit: Button = _find_action_in(child, action)
 		if hit != null:
 			return hit
 	return null
