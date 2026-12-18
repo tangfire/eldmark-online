@@ -117,6 +117,12 @@ signal scoreboard_updated(scoreboard: ScoreboardState)
 ## A chat message has arrived (CHAT_MESSAGE, protocol 5), already sanitized by the server. It is delivered on
 ## arrival: chat is not timed with the render tick.
 signal chat_received(message: NetMessages.ChatMessage)
+## The realtime chat link refused a send asynchronously (M6-2B): the
+## ChatBox renders it as a system line.
+signal chat_send_rejected(text: String)
+## Own SPAWN processed (M6-2B): the session is fully in the world — the
+## moment the chat connection may bind to the zone presence.
+signal entered_world
 ## The ENTITY_SPAWN of a projectile has arrived (kind 3, protocol 6): ballistics, shooter and source. It is delivered
 ## on arrival; whoever draws it decides when it is visible (the own one replaces it, the remote one waits for its tick).
 signal projectile_spawned(spawn: NetMessages.EntitySpawn)
@@ -308,6 +314,9 @@ var _war_events_received: int = 0
 var _telegraphs_received: int = 0
 var _chat_sent: int = 0
 var _chat_received: int = 0
+## The realtime chat connection (M6-2B); OnlineMain owns the instance and
+## attaches it here so every consumer (ChatBox) keeps working unchanged.
+var chat_link: ChatLink = null
 var _party: PartyState = PartyState.new()
 var _party_messages_sent: int = 0
 var _party_rosters: int = 0
@@ -579,6 +588,14 @@ func send_respawn_request(point_index: int) -> bool:
 func send_chat(channel: int, recipient: String, text: String) -> bool:
 	if _state != State.IN_WORLD or not ChatChannel.is_client_sendable(channel):
 		return false
+	# Go-online mode (M6-2B): the realtime chat connection carries the
+	# intent; the original transport path stays for the ENet/original
+	# mode where no link exists.
+	if chat_link != null and is_instance_valid(chat_link) and chat_link.is_bound():
+		if not chat_link.send(channel, recipient, text, ""):
+			return false
+		_chat_sent += 1
+		return true
 	var cleaned: String = ChatText.sanitize(text)
 	var target: String = ChatText.clean(recipient) if channel == ChatChannel.Id.WHISPER else ""
 	if cleaned.is_empty() or (channel == ChatChannel.Id.WHISPER and target.is_empty()):
@@ -591,6 +608,29 @@ func send_chat(channel: int, recipient: String, text: String) -> bool:
 		return false
 	_chat_sent += 1
 	return true
+
+
+## Wires the session's chat link (M6-2B): its pushes become
+## [signal chat_received] (with the same counter the transport path uses)
+## and its async refusals become [signal chat_send_rejected].
+func attach_chat_link(link: ChatLink) -> void:
+	if chat_link != null and is_instance_valid(chat_link) \
+			and chat_link.message_received.is_connected(_on_chat_link_message):
+		chat_link.message_received.disconnect(_on_chat_link_message)
+		chat_link.send_rejected.disconnect(_on_chat_send_rejected)
+	chat_link = link
+	if chat_link != null:
+		chat_link.message_received.connect(_on_chat_link_message)
+		chat_link.send_rejected.connect(_on_chat_send_rejected)
+
+
+func _on_chat_link_message(message: NetMessages.ChatMessage) -> void:
+	_chat_received += 1
+	chat_received.emit(message)
+
+
+func _on_chat_send_rejected(text: String) -> void:
+	chat_send_rejected.emit(text)
 
 
 ## Asks for equipment template [param template_id] ([method CombatCatalog.template_id]; 0 = the default
@@ -1904,6 +1944,7 @@ func _on_own_spawn(spawn: NetMessages.EntitySpawn) -> void:
 			StringName(_welcome.zone_id) if _welcome != null else &"", character, _prediction, _rtt_ticks)
 	_spawn_local_tick = _local_tick
 	_state = State.IN_WORLD
+	entered_world.emit()
 	local_spawned.emit(character)
 
 

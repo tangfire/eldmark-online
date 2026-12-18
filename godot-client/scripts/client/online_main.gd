@@ -510,6 +510,15 @@ func _create_session_nodes() -> void:
 	_client.local_spawned.connect(_on_local_spawned)
 	_client.disconnected.connect(_on_disconnected)
 	_client.notice_received.connect(_on_notice)
+	# M6-2B realtime chat: the session-scoped link. Opening needs the
+	# Nakama session (absent in the local/original mode → the link stays
+	# closed and send_chat keeps using the original transport).
+	_chat_link = ChatLink.new()
+	_chat_link.name = "ChatLink"
+	add_child(_chat_link)
+	_client.attach_chat_link(_chat_link)
+	_client.entered_world.connect(_on_chat_entered_world)
+	_chat_link.open(NakamaFlow.last_session, NakamaFlow.last_client, NakamaFlow.last_nakama)
 	if _is_local():
 		_client.connect_timeout_ms = LocalServerLauncher.CONNECT_TIMEOUT_MS
 
@@ -542,6 +551,9 @@ var _zone_flow: ZoneSwitchFlow = null
 var _zone_menu: ZoneMenu = null
 ## Friends & blocks window (M6-2A §6), opened from the game menu.
 var _friends_window: FriendsWindow = null
+## The realtime chat connection (M6-2B), owned by THIS session — it
+## outlives NakamaFlow's SDK node swaps and is reset on teardown.
+var _chat_link: ChatLink = null
 
 
 func get_zone_switch_flow() -> ZoneSwitchFlow:
@@ -1195,6 +1207,10 @@ func _return_to_realm_select(notice: String) -> void:
 # Removes everything a session built (zone, camera, HUD, network nodes) and ends the interface manager's session, so
 # that a new one (the realm choice, Retry) starts clean.
 func _teardown_session() -> void:
+	# The chat connection dies with the session; its generation guard
+	# already invalidated every pending callback (M6-2B §5.2).
+	if _chat_link != null and is_instance_valid(_chat_link):
+		_chat_link.reset()
 	_loading_path = ""
 	set_process(false)
 	_free_interaction()
@@ -1371,6 +1387,38 @@ func _setup_ui() -> void:
 	_ui_root.get_layer(UIRoot.Layer.MODALS).add_child(_friends_window)
 	_ui_root.register_window(_friends_window, UIRoot.POLICY_WINDOW)
 	_friends_window.bind(self)
+
+
+# The session is fully in the world (own SPAWN): bind the chat link to
+# the confirmed zone presence — fires again after every zone switch, so
+# the route always names the CURRENT zone (M6-2B §5.1).
+func _on_chat_entered_world() -> void:
+	if _chat_link == null or not is_instance_valid(_chat_link) or config == null:
+		return
+	var char_ref: String = char_ref_from_ticket(config.ticket)
+	if char_ref.is_empty():
+		return # no parseable ticket: the link stays unbound (next spawn retries)
+	_chat_link.bind(char_ref, str(_zone_id))
+
+
+# The GLOBAL character ref (M6-2A CharRef) carried in the join ticket's
+# claims — the same value the zone's presence table publishes.
+static func char_ref_from_ticket(ticket: PackedByteArray) -> String:
+	if ticket.is_empty():
+		return ""
+	var parts: PackedStringArray = ticket.get_string_from_utf8().split(".")
+	if parts.size() < 2:
+		return ""
+	var body: String = parts[0].replace("-", "+").replace("_", "/")
+	while body.length() % 4 != 0:
+		body += "="
+	var raw: PackedByteArray = Marshalls.base64_to_raw(body)
+	if raw.is_empty():
+		return ""
+	var claims: Variant = JSON.parse_string(raw.get_string_from_utf8())
+	if typeof(claims) != TYPE_DICTIONARY:
+		return ""
+	return str((claims as Dictionary).get("cr", ""))
 
 
 # "Zone switch" in the game menu: open the zone list (M6-1A).

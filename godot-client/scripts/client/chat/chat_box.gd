@@ -180,6 +180,7 @@ func bind(client: NetClient, camera_rig: CameraRig, controller: LocalPlayerContr
 		var config: ClientConfig = _client.get_config()
 		_own_name = config.display_name if config != null else ""
 		_client.chat_received.connect(_on_chat_received)
+		_client.chat_send_rejected.connect(add_system_text)
 		_client.notice_received.connect(_on_notice)
 	if _open:
 		_hold_input()
@@ -514,6 +515,8 @@ func _on_notice(_code: int, block: NetMessages.MessageBlock) -> void:
 
 func _disconnect() -> void:
 	if is_instance_valid(_client):
+		if _client.chat_send_rejected.is_connected(add_system_text):
+			_client.chat_send_rejected.disconnect(add_system_text)
 		if _client.chat_received.is_connected(_on_chat_received):
 			_client.chat_received.disconnect(_on_chat_received)
 		if _client.notice_received.is_connected(_on_notice):
