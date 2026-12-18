@@ -64,6 +64,24 @@
   **真实观察者** `scripts/replication_observer_e2e.sh`（1 Godot +63 Go bot +
   假人）：150/150 帧 records=64（>55 全分片）、distinct_ids=64、dup=0、
   moved_peers=63。m6/m3 图形回归双绿（m6 真实纠正66次/最大0.113m）。
+- **玩家手动切区与回执收紧（M6-1A，TickFire v0.4.0 零改动）**：
+  `handoff_save` 首存即把**不可变回执**与角色同版本提交，重放只读返回原
+  回执（延迟到账的金币不再漏进回执、零额外写库；同 ID 换来源区/旧数据无
+  快照 → 明确拒绝；保留窗口8条）——复现→修复证据
+  `test-results/handoff-receipt/`。切区编排从 E2E 驱动提取为共享
+  `ZoneSwitchFlow`（操作序号防并发/过期回调，阶段 saving→ticket→switching
+  →done/failed），**Esc 菜单 "Zone switch"** 打开 `ZoneMenu`：当前区、
+  每区在线数/容量/状态（live/draining/lost/full，自/满/停/失联禁用）、
+  双击只触发一次、失败且旧区也死时提供重新登录/返回选区入口；
+  `ZoneStateCompare` 按完整业务内容比对（物品六字段+装备位、任务进度——
+  同数量换装备位、同任务 ID 改进度的反例测试锁定，查询失败≠空且一致）。
+  验收：`m6_zone_switch_e2e.sh` **A→B→A 往返**（忙碌守卫、日奖励在切换
+  窗口到账且回执保持到账前值、观察者看到同伴离开并一同返回）；
+  `m6_handoff_matrix_e2e.sh` 四条失败路径（满员码8/失联码14/WELCOME 后
+  无法加载回滚/旧区窗口内被杀→重新登录落到存活区）；
+  `m6_manual_switch.sh` **无 E2E 角色的普通客户端**用真实输入事件走菜单
+  完成两次切换（逐步菜单截图）。明细见根目录 TEST_RESULTS.md §M6-1A、
+  architecture/MULTI_ZONE_MIGRATION.md §6。
 
 **代码与单测**：
 
@@ -139,11 +157,19 @@ ZONE_TICKET_KEY='m3-e2e-key-2026' ZONE_IMPAIR_RTT=100ms ZONE_IMPAIR_JITTER=20ms 
   E2E_RESULTS="$PWD/test-results/m3-impair" bash scripts/m3_e2e.sh
 
 # M6-1 多 Zone 切区（Nakama --build + Zone A/B + 控制面 live 测试 + 双客户端
-# A→B 切换；报告/日志//status 快照/截图写入 test-results/m6-zone-switch/）：
+# A→B→A 往返；报告/日志//status 快照/截图写入 test-results/m6-zone-switch/）：
 ZONE_TICKET_KEY='m6-e2e-key-2026' bash scripts/m6_zone_switch_e2e.sh
 # 仅控制面 live 测试（需 compose 已起、ZONE_TICKET_KEY 一致）：
 cd go-zone-server && MULTI_ZONE_E2E=1 NAKAMA_HTTP=127.0.0.1:8450 \
   ZONE_TICKET_KEY='m6-e2e-key-2026' go test -count=1 -v -run TestMultiZoneLive ./internal/e2e/
+
+# M6-1A 失败矩阵（四个真实客户端场景：满员8/失联14/WELCOME后无法加载/
+# 旧区窗口内被杀→重新登录；证据 test-results/m6-handoff-matrix/）：
+ZONE_TICKET_KEY='m6-matrix-key-2026' bash scripts/m6_handoff_matrix_e2e.sh
+
+# M6-1A 普通玩家手动切区（无 --e2e 角色：MenuProbe 用真实输入事件走 Esc 菜单
+# 完成 A→B→A；菜单截图+报告写 test-results/m6-manual-switch/）：
+ZONE_TICKET_KEY='m6-manual-key-2026' bash scripts/m6_manual_switch.sh
 
 # Go Zone 负载（报告写 test-results/load/*.json）：
 # 分位数覆盖整个测量窗口；口径分层见根目录 TEST_RESULTS.md §m4.3

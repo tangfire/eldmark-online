@@ -149,3 +149,69 @@ channel 池与 LastZoneID 回访策略、lease/seq 保存协议与平台 claim �
 zone fence（失联拒新）、session transfer API、跨区组队/交易、
 `arrival` 到达点与 `FLAG_HANDOFF`、多于两个 Zone 的编排。**两个本地 Zone
 的切换不是完整 MMO 分片系统。**
+
+## 6. M6-1A（2026-12-17）：回执收紧、玩家手动切区与失败矩阵
+
+承接 M6-1（本文档 §1–4），把切区从"E2E 驱动编排的能力"变成**普通玩家
+可用的功能**，并修掉 handoff_save 回执的重放分歧。TickFire **v0.4.0 零改动**
+（未发现需要框架侧修复的通用缺口）。验收证据见根目录 TEST_RESULTS.md §M6-1A。
+
+### 6.1 handoff_save 不可变回执（nakama-server/zone_control.go）
+
+- 首次 save_id：`HandoffReceipt{save_id, from_zone, level, xp_total, gold,
+  quests_active, quests_completed, updated_at}` 与角色**同一存储版本**提交
+  （新字段 `handoff_receipts`，与旧 `handoff_saves` 同步限8条、`omitempty`
+  兼容旧数据）。
+- 重放：**只读**返回存储回执（`duplicate=true`，业务字段逐项相同、零写库）；
+  当前状态（延迟到账的金币等）绝不进入回执。相同 save_id 换 from_zone →
+  gRPC 9；旧数据有 ID 无快照 → gRPC 9（不伪造）；窗口外 ID = 新保存。
+- 复现→修复证据：`test-results/handoff-receipt/before_fix.txt`（金币0→重放
+  变7 + 额外写库）→ `after_fix.txt`（8项全绿：重放只读、并发同键恰好一次
+  提交、OCC 冲突重读、重启读回、8条窗口边界、延迟奖励四断言）。
+
+### 6.2 共享切区流程与玩家入口（godot-client）
+
+```
+ZoneSwitchFlow（scripts/client/zone_switch_flow.gd）——菜单与 E2E 同一路径：
+  begin_flow（操作序号，同一时刻一次切换；过期 op 的 begin/await 一律作废）
+  → save_barrier（同 save_id 两次回执逐字段相同，含 updated_at）
+  → list_zones（派生 current/full/switchable）
+  → request_ticket → begin_switch → await_switch（20s 超时→abort 回滚）
+  → 阶段信号 saving/ticket/switching/done/failed
+ZoneMenu（ui/zone_menu.gd，Esc 菜单 "Zone switch" 入口）：
+  当前区 + 每区 id/在线数/容量/状态（live/draining/lost/full，自/满/停/失联禁用）
+  + 逐行切换按钮（忙碌期全部禁用，双击只触发一次）+ 阶段反馈文案；
+  失败且旧区也死（客户端状态死 或 注册表非 live）→ "Retry"（重新登录：
+  注册表判定后去掉死区 pin 再分配）/ "Back"（返回选区）入口。
+OnlineMain：WELCOME 后无法加载目标区=中止切换并恢复旧会话与 zone_id
+  （不再整会话 _fail）；旧会话释放回调绑定实例（2s 兜底定时器/迟到
+  disconnected 不会误删下一次切换的旧会话）；自动重连补可见"连接中"提示。
+ZoneStateCompare（zone_state_compare.gd）：完整业务内容比对
+  （character_id/level/xp/gold/bag + 每件物品 uid/def/count/container/slot/
+  bound + 装备映射 + 每任务 quest_id/state/progress/complete），快照带
+  ok/error 通道——查询失败绝不等于"空且一致"；反例测试锁定同数量换装备位、
+  同任务 ID 改进度两类差异。
+```
+
+### 6.3 验收矩阵（真实客户端）
+
+- `scripts/m6_zone_switch_e2e.sh`（回归增强）：双客户端 A→B **→A 往返**——
+  attacker 忙碌守卫实测拒绝第二次 begin、日 commission 在切换窗口内到账
+  （回执保持到账前值、状态差恰为 claim 数字）、`10b_zone_return.png`；
+  observer 先看到同伴离开 B（`zone_switch_return_peer_left`）再一同回 A。
+- `scripts/m6_handoff_matrix_e2e.sh`（新，角色 `switchfail`）：四条失败路径
+  ——目标满（join_zone 码8）、目标失联（kill→lost→码14）、目标区客户端无法
+  加载（WELCOME 后中止回滚）、黑盒端点+**切换窗口内杀死旧区**（注册表判死后
+  走重新登录入口落到存活区）。票据翻转 REJECT 由 m6 主脚本的回滚探针覆盖。
+- `scripts/m6_manual_switch.sh`（新，`--menu-probe`）：**不带 E2E 角色**的
+  普通客户端，MenuProbe 只用输入事件（Esc、指针点击、键盘回退）走真实菜单
+  完成 A→B→A，逐步截图（02_*_menu / 03_*_zone_list / 04_*_switching /
+  05_*_result / 06_*_moved）+ 报告。
+- Go 侧：`E2E_ZONE_ID` 让外部 bot 为矩阵占用限员区；`switchfail` 报告键
+  `switch_fail_{ok,reason,code,session_usable,relogin,zone_before,zone_after}`。
+
+### 6.4 边界（沿用 §5，M6-1A 未改变）
+
+仍是两个本地 Zone 的客户端驱动切区，不是完整 MMO 分片系统；切换窗口内的
+短暂双会话与进程中断由会话超时/重连收敛；回执只证明 Nakama 已提交的数据，
+不证明旧 Zone 后台奖励队列已清空（延迟到账用例单独断言）。
