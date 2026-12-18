@@ -457,7 +457,18 @@ func TestSocialLiveRestartPersist(t *testing.T) {
 	refDave := refD(t, nakamaHTTP, tokD)
 	socExpectErr(t, nakamaHTTP, tokD, "social_request", map[string]any{
 		"actor_ref": refDave, "char_ref": refA}, 5, "player not found")
-	t.Logf("restart persistence ok: friends=%d blocked=%d", len(frA), len(blockedA))
+	// The capacity fixture's cap still holds after the restart (§4.1:
+	// "数据库重启后列表和重试结果").
+	tokCap, _ := deviceAuth(t, nakamaHTTP, "soc-cap-0001")
+	profCap := socProfile(t, nakamaHTTP, tokCap, "char-soc-cap", "SocialCap", 1)
+	refCap := socCharRef(t, profCap)
+	capFriends, _, _, _ := socList(t, nakamaHTTP, tokCap, refCap)
+	if len(capFriends) != friendLimitLive {
+		t.Fatalf("capacity fixture after restart: friends = %d, want %d",
+			len(capFriends), friendLimitLive)
+	}
+	t.Logf("restart persistence ok: friends=%d blocked=%d capacity=%d",
+		len(frA), len(blockedA), len(capFriends))
 }
 
 // refD resolves D's charref (profile read, cheap and idempotent).
@@ -479,26 +490,10 @@ func TestSocialLiveLimits(t *testing.T) {
 	refCaller := socCharRef(t, profCaller)
 	tokTargets, _ := deviceAuth(t, nakamaHTTP, "soc-targets-0001")
 
-	//100 friend targets (characters of one helper account, realm1).
-	targetRefs := make([]string, 0, friendLimitLive)
-	for i := 0; i < friendLimitLive; i++ {
-		cid := fmt.Sprintf("char-lim-t%03d", i)
-		prof := socProfile(t, nakamaHTTP, tokTargets, cid,
-			fmt.Sprintf("LimitT%03d", i), 1)
-		targetRefs = append(targetRefs, socCharRef(t, prof))
-	}
-	for i, ref := range targetRefs {
-		// The REAL invitation gate (1/2s, burst 3) applies to live
-		// accounts: pace the fresh invitations instead of bypassing the
-		// production rule — this is exactly what a player's100 friends
-		// cost.
-		socRequestPaced(t, nakamaHTTP, tokCaller, refCaller, ref)
-		socMust(t, nakamaHTTP, tokTargets, "social_accept", map[string]any{
-			"actor_ref": ref, "char_ref": refCaller})
-		if i%25 == 0 {
-			t.Logf("friends accepted: %d", i+1)
-		}
-	}
+	//100 friend targets (characters of one helper account, realm1) —
+	// built through the shared paced fixture (M6-2A.1 §4.1).
+	socBuildFriends(t, nakamaHTTP, tokCaller, refCaller, tokTargets,
+		friendLimitLive, "char-lim-t%03d", "LimitT%03d")
 	friends, _, _, _ := socList(t, nakamaHTTP, tokCaller, refCaller)
 	if len(friends) != friendLimitLive {
 		t.Fatalf("friends = %d, want %d", len(friends), friendLimitLive)
@@ -536,6 +531,27 @@ func TestSocialLiveLimits(t *testing.T) {
 		8, "block limit reached")
 	t.Logf("limits ok: %d friends, %d blocks, both caps enforced",
 		friendLimitLive, blockLimitLive)
+}
+
+// socBuildFriends gives owner n accepted friends at the REAL invitation
+// pacing (1/2s, burst 3) — the shared100-person fixture behind the
+// limits AND capacity live gates (M6-2A.1 §4.1: capacity refusals must
+// not be masked by the rate limiter, so the fixture pays the real cost
+// once and the assertions afterwards run gate-free).
+func socBuildFriends(t *testing.T, nakamaHTTP, ownerTok, ownerRef, targetTok string,
+	n int, cidFmt, nameFmt string) {
+	t.Helper()
+	for i := 0; i < n; i++ {
+		prof := socProfile(t, nakamaHTTP, targetTok, fmt.Sprintf(cidFmt, i),
+			fmt.Sprintf(nameFmt, i), 1)
+		ref := socCharRef(t, prof)
+		socRequestPaced(t, nakamaHTTP, ownerTok, ownerRef, ref)
+		socMust(t, nakamaHTTP, targetTok, "social_accept", map[string]any{
+			"actor_ref": ref, "char_ref": ownerRef})
+		if i%25 == 0 {
+			t.Logf("friends accepted: %d", i+1)
+		}
+	}
 }
 
 // socRequestPaced sends one friend request, waiting out the invitation
@@ -653,4 +669,169 @@ func TestSocialHoldProbePeer(t *testing.T) {
 	t.Logf("peer survived the probe: snapshots %d -> %d, ack %d -> %d",
 		snapsBefore, snapsAfter, ackBefore, ackAfter)
 	b.close()
+}
+
+// TestSocialLiveCapacityRace drives the M6-2A.1 counter-examples against
+// REAL Nakama/PostgreSQL (§4.1): a request+accept that would take A to101,
+// and two different pairs racing for A's LAST slot — both previously
+// reproduced only in the simulated store. The100-person fixture is the
+// shared paced builder; every capacity refusal afterwards is asserted by
+// its DISTINCT message ("friend limit reached", never the rate-limit
+// text) so the limiter cannot mask the cap. Ends with symmetric lists,
+// the loser's revocable pending and correct public refs throughout.
+func TestSocialLiveCapacityRace(t *testing.T) {
+	nakamaHTTP, _ := multiZoneEnv(t)
+
+	tokA, _ := deviceAuth(t, nakamaHTTP, "soc-cap-0001")
+	profA := socProfile(t, nakamaHTTP, tokA, "char-soc-cap", "SocialCap", 1)
+	refA := socCharRef(t, profA)
+	tokTgts, _ := deviceAuth(t, nakamaHTTP, "soc-cap-tgts-0001")
+
+	// A at friendLimit-1 via the shared paced fixture.
+	socBuildFriends(t, nakamaHTTP, tokA, refA, tokTgts,
+		friendLimitLive-1, "char-cap-t%03d", "CapT%03d")
+
+	// B's request lands while A has exactly one free slot.
+	tokB, _ := deviceAuth(t, nakamaHTTP, "soc-capb-0001")
+	refB := socCharRef(t, socProfile(t, nakamaHTTP, tokB, "char-soc-capb", "SocialCapB", 1))
+	socMust(t, nakamaHTTP, tokB, "social_request", map[string]any{
+		"actor_ref": refB, "char_ref": refA})
+
+	// A takes the LAST slot with someone else.
+	profLast := socProfile(t, nakamaHTTP, tokTgts, "char-cap-last", "CapLast", 1)
+	refLast := socCharRef(t, profLast)
+	socRequestPaced(t, nakamaHTTP, tokA, refA, refLast)
+	socMust(t, nakamaHTTP, tokTgts, "social_accept", map[string]any{
+		"actor_ref": refLast, "char_ref": refA})
+	if friends, _, _, _ := socList(t, nakamaHTTP, tokA, refA); len(friends) != friendLimitLive {
+		t.Fatalf("A friends after last slot = %d, want %d", len(friends), friendLimitLive)
+	}
+
+	// defect1 (accept stage): A's accept of the earlier pending must now
+	// be refused with the CAPACITY message — B's pending survives.
+	socExpectErr(t, nakamaHTTP, tokA, "social_accept", map[string]any{
+		"actor_ref": refA, "char_ref": refB}, 8, "friend limit reached")
+	aFriends, aIncoming, _, _ := socList(t, nakamaHTTP, tokA, refA)
+	if len(aFriends) != friendLimitLive {
+		t.Fatalf("A friends after refused accept = %d, want %d", len(aFriends), friendLimitLive)
+	}
+	if !socHasRef(aIncoming, refB) {
+		t.Fatalf("B's pending must survive the refused accept: %v", aIncoming)
+	}
+	_, _, bOutgoing, _ := socList(t, nakamaHTTP, tokB, refB)
+	if !socHasRef(bOutgoing, refA) {
+		t.Fatalf("B's outgoing lost: %v", bOutgoing)
+	}
+
+	// defect1 (request stage): a fresh account asks the FULL A — refused
+	// early with the capacity message and NOTHING pending anywhere.
+	tokB2, _ := deviceAuth(t, nakamaHTTP, "soc-capb2-0001")
+	refB2 := socCharRef(t, socProfile(t, nakamaHTTP, tokB2, "char-soc-capb2", "SocialCapB2", 1))
+	socExpectErr(t, nakamaHTTP, tokB2, "social_request", map[string]any{
+		"actor_ref": refB2, "char_ref": refA}, 8, "friend limit reached")
+	if f, i, o, bl := socList(t, nakamaHTTP, tokB2, refB2); len(f)+len(i)+len(o)+len(bl) != 0 {
+		t.Fatalf("refused request left state on B2: %v %v %v %v", f, i, o, bl)
+	}
+
+	// Free ONE slot by manual removal (over-limit data converges
+	// stepwise; B's pending is untouched — it is not the victim).
+	if len(aFriends) == 0 {
+		t.Fatal("fixture lost its friends")
+	}
+	victimRef := strOf(aFriends[0], "ref")
+	socMust(t, nakamaHTTP, tokA, "social_remove", map[string]any{
+		"actor_ref": refA, "char_ref": victimRef})
+	if friends, _, _, _ := socList(t, nakamaHTTP, tokA, refA); len(friends) != friendLimitLive-1 {
+		t.Fatalf("after one removal: A friends = %d, want %d", len(friends), friendLimitLive-1)
+	}
+
+	// defect2: B2 and C race for A's LAST slot on the real database.
+	tokC, _ := deviceAuth(t, nakamaHTTP, "soc-capc-0001")
+	refC := socCharRef(t, socProfile(t, nakamaHTTP, tokC, "char-soc-capc", "SocialCapC", 1))
+	socMust(t, nakamaHTTP, tokB2, "social_request", map[string]any{
+		"actor_ref": refB2, "char_ref": refA})
+	socMust(t, nakamaHTTP, tokC, "social_request", map[string]any{
+		"actor_ref": refC, "char_ref": refA})
+
+	start := make(chan struct{})
+	type acceptOutcome struct {
+		code int
+		msg  string
+		err  error
+	}
+	outcomes := make(chan acceptOutcome, 2)
+	for _, target := range []string{refB2, refC} {
+		target := target
+		go func() {
+			<-start
+			_, code, msg, err := socPost(nakamaHTTP, tokA, "social_accept", map[string]any{
+				"actor_ref": refA, "char_ref": target})
+			outcomes <- acceptOutcome{code: code, msg: msg, err: err}
+		}()
+	}
+	close(start)
+	got := []acceptOutcome{<-outcomes, <-outcomes}
+	wins := 0
+	for _, o := range got {
+		if o.err != nil {
+			t.Fatalf("concurrent accept transport: %v", o.err)
+		}
+		if o.code == 0 {
+			wins++
+			continue
+		}
+		// The loser must be the CAPACITY refusal — never the rate limiter
+		// (both are code8; the message distinguishes them, §1.3).
+		if o.code != 8 || o.msg != "friend limit reached" {
+			t.Fatalf("loser outcome code=%d msg=%q, want code8 friend limit reached", o.code, o.msg)
+		}
+	}
+	if wins != 1 {
+		t.Fatalf("wins = %d (outcomes=%+v), want exactly 1 on the real database", wins, got)
+	}
+
+	// Post-state: A exactly full, exactly one of B2/C is the new friend,
+	// the loser keeps a revocable pending, both sides symmetric.
+	aFriends, aIncoming, _, _ = socList(t, nakamaHTTP, tokA, refA)
+	if len(aFriends) != friendLimitLive {
+		t.Fatalf("A friends after race = %d, want %d", len(aFriends), friendLimitLive)
+	}
+	b2Friends, _, b2Out, _ := socList(t, nakamaHTTP, tokB2, refB2)
+	cFriends, _, cOut, _ := socList(t, nakamaHTTP, tokC, refC)
+	if len(b2Friends)+len(cFriends) != 1 {
+		t.Fatalf("winner count: B2=%d C=%d, want exactly1", len(b2Friends), len(cFriends))
+	}
+	wonB2 := len(b2Friends) == 1
+	if wonB2 {
+		if !socHasRef(aFriends, refB2) || !socHasRef(aIncoming, refC) || len(cOut) != 1 {
+			t.Fatalf("B2 won: aFriends=%v aIncoming=%v cOut=%v", aFriends, aIncoming, cOut)
+		}
+	} else if !socHasRef(aFriends, refC) || !socHasRef(aIncoming, refB2) || len(b2Out) != 1 {
+		t.Fatalf("C won: aFriends=%v aIncoming=%v b2Out=%v", aFriends, aIncoming, b2Out)
+	}
+	// Full symmetry over every accepted edge.
+	for _, e := range aFriends {
+		friendRef, _ := e.(map[string]any)["ref"].(string)
+		peerTok, peerRef := tokB2, refB2
+		if friendRef == refC {
+			peerTok, peerRef = tokC, refC
+		} else if friendRef != refB2 {
+			t.Fatalf("unexpected friend: %v", e)
+		}
+		pf, _, _, _ := socList(t, nakamaHTTP, peerTok, peerRef)
+		if !socHasRef(pf, refA) {
+			t.Fatalf("asymmetric: %s lacks A back (%v)", friendRef, pf)
+		}
+	}
+	t.Logf("capacity race ok: A=%d, winner B2=%v, loser pending kept, symmetric",
+		len(aFriends), wonB2)
+}
+
+// strOf pulls a string field from a decoded list entry.
+func strOf(entry any, field string) string {
+	if m, ok := entry.(map[string]any); ok {
+		s, _ := m[field].(string)
+		return s
+	}
+	return ""
 }
