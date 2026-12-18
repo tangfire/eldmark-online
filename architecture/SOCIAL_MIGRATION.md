@@ -131,6 +131,45 @@ API 增量 + wire 版本升位），CI 全绿后 eldmark 升依赖。
 （LineEdit）走既有 `is_text_input_focused` 中性输入——打字不挥刀（social.md
 同款机制，chat_box 先例）。原版本地模式（无 Nakama）保留：窗口显示不可用。
 
+### 6.1 实现落地（M6-2A 实测差异与交付物）
+
+- **载荷约定**：所有带参与方的 RPC 用 `{actor_ref, char_ref}`——`actor_ref`
+  是"当前操作角色"，服务端 `ResolveCharRef` 后**必须等于会话用户**（载荷
+  不可信）；`char_ref` 是动作对象。`social_find` 用 `{name | char_ref}`，
+  `social_list` 只用 `{actor_ref}`。
+- **限速位置**：token bucket 在**幂等检查之后**、上限检查之前——重发同一
+  pending、以及 unknown/blocked/enemy 拒绝不消耗令牌；只有"新的邀请"计数
+  （social.md §5 的 invitations 语义）。进程内 per-account，时钟可注入
+  （单实例切片，§6 原文）。
+- **并发原语**：Nakama 存储写必须是 **JSON 对象**（core_storage.go：合法
+  JSON 且首字符 `{`），裸字符串被拒——`charname:` 索引值因此包一层
+  `{"ref": ...}`，单测 fake 同样强制该校验（曾漏到 live 才暴露，已回归
+  锁定）。关系写用 CAS：存在→读到的 version，不存在→`"*"`（Nakama 的
+  if-not-exists 哨兵，并发 create 被拒后重读重放）——双向同时申请因此
+  **确定收敛为 accepted**，不依赖时序运气。
+- **屏蔽细节**：屏蔽先写账户索引再删 pending（屏蔽胜）；已存在的好友关系
+  不因屏蔽解除（屏蔽=静默过滤，is_blocked 供 M6-2B 过滤）；解除**不**
+  自动恢复旧申请（§原文）。被屏蔽方的申请返回统一 `player not found`
+  （code5，文案与真不存在完全一致），两侧列表**零残留**（单测断言）。
+- **查询复用**：`sameRealm(refA, refB)` 与 `isBlocked(uidA, uidB)` /
+  `blocksContain` 已作为内部函数交付并单测（M6-2B 私聊权限、M6-2C 组队
+  邀请直接调用）。
+- **窗口**：`FriendsWindow`（Esc 菜单 Friends 按钮 → UIRoot MODALS 层，
+  POLICY_WINDOW）——查找（名字或 `cr_` 引用）、Add friend、**Block**
+  （搜索结果行，账户级所以敌人也可屏蔽）、行内 Accept/Decline/Cancel/
+  Remove/Unblock、**Refresh**（§6 的 HTTP 刷新按需化）；已知服务端错误
+  经 `LocalizeSocial` 以英文原文为 msgid 走 L10n（es.po 全量翻译，
+  msgfmt 通过）。输入焦点由 UIRoot BLOCK 策略接管（打字不挥刀），
+  Esc 关窗后恢复移动/攻击（探针 `_prove_controllable` 实测）。
+- **验收自动化**：`TestSocialLive`（三账号+跨区持有会话的全矩阵）、
+  `TestSocialLiveLimits`（真实限速下的100好友/100屏蔽封顶）、
+  `TestSocialLiveRestartPersist`（容器重启读回）、`TestSocialHoldProbePeer`
+  （探针对局期间 B 在另一区保持在线）+ 图形 `SocialProbe`
+  （`scripts/m6_social_e2e.sh` 编排，普通玩家输入事件走完整窗口流程）。
+- **未接入（按 §6/§7 记录）**：Nakama 实时好友/通知 socket 事件——窗口
+  以 HTTP 刷新（打开/每操作后/Refresh 按钮）为准；邀请过期未迁移；邮件/
+  公会/举报不在本阶段。
+
 ## 7. 简化与未迁移（诚实清单）
 
 - 账户级阵营锁（`account_realms`/`realm_locked`）→ 按角色开放集校验（§3）。
