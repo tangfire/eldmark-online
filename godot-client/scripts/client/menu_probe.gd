@@ -150,13 +150,17 @@ func _prove_controllable(tag: String) -> bool:
 # --- input plumbing -----------------------------------------------------------
 
 ## A real key press/release through the input pipeline (Esc = ui_cancel).
+## physical_keycode mirrors the shape tests/test_ui_root.gd uses — the
+## action match must not depend on layout mapping.
 func _press_key(code: Key) -> void:
 	var down: InputEventKey = InputEventKey.new()
 	down.keycode = code
+	down.physical_keycode = code
 	down.pressed = true
 	Input.parse_input_event(down)
 	var up: InputEventKey = InputEventKey.new()
 	up.keycode = code
+	up.physical_keycode = code
 	up.pressed = false
 	Input.parse_input_event(up)
 

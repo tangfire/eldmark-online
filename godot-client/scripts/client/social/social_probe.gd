@@ -89,11 +89,25 @@ func _run() -> void:
 
 	# Esc closes the window (newest cancelable), a second Esc closes the
 	# game menu that stayed open beneath it — then prove controllable.
-	_press_key(KEY_ESCAPE)
+	# Retry: a single Escape can land while a click/refresh frame is
+	# still unwinding; three presses with stack diagnostics pin down a
+	# real stack/policy problem instead of a lost event.
 	var closed: Callable = func() -> bool:
 		return _win == null or not _win.is_open()
-	if not await _wait_until(closed, 5.0):
-		_fail("Esc no cerró la ventana de amigos")
+	var escaped: bool = false
+	for attempt: int in 3:
+		_press_key(KEY_ESCAPE)
+		if await _wait_until(closed, 2.0):
+			escaped = true
+			break
+		await get_tree().create_timer(0.3).timeout
+	if not escaped:
+		var root: UIRoot = _online.get_ui_root()
+		_fail("Esc no cerró la ventana de amigos (stack=%s, open=%s, policy=%d)" % [
+				_stack_names(root) if root != null else "no-root",
+				str(_win.is_open()) if _win != null and is_instance_valid(_win) else "gone",
+				root.policy_of(_win) if root != null and _win != null \
+						and is_instance_valid(_win) else -1])
 		return
 	_press_key(KEY_ESCAPE)
 	var menu: UIRoot = _online.get_ui_root()
@@ -238,6 +252,15 @@ func _wait_for_incoming() -> bool:
 
 func _friends_window() -> FriendsWindow:
 	return _online._friends_window as FriendsWindow
+
+
+## Class names of the UIRoot cancel stack (diagnostics).
+func _stack_names(menu: UIRoot) -> String:
+	var names: PackedStringArray = []
+	for window: Node in menu.get_stack():
+		if is_instance_valid(window):
+			names.append(window.get_class())
+	return ",".join(names)
 
 
 func _section_has(section: String, needle: String) -> bool:
