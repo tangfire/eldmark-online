@@ -91,7 +91,7 @@ func TestWorldStepSharesGeometryPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := NewWorld(arena)
-	probe := w.SpawnPlayer("WallProbe", Vec3{16, 10.2, 5}, -math.Pi/2, 1)
+	probe := w.SpawnPlayer("WallProbe", 1, Vec3{16, 10.2, 5}, -math.Pi/2, 1)
 	id := probe.NetID
 	// The audit's east-wall route: yaw3/4 turn, FORWARD (+x at that yaw).
 	east := Input{Tick: 1, MoveY: 127, Yaw: 49152}
@@ -125,7 +125,7 @@ func TestNPCChaseBlockedByWall(t *testing.T) {
 			t.Fatal(err)
 		}
 		w := NewWorld(arena)
-		w.SpawnPlayer("Bait", Vec3{8, 10.2, 5}, 0, 1)
+		w.SpawnPlayer("Bait", 1, Vec3{8, 10.2, 5}, 0, 1)
 		chaser := w.SpawnNpc("Chaser", BanditSwordsman(), Vec3{14, 10.2, 5}, math.Pi/2, 2)
 		start := Vec3{14, 10.2, 5}
 		maxDist := 0.0
@@ -150,7 +150,7 @@ func TestNPCChaseBlockedByWall(t *testing.T) {
 			t.Fatal(err)
 		}
 		w := NewWorld(arena)
-		w.SpawnPlayer("Lure", Vec3{22, 10.2, 5}, 0, 1)
+		w.SpawnPlayer("Lure", 1, Vec3{22, 10.2, 5}, 0, 1)
 		chaser := w.SpawnNpc("WallChaser", BanditSwordsman(), Vec3{14, 10.2, 5}, -math.Pi/2, 2)
 		for tick := uint32(1); tick <= 240; tick++ {
 			w.Step(tick, map[uint16]Input{})

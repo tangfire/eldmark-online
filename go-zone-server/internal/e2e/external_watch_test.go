@@ -23,6 +23,7 @@ func externalTicket(t testing.TB, key, characterID, name, zoneID string, expires
 		ZoneID: zoneID, IssuedAt: time.Now().Unix(), ExpiresAt: expiresAt,
 		Nonce:    characterID + "-nonce-" + time.Now().Format("150405.000000000"),
 		Protocol: auth.ProtocolVersion,
+		Realm:    1, // explicit faction (M6-2A): join order assigns nothing
 	}
 	tok, err := auth.Sign(claims, []byte(key))
 	if err != nil {

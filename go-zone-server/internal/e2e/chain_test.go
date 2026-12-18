@@ -23,8 +23,20 @@ func joinAuto(t *testing.T, fx *zoneFixture, characterID, name string) (*bot, pr
 
 func joinMode(t *testing.T, fx *zoneFixture, characterID, name string, autoAck bool) (*bot, protocol.Welcome, protocol.Snapshot, uint16) {
 	t.Helper()
+	return joinModeRealm(t, fx, characterID, name, 1, autoAck)
+}
+
+// joinRealm is join with an EXPLICIT faction (M6-2A).
+func joinRealm(t *testing.T, fx *zoneFixture, characterID, name string, realm int) (*bot, protocol.Welcome, protocol.Snapshot, uint16) {
+	return joinModeRealm(t, fx, characterID, name, realm, false)
+}
+
+// joinModeRealm is joinMode with an EXPLICIT faction (M6-2A): the side no
+// longer follows the join order, so an enemy-side test states it.
+func joinModeRealm(t *testing.T, fx *zoneFixture, characterID, name string, realm int, autoAck bool) (*bot, protocol.Welcome, protocol.Snapshot, uint16) {
+	t.Helper()
 	b := newBotMode(t, fx.addr, autoAck)
-	if err := b.auth(ticket(t, characterID, name, "vado_gris", time.Now().Add(30*time.Second).Unix())); err != nil {
+	if err := b.auth(ticketRealm(t, characterID, name, "vado_gris", realm, time.Now().Add(30*time.Second).Unix())); err != nil {
 		t.Fatal(err)
 	}
 	w, err := b.waitWelcome(2 * time.Second)

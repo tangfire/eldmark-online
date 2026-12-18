@@ -143,10 +143,6 @@ type World struct {
 	fortOrder    []*FortressSite
 	respawnTable []RespawnPoint
 	score        *WarScore
-	// realmByChar assigns realms per character (join order in this slice;
-	// a reconnecting character keeps its realm) and nextRealm round-robins.
-	realmByChar map[string]int
-	nextRealm   int
 
 	// onNPCKill is the combat reward sink (nil = off): fired when a player
 	// kills an NPC; the main package maps it to the Nakama settler.
@@ -172,12 +168,11 @@ type World struct {
 // NewWorld creates an empty world.
 func NewWorld(arena Arena) *World {
 	return &World{
-		Arena:       arena,
-		NextNetID:   1,
-		entities:    make(map[uint16]*Entity),
-		history:     make(map[uint16]*entityHistory),
-		npcTokens:   make(map[uint16][]npcToken),
-		realmByChar: make(map[string]int),
+		Arena:     arena,
+		NextNetID: 1,
+		entities:  make(map[uint16]*Entity),
+		history:   make(map[uint16]*entityHistory),
+		npcTokens: make(map[uint16][]npcToken),
 	}
 }
 
@@ -205,14 +200,16 @@ func (w *World) add(e *Entity) *Entity {
 	return e
 }
 
-// SpawnPlayer adds a player body at pos facing yaw. The realm comes from the
-// per-character table (first join round-robins1..3, a reconnect keeps it).
-func (w *World) SpawnPlayer(name string, pos Vec3, yaw float64, spawnTick uint32) *Entity {
+// SpawnPlayer adds a player body at pos facing yaw with the VERIFIED realm
+// side the caller resolved from the ticket (M6-2A §1): join order has no
+// say — the same character is side-stable across zones, restarts and entry
+// order. Simulation tests pass their faction explicitly as a fixture.
+func (w *World) SpawnPlayer(name string, side int, pos Vec3, yaw float64, spawnTick uint32) *Entity {
 	id := w.NextNetID
 	w.NextNetID++
 	e := &Entity{
 		NetID: id, Type: EntityPlayer, Name: name, SpawnTick: spawnTick,
-		Side:   w.assignRealm(name),
+		Side:   side,
 		Char:   CharState{Pos: pos, Yaw: yaw, Grounded: pos.Y <= 0},
 		Combat: NewCombatState(),
 		Health: 100, MaxHealth: 100,
@@ -222,19 +219,6 @@ func (w *World) SpawnPlayer(name string, pos Vec3, yaw float64, spawnTick uint32
 	w.add(e)
 	w.emitSpawn(e)
 	return e
-}
-
-// assignRealm is the join-order realm table of this slice (the original takes
-// the realm from the account; architecture/FORTRESS_MIGRATION.md records the
-// difference).
-func (w *World) assignRealm(name string) int {
-	if r, ok := w.realmByChar[name]; ok && r != SideNeutral {
-		return r
-	}
-	w.nextRealm++
-	r := (w.nextRealm-1)%3 + 1
-	w.realmByChar[name] = r
-	return r
 }
 
 // SpawnDummy adds an immortal training dummy (still mode, neutral side).

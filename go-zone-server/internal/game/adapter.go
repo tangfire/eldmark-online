@@ -1,6 +1,7 @@
 package game
 
 import (
+	"github.com/tangfire/eldmark-online/go-zone-server/internal/auth"
 	"github.com/tangfire/tickfire/protocol"
 	"github.com/tangfire/tickfire/zone"
 )
@@ -32,11 +33,27 @@ func NewAdapter(world *World, spawns []SpawnPoint) *Adapter {
 // roster is NOT broadcast from here — JoinEvents hands it to the joining
 // session only (zone.JoinEvents capability, M6-1C §1.3).
 func (a *Adapter) Join(tick uint32, who zone.Identity) (zone.EntityID, bool) {
+	// The verifier attached the game-interpreted app-data (M6-2A §1.6):
+	// the legacy storage key and the VERIFIED realm. Every production
+	// ticket carries it since ticket pv2; without a valid realm the body
+	// cannot be placed and the join is refused (the auth path already
+	// rejected the ticket with RejectRealm before this point).
+	ad, err := auth.DecodeAppData(who.AppData)
+	if err != nil {
+		return 0, false
+	}
+	if ad.Realm < 1 || ad.Realm > 3 {
+		return 0, false
+	}
+	legacyCID := ad.LegacyCharacterID
+	if legacyCID == "" {
+		legacyCID = who.CharacterID
+	}
 	sp := a.spawns[a.spawnRound%len(a.spawns)]
 	a.spawnRound++
-	e := a.world.SpawnPlayer(who.CharacterName, sp.Pos, sp.Yaw, tick)
+	e := a.world.SpawnPlayer(who.CharacterName, int(ad.Realm), sp.Pos, sp.Yaw, tick)
 	e.UserID = who.UserID
-	e.CharacterID = who.CharacterID
+	e.CharacterID = legacyCID
 	return zone.EntityID(e.NetID), true
 }
 

@@ -20,8 +20,8 @@ func TestEntityRecordGroundedFlag(t *testing.T) {
 	w := NewWorld(arena)
 	// Two players: EntityRecords excludes the RECIPIENT, so a second body
 	// must watch the jumper to see its remote record.
-	watcher := w.SpawnPlayer("Watcher", Vec3{12, 10.2, -2}, 0, 1)
-	p := w.SpawnPlayer("Jumper", Vec3{10, 10.2, -2}, 0, 2)
+	watcher := w.SpawnPlayer("Watcher", 1, Vec3{12, 10.2, -2}, 0, 1)
+	p := w.SpawnPlayer("Jumper", 2, Vec3{10, 10.2, -2}, 0, 2)
 	id := p.NetID
 	_ = watcher
 

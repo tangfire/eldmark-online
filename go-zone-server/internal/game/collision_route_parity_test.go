@@ -220,7 +220,7 @@ func TestKeepWallsOneSided(t *testing.T) {
 	}
 	walk := func(start Vec3, yaw uint16) Vec3 {
 		w := NewWorld(arena)
-		p := w.SpawnPlayer("OneSided", start, 0, 1)
+		p := w.SpawnPlayer("OneSided", 1, start, 0, 1)
 		for tick := uint32(1); tick <= 180; tick++ {
 			w.Step(tick, map[uint16]Input{p.NetID: {Tick: tick, MoveY: 127, Yaw: yaw}})
 		}

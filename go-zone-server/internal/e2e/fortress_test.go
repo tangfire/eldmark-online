@@ -393,8 +393,8 @@ func TestFortressCaptainGuardAndNoticesThroughWire(t *testing.T) {
 // around the circle.
 func TestFortressCaptureGateAndOwnerSwitchThroughWire(t *testing.T) {
 	fx := startFortressZone(t)
-	a, _, _, _ := join(t, fx, "char-ca", "CapA") // realm1 Vardheim (first join)
-	b, _, _, _ := join(t, fx, "char-cb", "CapB") // realm2 Solmarch
+	a, _, _, _ := joinRealm(t, fx, "char-ca", "CapA", 1) // realm1 Vardheim
+	b, _, _, _ := joinRealm(t, fx, "char-cb", "CapB", 2) // realm2 Solmarch (enemy)
 	fortID := waitFortSpawn(t, a)
 	circle, radius := game.VadoFortCircle()
 	gateCenter, _ := game.VadoGate()

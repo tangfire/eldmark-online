@@ -13,6 +13,7 @@ func sampleClaims() Claims {
 		UserID: "user-1", CharacterID: "char-1", CharacterName: "Ana",
 		ZoneID: "vado_gris", IssuedAt: now.Unix(), ExpiresAt: now.Add(DefaultTTL).Unix(),
 		Nonce: "nonce-abc", Protocol: ProtocolVersion,
+		Realm: 1, CharRef: "cr_sample000000001",
 	}
 }
 
@@ -97,7 +98,7 @@ func TestNonceCacheRejectsReplay(t *testing.T) {
 // signs (nakama-server/zone_rpc_test.go holds the same vector). If either
 // side changes the claim encoding, one of the two suites fails.
 func TestGoldenVectorFromNakama(t *testing.T) {
-	const golden = "eyJ1aWQiOiJ1c2VyLTEiLCJjaWQiOiJjaGFyLTEiLCJuYW1lIjoiQW5hIiwiem9uZSI6InZhZG9fZ3JpcyIsImlhdCI6MTcwMDAwMDAwMCwiZXhwIjoxNzAwMDAwMDMwLCJuIjoiZ29sZGVuLW5vbmNlLTAwMDEiLCJwdiI6MX0.iDb3yBU2rNN3VaDp0mrtTwUVShLwMDg0clI6vnvYTuA"
+	const golden = "eyJ1aWQiOiJ1c2VyLTEiLCJjaWQiOiJjaGFyLTEiLCJuYW1lIjoiQW5hIiwiem9uZSI6InZhZG9fZ3JpcyIsImlhdCI6MTcwMDAwMDAwMCwiZXhwIjoxNzAwMDAwMDMwLCJuIjoiZ29sZGVuLW5vbmNlLTAwMDEiLCJwdiI6MiwicmwiOjEsImNyIjoiY3JfZ29sZGVudmVjdG9yMDEifQ.VOjdeqmGE10oiLAZ0n1eSSVZQNxgAPH-BdRmFXVVv_Q"
 	key := []byte("golden-ticket-key-0123456789")
 	now := time.Unix(1700000010, 0)
 	c, err := Verify(golden, key, now, "vado_gris")
@@ -105,7 +106,8 @@ func TestGoldenVectorFromNakama(t *testing.T) {
 		t.Fatalf("golden ticket rejected: %v", err)
 	}
 	if c.UserID != "user-1" || c.CharacterID != "char-1" || c.CharacterName != "Ana" ||
-		c.Nonce != "golden-nonce-0001" || c.Protocol != 1 {
+		c.Nonce != "golden-nonce-0001" || c.Protocol != 2 ||
+		c.Realm != 1 || c.CharRef != "cr_goldenvector01" {
 		t.Fatalf("claims mismatch: %+v", c)
 	}
 	// Wrong key must still fail.

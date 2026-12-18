@@ -19,7 +19,7 @@ func TestNpcSightAggroReachesCombatAndAttacks(t *testing.T) {
 	w := npcTestWorld()
 	npc := w.SpawnNpc("Bandit", BanditSwordsman(), onPlateau(0, 0), 0 /* faces -Z */, 100)
 	// Player 10 m ahead (yaw 0 forward = -Z).
-	player := w.SpawnPlayer("P1", onPlateau(0, -10), 0, 101)
+	player := w.SpawnPlayer("P1", 1, onPlateau(0, -10), 0, 101)
 
 	var alertTick, combatTick uint32
 	for tick := uint32(100); tick < 600; tick++ {
@@ -61,7 +61,7 @@ func TestNpcSightAggroReachesCombatAndAttacks(t *testing.T) {
 func TestNpcPerceptionRadiusConeAndHearing(t *testing.T) {
 	w := npcTestWorld()
 	npc := w.SpawnNpc("Bandit", BanditSwordsman(), onPlateau(0, 0), 0 /* faces -Z */, 100)
-	player := w.SpawnPlayer("P1", onPlateau(0, -5), 0, 101)
+	player := w.SpawnPlayer("P1", 1, onPlateau(0, -5), 0, 101)
 	b := npc.Npc
 	pos := npc.Char.Pos
 	yaw := npc.Char.Yaw
@@ -102,7 +102,7 @@ func TestNpcThinkCadence(t *testing.T) {
 		t.Fatalf("calm interval = %d, want %d", b.nextThinkTick-103, NpcCalmThinkInterval)
 	}
 	// Engaged: interval6 (force combat with a target in range).
-	w.SpawnPlayer("P1", onPlateau(0, -8), 0, 101)
+	w.SpawnPlayer("P1", 1, onPlateau(0, -8), 0, 101)
 	b.State = NpcCombat
 	b.Update(133, e, w)
 	if got := b.nextThinkTick - 133; got != NpcThinkIntervalTicks {
@@ -159,8 +159,8 @@ func TestNpcTokensReleased(t *testing.T) {
 func TestNpcTargetScoringStickinessAndLedger(t *testing.T) {
 	w := npcTestWorld()
 	npc := w.SpawnNpc("Bandit", BanditSwordsman(), onPlateau(0, 0), 0, 100)
-	a := w.SpawnPlayer("A", onPlateau(0, -15), 0, 101) // far
-	b := w.SpawnPlayer("B", onPlateau(0, -10), 0, 102) // nearer
+	a := w.SpawnPlayer("A", 1, onPlateau(0, -15), 0, 101) // far
+	b := w.SpawnPlayer("B", 2, onPlateau(0, -10), 0, 102) // nearer
 	brain := npc.Npc
 	pos := npc.Char.Pos
 
@@ -204,7 +204,7 @@ func TestNpcLeashReturnRegeneratedAndImmune(t *testing.T) {
 	npc := w.SpawnNpc("Bandit", BanditSwordsman(), onPlateau(0, 0), 0, 100)
 	// The player stays inside the NPC's lose radius while the NPC itself is
 	// past the leash from its post.
-	player := w.SpawnPlayer("P1", onPlateau(33, -10), 0, 101)
+	player := w.SpawnPlayer("P1", 1, onPlateau(33, -10), 0, 101)
 
 	// Force the engaged state with the player inside every radius.
 	npc.Npc.State = NpcCombat
@@ -243,7 +243,7 @@ func TestNpcLeashReturnRegeneratedAndImmune(t *testing.T) {
 func TestNpcDamagedOutsideConeEngages(t *testing.T) {
 	w := npcTestWorld()
 	npc := w.SpawnNpc("Bandit", BanditSwordsman(), onPlateau(0, 0), 0 /* faces -Z */, 100)
-	player := w.SpawnPlayer("P1", onPlateau(0, 10) /* behind */, 0, 101)
+	player := w.SpawnPlayer("P1", 1, onPlateau(0, 10) /* behind */, 0, 101)
 	// Prove sight alone would miss it.
 	if npc.Npc.scan(npc, npc.Char.Pos, npc.Char.Yaw, w) != nil {
 		t.Fatal("player must be outside perception for this test")
@@ -266,7 +266,7 @@ func TestNpcRespawnAtExactTick(t *testing.T) {
 	def := BanditSwordsman()
 	def.RespawnTicks = 60
 	npc := w.SpawnNpc("Bandit", def, onPlateau(0, 0), 0, 100)
-	player := w.SpawnPlayer("P1", onPlateau(0, -10), 0, 101)
+	player := w.SpawnPlayer("P1", 1, onPlateau(0, -10), 0, 101)
 
 	npc.Health = 1
 	w.applyHit(player, npc, LightCombo[0], 500)

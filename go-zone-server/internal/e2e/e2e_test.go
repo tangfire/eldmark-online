@@ -670,11 +670,20 @@ func itoa(i int) string {
 
 func ticket(t testing.TB, characterID, name, zoneID string, expiresAt int64) string {
 	t.Helper()
+	return ticketRealm(t, characterID, name, zoneID, 1, expiresAt)
+}
+
+// ticketRealm signs a test ticket with an EXPLICIT faction (M6-2A): join
+// order assigns nothing any more, so a test that needs the enemy side says
+// so. Realm1 is the default for every other test identity.
+func ticketRealm(t testing.TB, characterID, name, zoneID string, realm int, expiresAt int64) string {
+	t.Helper()
 	claims := auth.Claims{
 		UserID: "user-" + characterID, CharacterID: characterID, CharacterName: name,
 		ZoneID: zoneID, IssuedAt: time.Now().Unix(), ExpiresAt: expiresAt,
 		Nonce:    characterID + "-nonce-" + time.Now().Format("150405.000000000"),
 		Protocol: auth.ProtocolVersion,
+		Realm:    uint8(realm),
 	}
 	tok, err := auth.Sign(claims, testKey)
 	if err != nil {
@@ -699,6 +708,6 @@ func signNonceWithExpiry(t testing.TB, characterID, name, zoneID, nonce string, 
 	return auth.Sign(auth.Claims{
 		UserID: "user-" + characterID, CharacterID: characterID, CharacterName: name,
 		ZoneID: zoneID, IssuedAt: issued, ExpiresAt: expiresAt,
-		Nonce: nonce, Protocol: auth.ProtocolVersion,
+		Nonce: nonce, Protocol: auth.ProtocolVersion, Realm: 1,
 	}, testKey)
 }

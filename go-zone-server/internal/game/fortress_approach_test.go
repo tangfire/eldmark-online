@@ -14,7 +14,7 @@ func TestFortressApproachRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := NewWorld(arena)
-	p := w.SpawnPlayer("Approach", Vec3{19, 10.2, -2}, 0, 1)
+	p := w.SpawnPlayer("Approach", 1, Vec3{19, 10.2, -2}, 0, 1)
 	legs := []struct {
 		to   Vec3
 		yaw  uint16
