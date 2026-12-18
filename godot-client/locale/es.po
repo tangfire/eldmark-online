@@ -1364,6 +1364,11 @@ msgstr "Añadir amigo"
 
 #: scripts/client/social/friends_window.gd
 msgctxt "friends"
+msgid "Block"
+msgstr "Bloquear"
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
 msgid "Blocked"
 msgstr "Bloqueados"
 
@@ -1421,6 +1426,11 @@ msgstr "Nombre o referencia del jugador"
 msgctxt "friends"
 msgid "Player not found"
 msgstr "Jugador no encontrado"
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "Refresh"
+msgstr "Actualizar"
 
 #: scripts/client/social/friends_window.gd
 msgctxt "friends"

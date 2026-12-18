@@ -473,9 +473,16 @@ func _begin_session() -> void:
 		driver.name = "E2EDriver"
 		add_child(driver)
 		driver.begin(config, self)
-	# M6-1A manual menu probe: drives the real menus with input events
-	# (Esc → Zone switch → click), never the E2E driver.
-	if config != null and config.menu_probe and not _is_bot() \
+	# M6-2A Phase3 social probe: the friends & blocks window driven with
+	# input events (Esc → Friends → …), never the E2E driver. Takes
+	# precedence over the zone-switch probe when both flags are set.
+	if config != null and config.social_probe and not _is_bot() \
+			and get_node_or_null("SocialProbe") == null:
+		var social := SocialProbe.new()
+		social.name = "SocialProbe"
+		add_child(social)
+		social.begin(config, self)
+	elif config != null and config.menu_probe and not _is_bot() \
 			and get_node_or_null("MenuProbe") == null:
 		var probe := MenuProbe.new()
 		probe.name = "MenuProbe"

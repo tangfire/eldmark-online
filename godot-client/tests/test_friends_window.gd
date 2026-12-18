@@ -181,6 +181,23 @@ func test_find_by_reference_and_not_found() -> void:
 			"not-found result: " + _window.get_result_text())
 
 
+func test_block_from_search_result() -> void:
+	_scripts["get_profile"] = _profile_response()
+	_scripts["social_list"] = _list_response()
+	_scripts["social_find"] = {"data": {"found": true, "char_ref": REF_TOM,
+			"name": "Tom", "realm": 2}, "code": 0, "error": ""}
+	_window.open()
+	_window.set_search_text("tom")
+	_window.press_find()
+	assert_true(_window.is_block_visible(), "block button appears after a hit")
+	_window.press_block()
+	var blocks: Array = _calls_of("social_block")
+	assert_eq(blocks.size(), 1, "block sent")
+	assert_eq(str(blocks[0]["payload"].get("actor_ref", "")), REF_ANA)
+	assert_eq(str(blocks[0]["payload"].get("char_ref", "")), REF_TOM)
+	assert_eq(_calls_of("social_list").size(), 2, "list refreshed after block")
+
+
 # --- row actions -------------------------------------------------------------------
 
 func test_row_actions_call_their_rpcs() -> void:

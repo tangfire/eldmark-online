@@ -18,10 +18,12 @@ var _online: Node = null
 var rpc_hook: Callable = Callable()
 
 var _identity_label: Label = null
+var _refresh_button: Button = null
 var _name_input: LineEdit = null
 var _find_button: Button = null
 var _result_label: Label = null
 var _add_button: Button = null
+var _block_button: Button = null
 var _incoming_box: VBoxContainer = null
 var _outgoing_box: VBoxContainer = null
 var _friends_box: VBoxContainer = null
@@ -40,8 +42,19 @@ func _init() -> void:
 	L10n.bind(self, "Friends", &"", &"window_title")
 	custom_minimum_size = Vector2(520.0, 0.0)
 	var content: VBoxContainer = get_content()
+	var identity_row: HBoxContainer = HBoxContainer.new()
+	identity_row.add_theme_constant_override(&"separation", 6)
+	content.add_child(identity_row)
 	_identity_label = _dim_label("")
-	content.add_child(_identity_label)
+	_identity_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	identity_row.add_child(_identity_label)
+	# HTTP refresh on demand (§6: no socket friend events — the window
+	# re-reads its authoritative lists when the player asks).
+	_refresh_button = Button.new()
+	_refresh_button.text = L10n.t("Refresh", &"friends")
+	_refresh_button.focus_mode = Control.FOCUS_ALL
+	_refresh_button.pressed.connect(_refresh)
+	identity_row.add_child(_refresh_button)
 
 	var search_row: HBoxContainer = HBoxContainer.new()
 	search_row.add_theme_constant_override(&"separation", 6)
@@ -69,6 +82,14 @@ func _init() -> void:
 	_add_button.visible = false
 	_add_button.pressed.connect(_on_add_pressed)
 	result_row.add_child(_add_button)
+	# Blocking works from the search result too (platform.md §9.3: ignore
+	# is account-level, so it is offered for enemies as well as friends).
+	_block_button = Button.new()
+	_block_button.text = L10n.t("Block", &"friends")
+	_block_button.focus_mode = Control.FOCUS_ALL
+	_block_button.visible = false
+	_block_button.pressed.connect(_on_block_pressed)
+	result_row.add_child(_block_button)
 
 	_incoming_box = _section(content, L10n.t("Requests received", &"friends"))
 	_outgoing_box = _section(content, L10n.t("Requests sent", &"friends"))
@@ -121,8 +142,36 @@ func press_row_action(action: String, ref: String) -> void:
 	_on_row_action(action, ref)
 
 
+func get_find_button() -> Button:
+	return _find_button
+
+
+func get_add_button() -> Button:
+	return _add_button
+
+
+func get_block_button() -> Button:
+	return _block_button
+
+
+func get_name_input() -> LineEdit:
+	return _name_input
+
+
+func get_refresh_button() -> Button:
+	return _refresh_button
+
+
 func is_add_visible() -> bool:
 	return _add_button.visible
+
+
+func is_block_visible() -> bool:
+	return _block_button.visible
+
+
+func press_block() -> void:
+	_on_block_pressed()
 
 
 func open() -> void:
@@ -249,6 +298,7 @@ func _on_find_pressed() -> void:
 		_target_ref = ""
 		_target_name = ""
 		_add_button.visible = false
+		_block_button.visible = false
 		_result_label.text = L10n.t("Player not found", &"friends")
 		return
 	_target_ref = str(data.get("char_ref", ""))
@@ -256,6 +306,7 @@ func _on_find_pressed() -> void:
 	_result_label.text = "%s — %s" % [_target_name,
 			NetProtocol.realm_display_name(int(data.get("realm", NetProtocol.Realm.NONE)))]
 	_add_button.visible = true
+	_block_button.visible = true
 	_set_status("")
 
 
@@ -265,6 +316,14 @@ func _on_add_pressed() -> void:
 	var r: Dictionary = await _rpc("social_request",
 			{"actor_ref": _actor_ref, "char_ref": _target_ref})
 	_report(r, "social_request")
+
+
+func _on_block_pressed() -> void:
+	if _target_ref.is_empty() or _actor_ref.is_empty():
+		return
+	var r: Dictionary = await _rpc("social_block",
+			{"actor_ref": _actor_ref, "char_ref": _target_ref})
+	_report(r, "social_block")
 
 
 func _on_row_action(action: String, ref: String) -> void:

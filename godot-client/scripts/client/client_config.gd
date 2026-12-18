@@ -173,6 +173,11 @@ var e2e_switch_target: String = ""
 ## with input events (Esc → Zone switch → click) and writes its own report
 ## to --e2e-report. No E2E driver runs ([member e2e_role] stays empty).
 var menu_probe: bool = false
+## M6-2A Phase3 manual acceptance: run the SocialProbe, which drives the
+## friends & blocks window with input events (Esc → Friends → find → add,
+## enemy refusal, block/unblock, accept/remove) and writes its own report
+## to --e2e-report. No E2E driver runs ([member e2e_role] stays empty).
+var social_probe: bool = false
 ## Email the bot logs in with ([code]--login=<email>[/code]).
 var login: String = ""
 ## File with the bot's password ([code]--password-file=<path>[/code]): never on the command line.
@@ -291,6 +296,8 @@ static func from_args(args: PackedStringArray, exported: bool = false) -> Client
 	config.e2e_switch_target = _string_option(args, "--e2e-switch-target=")
 	if args.has("--menu-probe"):
 		config.menu_probe = true
+	if args.has("--social-probe"):
+		config.social_probe = true
 	if not config.nakama_address.is_empty():
 		config.use_go_zone = true
 		config.auto_enter = true

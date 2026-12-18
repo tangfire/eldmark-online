@@ -1361,6 +1361,11 @@ msgstr ""
 
 #: scripts/client/social/friends_window.gd
 msgctxt "friends"
+msgid "Block"
+msgstr ""
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
 msgid "Blocked"
 msgstr ""
 
@@ -1417,6 +1422,11 @@ msgstr ""
 #: scripts/client/social/friends_window.gd
 msgctxt "friends"
 msgid "Player not found"
+msgstr ""
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "Refresh"
 msgstr ""
 
 #: scripts/client/social/friends_window.gd
