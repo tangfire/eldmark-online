@@ -36,19 +36,20 @@ const chatReach = 30.0
 
 func main() {
 	var (
-		addr        = flag.String("addr", "127.0.0.1:24700", "UDP listen address")
-		zoneID      = flag.String("zone", "vado_gris", "zone id (must match the ticket claim)")
-		tickRate    = flag.Int("tickrate", 60, "simulation ticks per second")
-		ticketKey   = flag.String("ticket-key", os.Getenv("ZONE_TICKET_KEY"), "HMAC key for join tickets (env ZONE_TICKET_KEY)")
-		metrics     = flag.String("metrics", "127.0.0.1:24701", "HTTP metrics listen address (empty to disable)")
-		maxPlayers  = flag.Int("max-players", 32, "maximum concurrent sessions")
-		dummy       = flag.Bool("dummy", true, "spawn a training dummy")
-		impairRTT   = flag.Duration("impair-rtt", 0, "inject this round-trip delay (e.g. 100ms)")
-		impairJit   = flag.Duration("impair-jitter", 0, "uniform jitter added to the one-way delay (e.g. 20ms)")
-		impairLoss  = flag.Float64("impair-loss", 0, "drop probability per packet per direction [0,1)")
-		impairDup   = flag.Float64("impair-dup", 0, "duplicate probability per packet per direction [0,1)")
-		impairSeed  = flag.Int64("impair-seed", 1, "impairment RNG seed")
-		debugInputs = flag.Bool("debug-inputs", false,
+		addr         = flag.String("addr", "127.0.0.1:24700", "UDP listen address")
+		zoneID       = flag.String("zone", "vado_gris", "zone id (must match the ticket claim)")
+		tickRate     = flag.Int("tickrate", 60, "simulation ticks per second")
+		ticketKey    = flag.String("ticket-key", os.Getenv("ZONE_TICKET_KEY"), "HMAC key for join tickets (env ZONE_TICKET_KEY)")
+		metrics      = flag.String("metrics", "127.0.0.1:24701", "HTTP metrics listen address (empty to disable)")
+		presenceAddr = flag.String("presence-addr", "", "address Nakama dials for /chat_peers (defaults to -metrics; set when the listen address is not routable from Nakama, e.g.0.0.0.0 behind Docker)")
+		maxPlayers   = flag.Int("max-players", 32, "maximum concurrent sessions")
+		dummy        = flag.Bool("dummy", true, "spawn a training dummy")
+		impairRTT    = flag.Duration("impair-rtt", 0, "inject this round-trip delay (e.g. 100ms)")
+		impairJit    = flag.Duration("impair-jitter", 0, "uniform jitter added to the one-way delay (e.g. 20ms)")
+		impairLoss   = flag.Float64("impair-loss", 0, "drop probability per packet per direction [0,1)")
+		impairDup    = flag.Float64("impair-dup", 0, "duplicate probability per packet per direction [0,1)")
+		impairSeed   = flag.Int64("impair-seed", 1, "impairment RNG seed")
+		debugInputs  = flag.Bool("debug-inputs", false,
 			"log per-tick input/combat state for pressing players (E2E trace, M6-1A §4.2)")
 		npc        = flag.Bool("npc", false, "spawn the M5 courtyard bandit (NPC AI slice)")
 		npcRespawn = flag.Duration("npc-respawn", 120*time.Second,
@@ -224,11 +225,15 @@ func main() {
 		// Chat presence (M6-2B §5.1): the roster rides the heartbeat
 		// cadence from the adapter's snapshot; READY/LEAVE wake it.
 		if *metrics != "" {
-			reporter.ConfigurePresence(*metrics, adapter.CharRefs)
+			queryAddr := *presenceAddr
+			if queryAddr == "" {
+				queryAddr = *metrics
+			}
+			reporter.ConfigurePresence(queryAddr, adapter.CharRefs)
 			adapter.SetPresenceHook(func(charRef string, joined bool) {
 				reporter.Notify()
 			})
-			log.Info("chat presence enabled", "query", *metrics)
+			log.Info("chat presence enabled", "query", queryAddr)
 		}
 	}
 
