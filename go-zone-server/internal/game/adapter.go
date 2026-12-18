@@ -1,6 +1,8 @@
 package game
 
 import (
+	"sync/atomic"
+
 	"github.com/tangfire/eldmark-online/go-zone-server/internal/auth"
 	"github.com/tangfire/tickfire/protocol"
 	"github.com/tangfire/tickfire/zone"
@@ -19,6 +21,54 @@ type Adapter struct {
 	world      *World
 	spawns     []SpawnPoint
 	spawnRound int
+	// presenceHook fires on every READY (join) and LEAVE with the
+	// character's global ref — the background reporter uses it to push an
+	// immediate presence update (never in the tick's critical path: the
+	// hook must be non-blocking, M6-2B §5.1).
+	presenceHook func(charRef string, joined bool)
+	// chatSnapshot is rebuilt at the end of every Step (single writer)
+	// and read lock-free by the /chat_peers handler and the presence
+	// reporter — the ONLY way the chat side touches world state
+	// (CHAT_MIGRATION §5.3: no concurrent map access, no IO in Step).
+	chatSnapshot atomic.Pointer[ChatSnapshot]
+}
+
+// ChatPlayer is one in-world player in the published snapshot.
+type ChatPlayer struct {
+	CharRef string
+	Side    int
+	Pos     Vec3
+}
+
+// ChatSnapshot is the immutable per-tick view the chat side queries.
+type ChatSnapshot struct {
+	Tick    uint32
+	Players []ChatPlayer
+}
+
+// SetPresenceHook registers the READY/LEAVE notifier (nil disables).
+func (a *Adapter) SetPresenceHook(h func(charRef string, joined bool)) {
+	a.presenceHook = h
+}
+
+// ChatSnapshot returns the latest published snapshot (never nil after
+// the first Step; empty before it).
+func (a *Adapter) ChatSnapshot() *ChatSnapshot {
+	return a.chatSnapshot.Load()
+}
+
+// CharRefs lists the in-world players of the latest snapshot (sorted,
+// for the presence roster).
+func (a *Adapter) CharRefs() []string {
+	snap := a.chatSnapshot.Load()
+	if snap == nil {
+		return nil
+	}
+	out := make([]string, 0, len(snap.Players))
+	for _, p := range snap.Players {
+		out = append(out, p.CharRef)
+	}
+	return out
 }
 
 // NewAdapter wraps a world with a spawn table (at least one entry).
@@ -54,6 +104,12 @@ func (a *Adapter) Join(tick uint32, who zone.Identity) (zone.EntityID, bool) {
 	e := a.world.SpawnPlayer(who.CharacterName, int(ad.Realm), sp.Pos, sp.Yaw, tick)
 	e.UserID = who.UserID
 	e.CharacterID = legacyCID
+	// The GLOBAL ref (M6-2B): the verifier's session key. Presence and
+	// chat routing publish this one; settlement keeps CharacterID.
+	e.CharRef = who.CharacterID
+	if a.presenceHook != nil {
+		a.presenceHook(e.CharRef, true)
+	}
 	return zone.EntityID(e.NetID), true
 }
 
@@ -74,8 +130,14 @@ func (a *Adapter) JoinEvents(tick uint32, who zone.Identity, entity zone.EntityI
 	return out
 }
 
-// Leave despawns an entity.
+// Leave despawns an entity and reports the departure (the presence
+// record for THIS zone is dropped by the reporter's next roster; a late
+// report from an old zone can only ever remove its own zone's records —
+// CHAT_MIGRATION §5.1).
 func (a *Adapter) Leave(entity zone.EntityID, reason uint8) {
+	if e := a.world.Entity(uint16(entity)); e != nil && e.CharRef != "" && a.presenceHook != nil {
+		a.presenceHook(e.CharRef, false)
+	}
 	a.world.RemoveEntity(uint16(entity), reason)
 }
 
@@ -94,6 +156,23 @@ func (a *Adapter) Step(tick uint32, inputs map[zone.EntityID]protocol.Input, rew
 		}
 	}
 	a.world.Step(tick, converted)
+	a.publishChatSnapshot(tick)
+}
+
+// publishChatSnapshot rebuilds the immutable chat view at the end of the
+// tick (players only — CharRef is set for players alone). The slice is
+// fresh every time; readers never observe a half-updated snapshot.
+func (a *Adapter) publishChatSnapshot(tick uint32) {
+	players := make([]ChatPlayer, 0, len(a.world.entities))
+	for _, e := range a.world.entities {
+		if e.CharRef == "" {
+			continue
+		}
+		players = append(players, ChatPlayer{
+			CharRef: e.CharRef, Side: e.Side, Pos: e.Char.Pos,
+		})
+	}
+	a.chatSnapshot.Store(&ChatSnapshot{Tick: tick, Players: players})
 }
 
 // DrainEvents returns world events in wire form (Seq left for the actor).

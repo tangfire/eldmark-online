@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -27,6 +28,11 @@ import (
 	"github.com/tangfire/tickfire/transport"
 	"github.com/tangfire/tickfire/zone"
 )
+
+// chatReach is the say/zone radius in meters (social.md §2: within30 m
+// of the sender,3D, boundary inclusive). The squared comparison in
+// /chat_peers uses it.
+const chatReach = 30.0
 
 func main() {
 	var (
@@ -215,6 +221,15 @@ func main() {
 		defer reporter.Stop()
 		log.Info("zone heartbeat enabled", "zone", *zoneID, "endpoint",
 			fmt.Sprintf("%s:%d", advertiseHost, advPort), "interval", *heartbeat)
+		// Chat presence (M6-2B §5.1): the roster rides the heartbeat
+		// cadence from the adapter's snapshot; READY/LEAVE wake it.
+		if *metrics != "" {
+			reporter.ConfigurePresence(*metrics, adapter.CharRefs)
+			adapter.SetPresenceHook(func(charRef string, joined bool) {
+				reporter.Notify()
+			})
+			log.Info("chat presence enabled", "query", *metrics)
+		}
 	}
 
 	stop := make(chan struct{})
@@ -223,6 +238,69 @@ func main() {
 
 	if *metrics != "" {
 		mux := http.NewServeMux()
+		mux.HandleFunc("/chat_peers", func(w http.ResponseWriter, r *http.Request) {
+			// M6-2B §5.3: reads ONLY the published tick snapshot — never
+			// the world — so the tick loop never waits on this handler.
+			if r.Method != http.MethodPost {
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			var req struct {
+				Sender string `json:"sender_ref"`
+				TS     int64  `json:"ts"`
+				Sig    string `json:"sig"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, "bad body", http.StatusBadRequest)
+				return
+			}
+			if !control.VerifyChatPeers(req.Sender, req.TS, req.Sig, []byte(*ticketKey)) {
+				http.Error(w, "bad signature", http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			snap := adapter.ChatSnapshot()
+			if snap == nil {
+				// Nothing published yet (no tick ran): retryable, never a
+				// stale list.
+				fmt.Fprint(w, `{"tick":0,"sender_found":false,"peers":[]}`)
+				return
+			}
+			var sender *game.ChatPlayer
+			for i := range snap.Players {
+				if snap.Players[i].CharRef == req.Sender {
+					sender = &snap.Players[i]
+					break
+				}
+			}
+			if sender == nil {
+				// In-world per the presence table but not in the snapshot:
+				// a transition instant — retryable, no stale expansion.
+				fmt.Fprintf(w, `{"tick":%d,"sender_found":false,"peers":[]}`, snap.Tick)
+				return
+			}
+			// Same realm, within 30 m in 3D (inclusive boundary), the
+			// sender excluded (chat_send echoes separately).
+			peers := make([]string, 0, len(snap.Players))
+			for _, p := range snap.Players {
+				if p.CharRef == req.Sender || p.Side != sender.Side {
+					continue
+				}
+				dx := p.Pos.X - sender.Pos.X
+				dy := p.Pos.Y - sender.Pos.Y
+				dz := p.Pos.Z - sender.Pos.Z
+				if dx*dx+dy*dy+dz*dz <= chatReach*chatReach {
+					peers = append(peers, p.CharRef)
+				}
+			}
+			sort.Strings(peers)
+			out, _ := json.Marshal(struct {
+				Tick        uint32   `json:"tick"`
+				SenderFound bool     `json:"sender_found"`
+				Peers       []string `json:"peers"`
+			}{snap.Tick, true, peers})
+			w.Write(out)
+		})
 		mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
 			rep := metricsSet.Snapshot(time.Second / time.Duration(*tickRate))
 			fmt.Fprintf(w, "tickfire_zone_ticks %d\n", rep.Ticks)

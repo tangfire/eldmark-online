@@ -138,6 +138,20 @@ func InitModule(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runti
 		return err
 	}
 
+	// M6-2B realtime chat: zone presence (HMAC, server-to-server), the
+	// socket-only bind and the context probe that pins the socket
+	// contract (CHAT_MIGRATION §4.1).
+	if err := initializer.RegisterRpc(rpcIdChatPresence, rpcChatPresence(zoneCfg.TicketKey)); err != nil {
+		return err
+	}
+	if err := initializer.RegisterRpc(rpcIdChatBind, rpcChatBind(progIO, nk)); err != nil {
+		return err
+	}
+	if err := initializer.RegisterRpc(rpcIdChatProbe, rpcChatProbe()); err != nil {
+		return err
+	}
+	startChatPresenceSweeper(ctx)
+
 	if err := initializer.RegisterRpc(rpcIdFindMatch, rpcFindMatch(marshaler, unmarshaler)); err != nil {
 		return err
 	}

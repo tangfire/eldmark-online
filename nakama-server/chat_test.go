@@ -1,0 +1,276 @@
+package main
+
+// M6-2B — chat control plane unit tests: the HMAC canonicals are pinned
+// against go-zone-server/internal/control (golden vectors, both repos),
+// the presence table's late-leave/stale-report/TTL semantics, the
+// StreamSend empty-set guard, the re-bind kick, and the chat_bind RPC
+// contract (socket session context + confirmed in-world zone).
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/heroiclabs/nakama-common/runtime"
+)
+
+// --- golden vectors (MUST match go-zone-server/internal/control) ---------------
+
+func TestChatGoldenVectors(t *testing.T) {
+	key := []byte("golden-chat-key-0123456789")
+	// Unsorted input on purpose: the canonical sorts the roster.
+	got := SignChatPresence("vado_gris", "127.0.0.1:24701",
+		[]string{"cr_Bravo", "cr_Alpha"}, 1700000000, key)
+	const wantPresence = "tSVaWQ53y_FMl_I5UzEulQVOgbS-4lYcV2mPkeKWWss"
+	if got != wantPresence {
+		t.Fatalf("presence sig = %q, want %q", got, wantPresence)
+	}
+	gotPeers := SignChatPeersQuery("cr_Sender", 1700000000, key)
+	const wantPeers = "M8bi1zLY-6QAukW46y3lYaxhMBdK_FQq-iunD2Ckrds"
+	if gotPeers != wantPeers {
+		t.Fatalf("chatpeers sig = %q, want %q", gotPeers, wantPeers)
+	}
+}
+
+// --- presence table -------------------------------------------------------------
+
+func resetChatPresence(t *testing.T) {
+	t.Helper()
+	chatPresenceMu.Lock()
+	chatPresence = map[string]*chatPresenceRecord{}
+	chatPresenceMu.Unlock()
+	t.Cleanup(func() {
+		chatPresenceMu.Lock()
+		chatPresence = map[string]*chatPresenceRecord{}
+		chatPresenceMu.Unlock()
+	})
+}
+
+func TestChatPresenceTableSemantics(t *testing.T) {
+	resetChatPresence(t)
+
+	// A roster upserts its own zone's characters.
+	upsertChatPresence("vado_gris_a", "127.0.0.1:24701", []string{"cr_A", "cr_B"}, 100)
+	if rec := chatPresenceOf("cr_A"); rec == nil || rec.ZoneID != "vado_gris_a" {
+		t.Fatalf("cr_A record = %+v", rec)
+	}
+
+	// A STALE report from another zone (older ts) must not steal the record.
+	upsertChatPresence("vado_gris_b", "127.0.0.1:24703", []string{"cr_A"}, 50)
+	if rec := chatPresenceOf("cr_A"); rec == nil || rec.ZoneID != "vado_gris_a" {
+		t.Fatalf("stale report stole the record: %+v", rec)
+	}
+	// A NEWER report from another zone wins (the character really moved).
+	upsertChatPresence("vado_gris_b", "127.0.0.1:24703", []string{"cr_A"}, 200)
+	if rec := chatPresenceOf("cr_A"); rec == nil || rec.ZoneID != "vado_gris_b" {
+		t.Fatalf("newer report did not win: %+v", rec)
+	}
+
+	// A late LEAVE (roster without the character) from the OLD zone can
+	// only remove the OLD zone's records — cr_A now belongs to B.
+	upsertChatPresence("vado_gris_a", "127.0.0.1:24701", []string{"cr_B"}, 100)
+	if rec := chatPresenceOf("cr_A"); rec == nil || rec.ZoneID != "vado_gris_b" {
+		t.Fatalf("late leave from the old zone revoked the new binding: %+v", rec)
+	}
+	if rec := chatPresenceOf("cr_B"); rec == nil {
+		t.Fatal("cr_B (still in A's roster) missing")
+	}
+	// A's OWN missing character IS dropped (cr_C never in the roster —
+	// add then leave within A).
+	upsertChatPresence("vado_gris_a", "127.0.0.1:24701", []string{"cr_B", "cr_C"}, 101)
+	upsertChatPresence("vado_gris_a", "127.0.0.1:24701", []string{"cr_B"}, 102)
+	if chatPresenceOf("cr_C") != nil {
+		t.Fatal("character missing from its own zone's roster must be dropped")
+	}
+
+	// Renewal: an old record goes stale (expired) until refreshed.
+	chatPresenceMu.Lock()
+	chatPresence["cr_B"].Renewed = time.Now().Add(-chatPresenceTTL - time.Second)
+	chatPresenceMu.Unlock()
+	if chatPresenceOf("cr_B") != nil {
+		t.Fatal("expired record must not read as in-world")
+	}
+	upsertChatPresence("vado_gris_a", "127.0.0.1:24701", []string{"cr_B"}, 103)
+	if chatPresenceOf("cr_B") == nil {
+		t.Fatal("renewal must restore the record")
+	}
+}
+
+// --- stream helpers -------------------------------------------------------------
+
+type testPresence struct {
+	uid, sid, status string
+}
+
+func (p testPresence) GetHidden() bool                   { return false }
+func (p testPresence) GetPersistence() bool              { return false }
+func (p testPresence) GetUsername() string               { return "" }
+func (p testPresence) GetStatus() string                 { return p.status }
+func (p testPresence) GetReason() runtime.PresenceReason { return 0 }
+func (p testPresence) GetUserId() string                 { return p.uid }
+func (p testPresence) GetSessionId() string              { return p.sid }
+func (p testPresence) GetNodeId() string                 { return "" }
+
+type fakeStream struct {
+	members  []runtime.Presence
+	kicked   []string
+	sent     [][]runtime.Presence
+	sentData []string
+	sendErr  error
+}
+
+func (f *fakeStream) StreamUserList(mode uint8, subject, subcontext, label string, _, _ bool) ([]runtime.Presence, error) {
+	return append([]runtime.Presence(nil), f.members...), nil
+}
+
+func (f *fakeStream) StreamUserJoin(mode uint8, subject, subcontext, label, userID, sessionID string, _, _ bool, status string) (bool, error) {
+	f.members = append(f.members, testPresence{uid: userID, sid: sessionID, status: status})
+	return true, nil
+}
+
+func (f *fakeStream) StreamUserKick(mode uint8, subject, subcontext, label string, p runtime.Presence) error {
+	f.kicked = append(f.kicked, p.GetSessionId())
+	for i, m := range f.members {
+		if m.GetSessionId() == p.GetSessionId() {
+			f.members = append(f.members[:i], f.members[i+1:]...)
+			break
+		}
+	}
+	return nil
+}
+
+func (f *fakeStream) StreamSend(mode uint8, subject, subcontext, label, data string, presences []runtime.Presence, _ bool) error {
+	if f.sendErr != nil {
+		return f.sendErr
+	}
+	f.sent = append(f.sent, presences)
+	f.sentData = append(f.sentData, data)
+	return nil
+}
+
+func TestChatStreamSendNeverBroadcasts(t *testing.T) {
+	f := &fakeStream{}
+	// The framework trap: an empty presence list would mean "everyone".
+	if err := chatStreamSend(f, "hello", nil); !errors.Is(err, errChatNoRecipients) {
+		t.Fatalf("empty recipient set: %v, want errChatNoRecipients", err)
+	}
+	if len(f.sent) != 0 {
+		t.Fatal("empty list must NOT reach StreamSend")
+	}
+	target := []runtime.Presence{testPresence{sid: "s1", status: "cr_A"}}
+	if err := chatStreamSend(f, "hello", target); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.sent) != 1 || len(f.sent[0]) != 1 || f.sent[0][0].GetSessionId() != "s1" {
+		t.Fatalf("sent = %+v", f.sent)
+	}
+}
+
+func TestChatBindSessionKicksTheOldConnection(t *testing.T) {
+	f := &fakeStream{members: []runtime.Presence{
+		testPresence{uid: "u1", sid: "old-session", status: "cr_A"},
+		testPresence{uid: "u2", sid: "other-char", status: "cr_B"},
+	}}
+	if err := chatBindSession(f, "u1", "new-session", "cr_A"); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.kicked) != 1 || f.kicked[0] != "old-session" {
+		t.Fatalf("kicked = %v, want the old session only", f.kicked)
+	}
+	if len(f.members) != 2 {
+		t.Fatalf("members = %d, want2 (old replaced, other untouched)", len(f.members))
+	}
+	bound, err := chatBindingFor(f, "cr_A")
+	if err != nil || bound == nil || bound.GetSessionId() != "new-session" {
+		t.Fatalf("binding after rebind: %v %v", bound, err)
+	}
+}
+
+// --- RPC contracts ---------------------------------------------------------------
+
+func TestChatBindRPCAdmitsOnlyConfirmedInWorldSockets(t *testing.T) {
+	resetChatPresence(t)
+	store := newFakeSocialStore()
+	ana := makeChar(t, context.Background(), store, "u-ana", "char-ana", "Ana", 1)
+	fn := rpcChatBind(store, &fakeStream{})
+
+	// No socket session in the context → refused (the probe proves what
+	// Nakama actually provides; without it bind cannot be trusted).
+	ctx := context.WithValue(context.Background(), runtime.RUNTIME_CTX_USER_ID, "u-ana")
+	if _, err := fn(ctx, silentLogger{}, nil, nil,
+		`{"char_ref":"`+ana.CharRef+`","zone_id":"vado_gris_a"}`); err == nil {
+		t.Fatal("bind without a socket session must fail")
+	}
+
+	sockCtx := context.WithValue(ctx, runtime.RUNTIME_CTX_SESSION_ID, "sock-1")
+	// Not in the world yet → FAILED_PRECONDITION.
+	if _, err := fn(sockCtx, silentLogger{}, nil, nil,
+		`{"char_ref":"`+ana.CharRef+`","zone_id":"vado_gris_a"}`); err == nil {
+		t.Fatal("bind outside the world must fail")
+	}
+
+	// Confirmed by the zone's roster, but for ANOTHER zone (switch in
+	// progress) → refused; the bind payload's zone must match.
+	upsertChatPresence("vado_gris_b", "127.0.0.1:24703", []string{ana.CharRef}, time.Now().Unix())
+	if _, err := fn(sockCtx, silentLogger{}, nil, nil,
+		`{"char_ref":"`+ana.CharRef+`","zone_id":"vado_gris_a"}`); err == nil {
+		t.Fatal("bind with a mismatched zone must fail (switch unconfirmed)")
+	}
+
+	// Matching zone → ok, and the stream binding exists.
+	out, err := fn(sockCtx, silentLogger{}, nil, nil,
+		`{"char_ref":"`+ana.CharRef+`","zone_id":"vado_gris_b"}`)
+	if err != nil {
+		t.Fatalf("bind: %v", err)
+	}
+	var resp map[string]any
+	if err := json.Unmarshal([]byte(out), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp["ok"] != true {
+		t.Fatalf("bind response: %v", resp)
+	}
+}
+
+func TestChatPresenceRPCRejectsStaleAndUnsignedRosters(t *testing.T) {
+	resetChatPresence(t)
+	key := []byte("golden-chat-key-0123456789")
+	fn := rpcChatPresence(key)
+
+	sign := func(zone, addr string, refs []string, ts int64) string {
+		body, _ := json.Marshal(chatPresencePayload{
+			ZoneID: zone, QueryAddr: addr, CharRefs: refs, TS: ts,
+			Sig: SignChatPresence(zone, addr, refs, ts, key),
+		})
+		return string(body)
+	}
+	if _, err := fn(context.Background(), silentLogger{}, nil, nil,
+		sign("vado_gris_a", "127.0.0.1:24701", []string{"cr_X"}, time.Now().Unix())); err != nil {
+		t.Fatalf("valid roster: %v", err)
+	}
+	if chatPresenceOf("cr_X") == nil {
+		t.Fatal("valid roster not applied")
+	}
+	// Bad signature → UNAUTHENTICATED.
+	if _, err := fn(context.Background(), silentLogger{}, nil, nil,
+		`{"zone_id":"vado_gris_a","query_addr":"127.0.0.1:24701","char_refs":["cr_Y"],"ts":`+
+			itoaNow()+`,"sig":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`); err == nil {
+		t.Fatal("unsigned roster must fail")
+	}
+	// Stale timestamp (outside ±60 s) → refused even when signed.
+	stale := sign("vado_gris_a", "127.0.0.1:24701", []string{"cr_Z"},
+		time.Now().Unix()-int64((2*time.Minute).Seconds()))
+	if _, err := fn(context.Background(), silentLogger{}, nil, nil, stale); err == nil {
+		t.Fatal("stale roster timestamp must fail")
+	}
+	if chatPresenceOf("cr_Z") != nil {
+		t.Fatal("stale roster must not be applied")
+	}
+}
+
+func itoaNow() string {
+	b, _ := json.Marshal(time.Now().Unix())
+	return string(b)
+}

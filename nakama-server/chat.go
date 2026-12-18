@@ -1,0 +1,336 @@
+package main
+
+// M6-2B — the chat control plane on Nakama: the zone presence table
+// (in-world facts, CHAT_MIGRATION §5.1), the chat_bind contract (§4.2)
+// and the stream helpers that carry deliveries (§3: nk.StreamSend with an
+// EXPLICIT presence list — an empty list would broadcast to the whole
+// stream, which this package never does: chatStreamSend rejects it).
+//
+// The chat stream is one Nakama channel-mode stream; every bound socket
+// joins it with its char_ref as the presence STATUS, so:
+//   - the stream membership IS the online directory (disconnect cleanup
+//     is the tracker's), and a re-bind kicks the same character's older
+//     session so stale connections can never receive;
+//   - delivery targets are resolved by scanning statuses (≤64 entries,
+//     no database round-trip per recipient).
+
+import (
+	"context"
+	"crypto/hmac"
+	"database/sql"
+	"encoding/json"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/heroiclabs/nakama-common/runtime"
+)
+
+// RPC ids (registered in main.go).
+const (
+	rpcIdChatPresence = "chat_presence"
+	rpcIdChatBind     = "chat_bind"
+	rpcIdChatProbe    = "chat_probe"
+)
+
+const (
+	// chatStreamMode is the server's StreamModeChannel (its iota starts
+	// at0); proven by the minimal integration probe before business use.
+	chatStreamMode uint8 = 0
+	// The single chat stream's key (subject:subcontext:label).
+	chatStreamSubject    = "eldmark"
+	chatStreamSubcontext = ""
+	chatStreamLabel      = ""
+	// chatPresenceTTL: a character's in-world record expires without a
+	// roster renewal (zone dead / network split); roster cadence is the
+	// heartbeat's2 s, so15 s is7 missed beats of slack.
+	chatPresenceTTL  = 15 * time.Second
+	chatPresenceTick = 5 * time.Second
+	// chatBindClockSkew mirrors the control-plane ±60 s window.
+	chatBindClockSkew = 60 * time.Second
+)
+
+// errChatNoRecipients is returned instead of calling StreamSend with an
+// empty presence list (the framework would broadcast — M6-2B §1.5).
+var errChatNoRecipients = errChatError("chat: empty recipient set (refusing to broadcast)")
+
+type errChatError string
+
+func (e errChatError) Error() string { return string(e) }
+
+// hmacEqual / strconvFormatInt: small shared primitives (hmacBase64
+// already lives in quest.go; both mirror go-zone-server/internal/control).
+func hmacEqual(a, b string) bool {
+	return hmac.Equal([]byte(a), []byte(b))
+}
+
+func strconvFormatInt(v int64) string { return strconv.FormatInt(v, 10) }
+
+// --- zone presence table (in-memory) ------------------------------------------
+
+// chatPresenceRecord is one character's confirmed in-world state.
+type chatPresenceRecord struct {
+	ZoneID    string
+	QueryAddr string
+	Renewed   time.Time // last roster that carried the character
+	UpdatedAt int64     // the reporter's timestamp (stale-report ordering)
+}
+
+var (
+	chatPresenceMu sync.RWMutex
+	chatPresence   = map[string]*chatPresenceRecord{}
+)
+
+// upsertChatPresence applies one zone's full roster: its own characters
+// are (re)written — a report from a DIFFERENT zone only wins with a
+// newer timestamp — and characters that still belong to the reporter's
+// zone but vanished from its roster are dropped (a late leave from an
+// old zone can only ever remove its OWN zone's records: the record's
+// zone must match the reporter for a deletion to apply).
+func upsertChatPresence(zoneID, queryAddr string, refs []string, ts int64) {
+	now := time.Now()
+	chatPresenceMu.Lock()
+	defer chatPresenceMu.Unlock()
+	seen := make(map[string]bool, len(refs))
+	for _, ref := range refs {
+		seen[ref] = true
+		if ref == "" {
+			continue
+		}
+		rec := chatPresence[ref]
+		if rec == nil || rec.ZoneID == zoneID || ts >= rec.UpdatedAt {
+			chatPresence[ref] = &chatPresenceRecord{
+				ZoneID: zoneID, QueryAddr: queryAddr,
+				Renewed: now, UpdatedAt: ts,
+			}
+		}
+	}
+	for ref, rec := range chatPresence {
+		if rec.ZoneID == zoneID && !seen[ref] {
+			delete(chatPresence, ref)
+		}
+	}
+}
+
+// chatPresenceOf returns the FRESH in-world record for a character
+// (nil when absent or expired) — the bind/send admission check.
+func chatPresenceOf(ref string) *chatPresenceRecord {
+	chatPresenceMu.RLock()
+	defer chatPresenceMu.RUnlock()
+	rec := chatPresence[ref]
+	if rec == nil || time.Since(rec.Renewed) > chatPresenceTTL {
+		return nil
+	}
+	return rec
+}
+
+// startChatPresenceSweeper drops expired records until ctx ends.
+func startChatPresenceSweeper(ctx context.Context) {
+	go func() {
+		ticker := time.NewTicker(chatPresenceTick)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				chatPresenceMu.Lock()
+				for ref, rec := range chatPresence {
+					if time.Since(rec.Renewed) > chatPresenceTTL {
+						delete(chatPresence, ref)
+					}
+				}
+				chatPresenceMu.Unlock()
+			}
+		}
+	}()
+}
+
+// --- stream helpers -------------------------------------------------------------
+
+// chatStreamIO is the slice of NakamaModule the chat layer needs (the
+// unit tests fake exactly this).
+type chatStreamIO interface {
+	StreamUserList(mode uint8, subject, subcontext, label string, includeHidden, includeNotHidden bool) ([]runtime.Presence, error)
+	StreamUserJoin(mode uint8, subject, subcontext, label, userID, sessionID string, hidden, persistence bool, status string) (bool, error)
+	StreamUserKick(mode uint8, subject, subcontext, label string, presence runtime.Presence) error
+	StreamSend(mode uint8, subject, subcontext, label, data string, presences []runtime.Presence, reliable bool) error
+}
+
+// chatStreamSend delivers to an EXPLICIT list; an empty list is an error,
+// never a broadcast (M6-2B §1.5 / CHAT_MIGRATION §3).
+func chatStreamSend(nk chatStreamIO, data string, presences []runtime.Presence) error {
+	if len(presences) == 0 {
+		return errChatNoRecipients
+	}
+	return nk.StreamSend(chatStreamMode, chatStreamSubject, chatStreamSubcontext,
+		chatStreamLabel, data, presences, true)
+}
+
+// chatBindings lists the stream's bound sessions (status = char_ref).
+func chatBindings(nk chatStreamIO) ([]runtime.Presence, error) {
+	return nk.StreamUserList(chatStreamMode, chatStreamSubject,
+		chatStreamSubcontext, chatStreamLabel, false, true)
+}
+
+// chatBindingFor resolves ONE character's current bound session (nil
+// when the character has no live chat connection).
+func chatBindingFor(nk chatStreamIO, charRef string) (runtime.Presence, error) {
+	all, err := chatBindings(nk)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range all {
+		if p.GetStatus() == charRef {
+			return p, nil
+		}
+	}
+	return nil, nil
+}
+
+// chatBindSession joins the stream for this socket and kicks any OLDER
+// session bound to the same character (relogin/reconnect must never
+// leave a stale subscriber behind — M6-2B §0.2).
+func chatBindSession(nk chatStreamIO, userID, sessionID, charRef string) error {
+	all, err := chatBindings(nk)
+	if err != nil {
+		return err
+	}
+	for _, p := range all {
+		if p.GetStatus() == charRef && p.GetSessionId() != sessionID {
+			if err := nk.StreamUserKick(chatStreamMode, chatStreamSubject,
+				chatStreamSubcontext, chatStreamLabel, p); err != nil {
+				return err
+			}
+		}
+	}
+	_, err = nk.StreamUserJoin(chatStreamMode, chatStreamSubject,
+		chatStreamSubcontext, chatStreamLabel, userID, sessionID,
+		false, false, charRef)
+	return err
+}
+
+// --- RPC payloads ---------------------------------------------------------------
+
+// chatPresencePayload mirrors control.Presence (zone → Nakama); the
+// canonical HMAC is pinned by golden vectors in BOTH repos.
+type chatPresencePayload struct {
+	ZoneID    string   `json:"zone_id"`
+	QueryAddr string   `json:"query_addr"`
+	CharRefs  []string `json:"char_refs"`
+	TS        int64    `json:"ts"`
+	Sig       string   `json:"sig"`
+}
+
+// VerifyChatPresence mirrors control.VerifyPresence (constant-time HMAC
+// over the shared canonical). The ±60 s window is checked by the caller.
+func VerifyChatPresence(p *chatPresencePayload, key []byte) bool {
+	want := SignChatPresence(p.ZoneID, p.QueryAddr, p.CharRefs, p.TS, key)
+	return hmacEqual(want, p.Sig)
+}
+
+// SignChatPresence is the zone-side SignPresence twin — SAME canonical,
+// golden-pinned against go-zone-server/internal/control/presence.go.
+func SignChatPresence(zoneID, queryAddr string, refs []string, ts int64, key []byte) string {
+	sorted := append([]string(nil), refs...)
+	sort.Strings(sorted)
+	input := "chatpresence|" + zoneID + "|" + queryAddr + "|" +
+		strconvFormatInt(ts) + "|" + strings.Join(sorted, ",")
+	return hmacBase64(input, key)
+}
+
+// SignChatPeersQuery signs the /chat_peers call (Nakama → zone) — the
+// zone-side twin is control.SignChatPeers, golden-pinned.
+func SignChatPeersQuery(senderRef string, ts int64, key []byte) string {
+	return hmacBase64("chatpeers|"+senderRef+"|"+strconvFormatInt(ts), key)
+}
+
+// --- RPCs -----------------------------------------------------------------------
+
+// rpcChatPresence ingests a zone roster (server-to-server, HMAC).
+func rpcChatPresence(key []byte) nakamaRpcFunc {
+	return func(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runtime.NakamaModule, payload string) (string, error) {
+		var p chatPresencePayload
+		if payload != "" {
+			if err := json.Unmarshal([]byte(payload), &p); err != nil {
+				return "", errUnmarshal
+			}
+		}
+		if p.TS < time.Now().Unix()-int64(chatBindClockSkew.Seconds()) ||
+			p.TS > time.Now().Unix()+int64(chatBindClockSkew.Seconds()) {
+			return "", runtime.NewError("chat_presence: stale timestamp", 16)
+		}
+		if !VerifyChatPresence(&p, key) {
+			return "", runtime.NewError("chat_presence: bad signature", 16)
+		}
+		upsertChatPresence(p.ZoneID, p.QueryAddr, p.CharRefs, p.TS)
+		return `{"ok":true}`, nil
+	}
+}
+
+// rpcChatBind validates the caller's character against the confirmed
+// in-world presence (zone must match the bind payload — a mid-switch
+// bind is refused until the new zone's roster lands) and binds this
+// SOCKET session into the chat stream. The account comes from the
+// session context; the socket session id from the same context (the
+// minimal integration probe pins exactly what Nakama provides here).
+func rpcChatBind(io socialIO, stream chatStreamIO) nakamaRpcFunc {
+	return func(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runtime.NakamaModule, payload string) (string, error) {
+		uid, err := sessionUser(ctx)
+		if err != nil {
+			return "", err
+		}
+		sessionID, _ := ctx.Value(runtime.RUNTIME_CTX_SESSION_ID).(string)
+		if sessionID == "" {
+			// Not invoked from a realtime socket (or the context key is
+			// absent): binding is a socket-only operation.
+			return "", runtime.NewError("chat_bind requires a realtime socket session", 3)
+		}
+		req := struct {
+			CharRef string `json:"char_ref"`
+			ZoneID  string `json:"zone_id"`
+		}{}
+		if payload != "" {
+			if err := json.Unmarshal([]byte(payload), &req); err != nil {
+				return "", errUnmarshal
+			}
+		}
+		st, err := resolveOwnRef(ctx, io, uid, req.CharRef)
+		if err != nil {
+			return "", mapSocialErr(err)
+		}
+		rec := chatPresenceOf(st.CharRef)
+		if rec == nil {
+			return "", runtime.NewError("chat_bind: character is not in the world", 9)
+		}
+		if req.ZoneID != "" && rec.ZoneID != req.ZoneID {
+			// Zone switch not confirmed by the new zone's roster yet.
+			return "", runtime.NewError("chat_bind: zone not confirmed (switch in progress)", 9)
+		}
+		if err := chatBindSession(stream, uid, sessionID, st.CharRef); err != nil {
+			logger.Error("chat_bind stream: %v", err)
+			return "", runtime.NewError("chat_bind: binding failed, retry", 13)
+		}
+		out, _ := json.Marshal(map[string]any{"ok": true, "zone": rec.ZoneID})
+		return string(out), nil
+	}
+}
+
+// rpcChatProbe is the minimal integration aid (M6-2B §1.5): it echoes
+// exactly which identity keys the RPC context carries, so the socket
+// context contract is proven empirically before the business binds to
+// it. It reveals nothing the caller does not already own.
+func rpcChatProbe() nakamaRpcFunc {
+	return func(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runtime.NakamaModule, payload string) (string, error) {
+		uid, _ := ctx.Value(runtime.RUNTIME_CTX_USER_ID).(string)
+		sid, _ := ctx.Value(runtime.RUNTIME_CTX_SESSION_ID).(string)
+		out, _ := json.Marshal(map[string]any{
+			"has_user":    uid != "",
+			"has_session": sid != "",
+			"session_id":  sid,
+		})
+		return string(out), nil
+	}
+}

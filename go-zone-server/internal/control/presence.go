@@ -1,0 +1,169 @@
+package control
+
+// M6-2B §5.1 — chat presence: the zone pushes its in-world character
+// roster (global CharRefs) to Nakama's chat_presence RPC on the SAME
+// cadence as the heartbeat (renewal for free) and immediately whenever a
+// READY/LEAVE happens (Reporter.Notify from the adapter's hook).
+//
+// Nakama keeps one record per character: {zone, query_addr, renewed}.
+// Semantics that fall out of the roster shape:
+//   - a report only ever UPSERTS its own zone's characters;
+//   - characters missing from a report are dropped ONLY if they still
+//     belong to the reporter's zone — a late leave from an old zone can
+//     never revoke a newer zone's record (no generation counters needed:
+//     zone identity + per-record timestamps carry the ordering);
+//   - staleness is renewal-based (TTL sweep on the Nakama side), so a
+//     dead zone's characters expire on their own.
+//
+// The HMAC canonical is pinned by golden vectors on BOTH repos
+// (heartbeat pattern): control.PresenceSigInput vs the copy in
+// nakama-server.
+
+import (
+	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"sort"
+	"strconv"
+	"time"
+)
+
+// Presence is the signed roster payload (one zone → Nakama).
+type Presence struct {
+	ZoneID    string   `json:"zone_id"`
+	QueryAddr string   `json:"query_addr"` // where /chat_peers answers
+	CharRefs  []string `json:"char_refs"`
+	TS        int64    `json:"ts"`
+	Sig       string   `json:"sig"`
+}
+
+// PresenceSigInput is the canonical HMAC string. Golden vectors pin this
+// byte-for-byte against nakama-server's copy.
+func PresenceSigInput(zoneID, queryAddr string, refs []string, ts int64) string {
+	sorted := append([]string(nil), refs...)
+	sort.Strings(sorted)
+	return "chatpresence|" + zoneID + "|" + queryAddr + "|" +
+		strconv.FormatInt(ts, 10) + "|" + joinCommas(sorted)
+}
+
+// ChatPeersSigInput is the canonical string for the /chat_peers QUERY
+// (Nakama → zone), also golden-pinned across the two repos.
+func ChatPeersSigInput(senderRef string, ts int64) string {
+	return "chatpeers|" + senderRef + "|" + strconv.FormatInt(ts, 10)
+}
+
+// SignPresence HMACs a roster payload with the shared ticket key.
+func SignPresence(zoneID, queryAddr string, refs []string, ts int64, key []byte) string {
+	return hmacBase64(PresenceSigInput(zoneID, queryAddr, refs, ts), key)
+}
+
+// VerifyPresence checks a roster's signature in constant time.
+func VerifyPresence(p *Presence, key []byte) bool {
+	want := SignPresence(p.ZoneID, p.QueryAddr, p.CharRefs, p.TS, key)
+	return hmac.Equal([]byte(want), []byte(p.Sig))
+}
+
+// SignChatPeers / VerifyChatPeers sign and check the peer QUERY.
+func SignChatPeers(senderRef string, ts int64, key []byte) string {
+	return hmacBase64(ChatPeersSigInput(senderRef, ts), key)
+}
+
+// VerifyChatPeers checks the query signature AND the ±60 s clock window.
+func VerifyChatPeers(senderRef string, ts int64, sig string, key []byte) bool {
+	if ts < time.Now().Unix()-60 || ts > time.Now().Unix()+60 {
+		return false
+	}
+	return hmac.Equal([]byte(SignChatPeers(senderRef, ts, key)), []byte(sig))
+}
+
+// hmacBase64 is base64url (RawURLEncoding) — the SAME alphabet the
+// zone heartbeat Sign uses and the nakama-server side expects.
+func hmacBase64(input string, key []byte) string {
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(input))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func joinCommas(in []string) string {
+	if len(in) == 0 {
+		return ""
+	}
+	var buf bytes.Buffer
+	buf.WriteString(in[0])
+	for _, s := range in[1:] {
+		buf.WriteByte(',')
+		buf.WriteString(s)
+	}
+	return buf.String()
+}
+
+// --- Reporter extension ---------------------------------------------------------
+
+// ConfigurePresence arms the roster pushes: queryAddr is where Nakama
+// calls /chat_peers, roster reads the zone's latest CharRef list (the
+// adapter's snapshot — never the world directly). Call before Start.
+func (r *Reporter) ConfigurePresence(queryAddr string, roster func() []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.presenceAddr = queryAddr
+	r.presenceRoster = roster
+}
+
+// Notify triggers an IMMEDIATE presence push (READY/LEAVE events).
+// Non-blocking: a beat already queued is enough (rosters are full-state).
+func (r *Reporter) Notify() {
+	select {
+	case r.wake <- struct{}{}:
+	default:
+	}
+}
+
+// beatPresence posts the current roster (renewal + event propagation).
+func (r *Reporter) beatPresence() {
+	r.mu.Lock()
+	addr := r.presenceAddr
+	roster := r.presenceRoster
+	r.mu.Unlock()
+	if addr == "" || roster == nil {
+		return
+	}
+	refs := roster()
+	payload := Presence{
+		ZoneID:    r.hb.ZoneID,
+		QueryAddr: addr,
+		CharRefs:  refs,
+		TS:        time.Now().Unix(),
+	}
+	payload.Sig = SignPresence(payload.ZoneID, payload.QueryAddr, payload.CharRefs, payload.TS, r.key)
+	inner, err := json.Marshal(payload)
+	if err != nil {
+		r.log.Error("chat_presence marshal failed", "err", err)
+		return
+	}
+	body, err := json.Marshal(string(inner))
+	if err != nil {
+		r.log.Error("chat_presence wrap failed", "err", err)
+		return
+	}
+	status, raw, err := r.post("chat_presence", body)
+	if err != nil {
+		r.log.Debug("chat_presence failed", "err", err)
+		return
+	}
+	if status == http.StatusUnauthorized {
+		r.mu.Lock()
+		r.token = ""
+		r.mu.Unlock()
+		if status, raw, err = r.post("chat_presence", body); err != nil || status != http.StatusOK {
+			r.log.Debug("chat_presence retry failed", "status", status, "err", err)
+			return
+		}
+	} else if status != http.StatusOK {
+		r.log.Debug("chat_presence rejected", "status", status, "body", truncate(raw, 200))
+		return
+	}
+	r.log.Debug("chat_presence ok", "zone", payload.ZoneID, "chars", len(payload.CharRefs))
+}

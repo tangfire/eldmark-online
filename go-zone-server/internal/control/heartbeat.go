@@ -80,6 +80,12 @@ type Reporter struct {
 	token   string
 	stop    chan struct{}
 	running bool
+
+	// Chat presence (M6-2B §5.1): armed via ConfigurePresence; the wake
+	// channel turns READY/LEAVE events into an immediate roster push.
+	presenceAddr   string
+	presenceRoster func() []string
+	wake           chan struct{}
 }
 
 // New creates a reporter. interval <=0 defaults to2 s (the registry's
@@ -92,6 +98,7 @@ func New(nakamaHTTP, serverKey string, ticketKey []byte, zoneID, host string,
 		interval = 2 * time.Second
 	}
 	return &Reporter{
+		wake:       make(chan struct{}, 1),
 		nakamaHTTP: nakamaHTTP,
 		serverKey:  serverKey,
 		key:        ticketKey,
@@ -132,6 +139,7 @@ func (r *Reporter) Stop() {
 
 func (r *Reporter) loop(stop chan struct{}) {
 	r.beat()
+	r.beatPresence()
 	ticker := time.NewTicker(r.interval)
 	defer ticker.Stop()
 	for {
@@ -140,6 +148,13 @@ func (r *Reporter) loop(stop chan struct{}) {
 			return
 		case <-ticker.C:
 			r.beat()
+			// The roster rides the heartbeat cadence: renewal for free,
+			// full state every beat (M6-2B §5.1).
+			r.beatPresence()
+		case <-r.wake:
+			// READY/LEAVE: push the roster NOW (the heartbeat itself
+			// can wait for its ticker).
+			r.beatPresence()
 		}
 	}
 }

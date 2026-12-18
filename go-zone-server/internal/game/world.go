@@ -92,6 +92,12 @@ type Entity struct {
 	// the combat reward settler needs them to attribute kills.
 	UserID      string
 	CharacterID string
+	// CharRef is the GLOBAL character reference (M6-2A): the session key
+	// the verifier passed as Identity.CharacterID. CharacterID above stays
+	// the LEGACY storage key (settlement/quests read it unchanged);
+	// CharRef is what the chat router and online presence publish
+	// (CHAT_MIGRATION §5). Empty for NPCs.
+	CharRef string
 	// Npc is the AI brain; nil for players and the training dummy.
 	Npc *NpcBrain
 	// DamageFrom is the upstream Combatant ledger (damage received per
