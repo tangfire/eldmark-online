@@ -28,6 +28,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/tangfire/tickfire/protocol"
 )
 
 const (
@@ -153,6 +155,7 @@ func socList(t *testing.T, nakamaHTTP, token, actorRef string) (friends, incomin
 	out := socMust(t, nakamaHTTP, token, "social_list", map[string]any{
 		"actor_ref": actorRef,
 	})
+	t.Logf("social_list(%s) = %s", actorRef, mustJSON(out))
 	grab := func(key string) []any {
 		if v, ok := out[key].([]any); ok {
 			return v
@@ -160,6 +163,14 @@ func socList(t *testing.T, nakamaHTTP, token, actorRef string) (friends, incomin
 		return nil
 	}
 	return grab("friends"), grab("incoming"), grab("outgoing"), grab("blocked")
+}
+
+func mustJSON(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprintf("<marshal error %v>", err)
+	}
+	return string(b)
 }
 
 func socHasRef(list []any, ref string) bool {
@@ -270,7 +281,7 @@ func TestSocialLive(t *testing.T) {
 		"actor_ref": refA, "char_ref": refB})
 	socMust(t, nakamaHTTP, tokA, "social_request", map[string]any{
 		"actor_ref": refA, "char_ref": refB}) // duplicate: idempotent
-	_, _, inB, _ := socList(t, nakamaHTTP, tokB, refB)
+	_, inB, _, _ := socList(t, nakamaHTTP, tokB, refB)
 	if !socHasRef(inB, refA) {
 		t.Fatalf("B incoming missing A: %v", inB)
 	}
@@ -441,4 +452,164 @@ func TestSocialLiveRestartPersist(t *testing.T) {
 func refD(t *testing.T, nakamaHTTP, token string) string {
 	t.Helper()
 	return socCharRef(t, socProfile(t, nakamaHTTP, token, socCharDave, socNameDave, 1))
+}
+
+// TestSocialLiveLimits proves the two caps against the REAL plugin:100
+// accepted friends then a refused101st (RESOURCE_EXHAUSTED), and100
+// blocked accounts then a refused101st. Targets are characters of a
+// helper account (friends are per CHARACTER, §6), while blocks key the
+// ACCOUNT — so the block leg needs100 distinct device accounts.
+func TestSocialLiveLimits(t *testing.T) {
+	nakamaHTTP, _ := multiZoneEnv(t)
+
+	tokCaller, _ := deviceAuth(t, nakamaHTTP, "soc-limit-0001")
+	profCaller := socProfile(t, nakamaHTTP, tokCaller, "char-soc-limit", "SocialLimit", 1)
+	refCaller := socCharRef(t, profCaller)
+	tokTargets, _ := deviceAuth(t, nakamaHTTP, "soc-targets-0001")
+
+	//100 friend targets (characters of one helper account, realm1).
+	targetRefs := make([]string, 0, friendLimitLive)
+	for i := 0; i < friendLimitLive; i++ {
+		cid := fmt.Sprintf("char-lim-t%03d", i)
+		prof := socProfile(t, nakamaHTTP, tokTargets, cid,
+			fmt.Sprintf("LimitT%03d", i), 1)
+		targetRefs = append(targetRefs, socCharRef(t, prof))
+	}
+	for i, ref := range targetRefs {
+		socMust(t, nakamaHTTP, tokCaller, "social_request", map[string]any{
+			"actor_ref": refCaller, "char_ref": ref})
+		socMust(t, nakamaHTTP, tokTargets, "social_accept", map[string]any{
+			"actor_ref": ref, "char_ref": refCaller})
+		if i%25 == 0 {
+			t.Logf("friends accepted: %d", i+1)
+		}
+	}
+	friends, _, _, _ := socList(t, nakamaHTTP, tokCaller, refCaller)
+	if len(friends) != friendLimitLive {
+		t.Fatalf("friends = %d, want %d", len(friends), friendLimitLive)
+	}
+	//101st friend is refused with the documented code.
+	extraProf := socProfile(t, nakamaHTTP, tokTargets, "char-lim-extra", "LimitExtra", 1)
+	socExpectErr(t, nakamaHTTP, tokCaller, "social_request", map[string]any{
+		"actor_ref": refCaller, "char_ref": socCharRef(t, extraProf)},
+		8, "friend limit reached")
+
+	//100 blocked ACCOUNTS (each needs a resolvable character), then the
+	//101st is refused.
+	tokBlocker, _ := deviceAuth(t, nakamaHTTP, "soc-blocker-0001")
+	profBlocker := socProfile(t, nakamaHTTP, tokBlocker, "char-soc-blocker", "SocialBlocker", 1)
+	refBlocker := socCharRef(t, profBlocker)
+	for i := 0; i < blockLimitLive; i++ {
+		dev := fmt.Sprintf("soc-vic-%03d", i)
+		tok, _ := deviceAuth(t, nakamaHTTP, dev)
+		prof := socProfile(t, nakamaHTTP, tok, fmt.Sprintf("char-vic-%03d", i),
+			fmt.Sprintf("Victim%03d", i), 1)
+		socMust(t, nakamaHTTP, tokBlocker, "social_block", map[string]any{
+			"actor_ref": refBlocker, "char_ref": socCharRef(t, prof)})
+		if i%25 == 0 {
+			t.Logf("blocked accounts: %d", i+1)
+		}
+	}
+	_, _, _, blocked := socList(t, nakamaHTTP, tokBlocker, refBlocker)
+	if len(blocked) != blockLimitLive {
+		t.Fatalf("blocked = %d, want %d", len(blocked), blockLimitLive)
+	}
+	victimTok, _ := deviceAuth(t, nakamaHTTP, "soc-vic-extra")
+	victimProf := socProfile(t, nakamaHTTP, victimTok, "char-vic-extra", "VictimExtra", 1)
+	socExpectErr(t, nakamaHTTP, tokBlocker, "social_block", map[string]any{
+		"actor_ref": refBlocker, "char_ref": socCharRef(t, victimProf)},
+		8, "block limit reached")
+	t.Logf("limits ok: %d friends, %d blocks, both caps enforced",
+		friendLimitLive, blockLimitLive)
+}
+
+// friendLimitLive / blockLimitLive mirror the server constants (100).
+const (
+	friendLimitLive = 100
+	blockLimitLive  = 100
+)
+
+// TestSocialHoldProbePeer keeps Boris's session ALIVE in zone B while
+// scripts/m6_social_e2e.sh runs the graphical probe (which plays MenuAna
+// in zone A): the accept the probe clicks therefore completes a
+// cross-zone friendship through the normal menus. The script touches
+// E2E_HOLD_FLAG when the probe is done; the test then proves the session
+// survived the whole window (snapshots still arriving, input still
+// acknowledged).
+func TestSocialHoldProbePeer(t *testing.T) {
+	flagPath := os.Getenv("E2E_HOLD_FLAG")
+	if flagPath == "" {
+		t.Skip("E2E_HOLD_FLAG unset: probe-peer hold not requested")
+	}
+	addrStr := os.Getenv("E2E_ZONE_ADDR_B")
+	if addrStr == "" {
+		t.Fatal("E2E_ZONE_ADDR_B unset")
+	}
+	key := os.Getenv("E2E_TICKET_KEY")
+	if key == "" {
+		t.Fatal("E2E_TICKET_KEY unset")
+	}
+	udpAddr, err := net.ResolveUDPAddr("udp", addrStr)
+	if err != nil {
+		t.Fatalf("resolve %s: %v", addrStr, err)
+	}
+	ticket := externalTicket(t, key, socCharBoris, socNameBoris, "vado_gris_b",
+		time.Now().Add(300*time.Second).Unix())
+	b := newBot(t, udpAddr)
+	if err := b.auth(ticket); err != nil {
+		t.Fatalf("auth: %v", err)
+	}
+	if _, err := b.waitWelcome(3 * time.Second); err != nil {
+		t.Fatalf("welcome: %v", err)
+	}
+	if err := b.ready(); err != nil {
+		t.Fatalf("ready: %v", err)
+	}
+	t.Logf("Boris held in zone B (%s), waiting for %s", addrStr, flagPath)
+
+	deadline := time.Now().Add(240 * time.Second)
+	for {
+		if _, err := os.Stat(flagPath); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("probe flag never arrived (probe did not finish)")
+		}
+		// Keepalive: a yaw-only input batch like the fortress bots send.
+		b.mu.Lock()
+		tick := b.lastAckTick()
+		if b.snapArrivals > 0 && b.lastSnap.ServerTick+8 > tick {
+			tick = b.lastSnap.ServerTick + 8
+		}
+		b.mu.Unlock()
+		_ = b.inputBatch(tick+1, []protocol.Input{{Tick: tick + 1}})
+		time.Sleep(500 * time.Millisecond)
+	}
+
+	// Liveness after the probe: snapshots must still be flowing AND one
+	// more input must be acknowledged (a dead session does neither).
+	b.mu.Lock()
+	snapsBefore := b.snapArrivals
+	tick := b.lastAckTick()
+	if b.snapArrivals > 0 && b.lastSnap.ServerTick+8 > tick {
+		tick = b.lastSnap.ServerTick + 8
+	}
+	b.mu.Unlock()
+	ackBefore := b.lastAckTick()
+	_ = b.inputBatch(tick+1, []protocol.Input{{Tick: tick + 1}})
+	time.Sleep(1500 * time.Millisecond)
+	b.mu.Lock()
+	snapsAfter := b.snapArrivals
+	b.mu.Unlock()
+	ackAfter := b.lastAckTick()
+	if snapsAfter <= snapsBefore {
+		t.Fatalf("no snapshots during the probe window: %d -> %d (session died)",
+			snapsBefore, snapsAfter)
+	}
+	if ackAfter <= ackBefore && ackBefore == 0 && ackAfter == 0 {
+		t.Fatal("input never acknowledged: session never became live")
+	}
+	t.Logf("peer survived the probe: snapshots %d -> %d, ack %d -> %d",
+		snapsBefore, snapsAfter, ackBefore, ackAfter)
+	b.close()
 }

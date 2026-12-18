@@ -410,10 +410,26 @@ func TestBlockIsAccountLevelAndSilent(t *testing.T) {
 		t.Fatalf("re-block: %v", err)
 	}
 	// Target-blocks-caller direction: Boris's request to Ana is refused
-	// SILENTLY (generic not-found, no "blocked" wording).
+	// SILENTLY (generic not-found, no "blocked" wording)...
 	err := socialRequest(ctx, store, gate, "u-boris", boris1.CharRef, ana.CharRef)
 	if !errors.Is(err, errSocialNotFound) {
 		t.Fatalf("blocked request must be silent not-found, got %v", err)
+	}
+	// ...and leaves NO visible trace on either side: the notification the
+	// target must never receive does not exist (platform.md §9.3).
+	aListTrace, lerr := socialList(ctx, store, "u-ana", ana.CharRef)
+	if lerr != nil {
+		t.Fatal(lerr)
+	}
+	if len(aListTrace.Incoming) != 0 {
+		t.Fatalf("blocked request leaked into incoming: %+v", aListTrace.Incoming)
+	}
+	bListTrace, lerr := socialList(ctx, store, "u-boris", boris1.CharRef)
+	if lerr != nil {
+		t.Fatal(lerr)
+	}
+	if len(bListTrace.Outgoing) != 0 {
+		t.Fatalf("blocked request left an outgoing entry: %+v", bListTrace.Outgoing)
 	}
 	// Same via the OTHER character of the blocked account: the acting
 	// character differs, the blocked ACCOUNT does not.
@@ -496,6 +512,27 @@ func TestBlockKillsPendingButKeepsFriendship(t *testing.T) {
 	aList, _ = socialList(ctx, store, "u-ana", ana.CharRef)
 	if len(aList.Friends) != 1 || aList.Friends[0].Ref != boris.CharRef {
 		t.Fatalf("friendship lost on block: %+v", aList.Friends)
+	}
+}
+
+func TestSameRealmQuery(t *testing.T) {
+	ctx := context.Background()
+	store := newFakeSocialStore()
+	ana := makeChar(t, ctx, store, "u-ana", "char-ana", "Ana", 1)
+	boris := makeChar(t, ctx, store, "u-boris", "char-boris", "Boris", 1)
+	varga := makeChar(t, ctx, store, "u-varga", "char-varga", "Varga", 2)
+
+	if ok, err := sameRealm(ctx, store, ana.CharRef, boris.CharRef); err != nil || !ok {
+		t.Fatalf("same realm: ok=%v err=%v", ok, err)
+	}
+	if ok, err := sameRealm(ctx, store, ana.CharRef, varga.CharRef); err != nil || ok {
+		t.Fatalf("enemy realms must not match: ok=%v err=%v", ok, err)
+	}
+	if ok, _ := sameRealm(ctx, store, ana.CharRef, "cr_missing"); ok {
+		t.Fatal("unknown ref resolved as same-realm")
+	}
+	if ok, _ := sameRealm(ctx, store, "", boris.CharRef); ok {
+		t.Fatal("empty ref resolved as same-realm")
 	}
 }
 

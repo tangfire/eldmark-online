@@ -79,10 +79,12 @@ echo "== phase 1: live account matrix (cross-zone sessions) =="
   MULTI_ZONE_E2E=1 NAKAMA_HTTP=$NAKAMA ZONE_TICKET_KEY="$KEY" \
   E2E_TICKET_KEY="$KEY" \
   E2E_ZONE_ADDR=127.0.0.1:24700 E2E_ZONE_ADDR_B=127.0.0.1:24702 \
-  go test -count=1 -run 'TestSocialLive$' -v ./internal/e2e/) \
+  go test -count=1 -run 'TestSocialLive$|TestSocialLiveLimits$' -v ./internal/e2e/) \
   > "$RES/matrix.log" 2>&1 || { echo "MATRIX=FAIL"; tail -30 "$RES/matrix.log"; kill $ZONE_A_PID $ZONE_B_PID 2>/dev/null; exit 1; }
-grep -q -- "--- PASS: TestSocialLive" "$RES/matrix.log" || { echo "MATRIX=FAIL"; tail -30 "$RES/matrix.log"; exit 1; }
+grep -q -- "--- PASS: TestSocialLive$" "$RES/matrix.log" || { echo "MATRIX=FAIL"; tail -30 "$RES/matrix.log"; exit 1; }
+grep -q -- "--- PASS: TestSocialLiveLimits" "$RES/matrix.log" || { echo "LIMITS=FAIL"; tail -30 "$RES/matrix.log"; exit 1; }
 echo "MATRIX=PASS"
+echo "LIMITS=PASS"
 
 echo "== phase 2: restart Nakama, markers must survive =="
 docker restart template_nk_backend >/dev/null || exit 1
@@ -145,13 +147,40 @@ open(res_dir + "/arrange.json", "w").write(json.dumps(
 print("arranged: Boris -> MenuAna pending")
 PY
 
-echo "== phase 4: normal player through the friends window =="
+echo "== phase 4: hold Boris in zone B while the probe runs =="
+# The probe plays MenuAna in zone A; Boris holds a LIVE session in zone B
+# the whole time, so the accept it clicks completes a cross-zone
+# friendship through the normal menus (M6-2A §3.3).
+HOLD_FLAG="$RES/probe_done.flag"
+rm -f "$HOLD_FLAG"
+(cd "$ROOT/go-zone-server" && \
+  MULTI_ZONE_E2E=1 NAKAMA_HTTP=$NAKAMA ZONE_TICKET_KEY="$KEY" \
+  E2E_TICKET_KEY="$KEY" E2E_ZONE_ADDR_B=127.0.0.1:24702 \
+  E2E_HOLD_FLAG="$HOLD_FLAG" \
+  go test -count=1 -run 'TestSocialHoldProbePeer$' -v ./internal/e2e/) \
+  > "$RES/hold.log" 2>&1 &
+HOLD_PID=$!
+# Wait until the peer is actually IN the zone before starting the probe.
+for _i in $(seq 1 40); do
+  grep -q "Boris held in zone B" "$RES/hold.log" 2>/dev/null && break
+  kill -0 $HOLD_PID 2>/dev/null || break
+  sleep 1
+done
+grep -q "Boris held in zone B" "$RES/hold.log" 2>/dev/null || { echo "HOLD=FAIL (peer never joined)"; tail -20 "$RES/hold.log"; kill $HOLD_PID 2>/dev/null; exit 1; }
+
+echo "== phase 5: normal player through the friends window =="
 "$GODOT" --path "$CLIENT" -- --nakama=$NAKAMA --device-id=menu-ana-0001 \
   --name=MenuAna --realm=vardheim --zone=vado_gris_a \
   --social-probe --e2e-report="$RES/client/report.json" \
   --e2e-shots="$RES/client" > "$RES/client/client.log" 2>&1
 PROBE_RC=$?
 echo "probe rc=$PROBE_RC"
+touch "$HOLD_FLAG"
+wait $HOLD_PID
+HOLD_RC=$?
+echo "hold rc=$HOLD_RC"
+grep -q -- "--- PASS: TestSocialHoldProbePeer" "$RES/hold.log" || { echo "HOLD=FAIL"; tail -20 "$RES/hold.log"; exit 1; }
+echo "HOLD=PASS"
 
 curl -s http://127.0.0.1:24701/status > "$RES/zone_a_status.json" 2>/dev/null
 curl -s http://127.0.0.1:24703/status > "$RES/zone_b_status.json" 2>/dev/null
@@ -164,7 +193,7 @@ echo "== screenshots =="
 ls -1 "$RES/client"/*.png 2>/dev/null
 
 # --- acceptance gates -------------------------------------------------------
-if [ "$PROBE_RC" -eq 0 ] && \
+if [ "$PROBE_RC" -eq 0 ] && [ "$HOLD_RC" -eq 0 ] && \
   grep -q '"ok": true' "$RES/client/report.json" 2>/dev/null && \
   grep -q '"probe": "social_menu"' "$RES/client/report.json" 2>/dev/null && \
   [ -f "$RES/client/01_world.png" ] && \

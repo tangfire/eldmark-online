@@ -282,6 +282,25 @@ func resolveTargetRef(ctx context.Context, io socialIO, ref string) (string, *Ch
 	return uid, st, nil
 }
 
+// sameRealm reports whether two characters share a realm, resolving both
+// refs server-side (M6-2B whisper/party permissions reuse this; an
+// unresolvable ref is NOT same-realm). Cross-realm pairs are exactly what
+// the original kept apart (social.md §1/4).
+func sameRealm(ctx context.Context, io socialIO, refA, refB string) (bool, error) {
+	if refA == "" || refB == "" {
+		return false, nil
+	}
+	_, stA, err := resolveTargetRef(ctx, io, refA)
+	if err != nil {
+		return false, nil // unknown character: never same-realm
+	}
+	_, stB, err := resolveTargetRef(ctx, io, refB)
+	if err != nil {
+		return false, nil
+	}
+	return stA.Realm == stB.Realm && stA.Realm != 0, nil
+}
+
 // isBlocked reports whether EITHER account has blocked the other
 // (platform.md §9.3: ignore is account-dimension and silent, so both
 // directions stop invitations).
