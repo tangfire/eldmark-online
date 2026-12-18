@@ -3,6 +3,7 @@ button	✕
 button	Continuar
 button	Ajustes
 button	Cambiar de zona
+button	Amigos
 button	Atascado
 label	Canalizando: quedan 7 s. Si recibes daño, se interrumpe.
 button	Desconectar

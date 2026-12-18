@@ -55,8 +55,10 @@ func _net_ids(frame: Dictionary) -> Array:
 	return out
 
 
-func test_version_and_message_type_are_v2() -> void:
-	assert_eq(GoProtocol.VERSION, 2, "the Go wire version is v2")
+func test_version_and_message_type_are_v3() -> void:
+	# M6-2A: the wire went v2 -> v3 (SPAWN realm/self flag); the header
+	# golden and the mutual rejection below pin the new version.
+	assert_eq(GoProtocol.VERSION, 3, "the Go wire version is v3")
 	assert_eq(GoProtocol.MSG_SNAPSHOT_PART, 0x14, "the part message type")
 	assert_eq(GoProtocol.MAX_SNAPSHOT_ENTITIES, 55, "records per datagram")
 
@@ -66,10 +68,14 @@ func test_part_wire_roundtrip_and_meta_rejection() -> void:
 	var header: Dictionary = GoProtocol.read_header(b)
 	assert_false(header.is_empty(), "header parses")
 	assert_eq(int(header["type"]), GoProtocol.MSG_SNAPSHOT_PART, "header carries the part type")
-	# A v1 header must be rejected by the v2 codec.
+	# Old headers must be rejected by the current codec (v1 and v2 both
+	#互拒 v3 — PROTOCOL.md m6-2A note).
 	var v1: PackedByteArray = b.duplicate()
 	v1[2] = 1
-	assert_true(GoProtocol.read_header(v1).is_empty(), "v1 header rejected by v2")
+	assert_true(GoProtocol.read_header(v1).is_empty(), "v1 header rejected by v3")
+	var v2: PackedByteArray = b.duplicate()
+	v2[2] = 2
+	assert_true(GoProtocol.read_header(v2).is_empty(), "v2 header rejected by v3")
 	var d: Dictionary = GoProtocol.decode_snapshot_part(b)
 	assert_false(d.is_empty(), "part decodes")
 	assert_eq(int(d["server_tick"]),1200, "tick")
