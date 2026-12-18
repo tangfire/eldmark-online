@@ -81,8 +81,9 @@ echo "== phase 1: live account matrix (cross-zone sessions) =="
   E2E_ZONE_ADDR=127.0.0.1:24700 E2E_ZONE_ADDR_B=127.0.0.1:24702 \
   go test -count=1 -run 'TestSocialLive$|TestSocialLiveLimits$' -v ./internal/e2e/) \
   > "$RES/matrix.log" 2>&1 || { echo "MATRIX=FAIL"; tail -30 "$RES/matrix.log"; kill $ZONE_A_PID $ZONE_B_PID 2>/dev/null; exit 1; }
-grep -q -- "--- PASS: TestSocialLive$" "$RES/matrix.log" || { echo "MATRIX=FAIL"; tail -30 "$RES/matrix.log"; exit 1; }
-grep -q -- "--- PASS: TestSocialLiveLimits" "$RES/matrix.log" || { echo "LIMITS=FAIL"; tail -30 "$RES/matrix.log"; exit 1; }
+# "(" pins the exact test: TestSocialLive must not match the Limits name.
+grep -q -- "--- PASS: TestSocialLive (" "$RES/matrix.log" || { echo "MATRIX=FAIL"; tail -30 "$RES/matrix.log"; exit 1; }
+grep -q -- "--- PASS: TestSocialLiveLimits (" "$RES/matrix.log" || { echo "LIMITS=FAIL"; tail -30 "$RES/matrix.log"; exit 1; }
 echo "MATRIX=PASS"
 echo "LIMITS=PASS"
 
@@ -93,7 +94,7 @@ wait_healthy || exit 1
   MULTI_ZONE_E2E=1 NAKAMA_HTTP=$NAKAMA ZONE_TICKET_KEY="$KEY" \
   go test -count=1 -run 'TestSocialLiveRestartPersist$' -v ./internal/e2e/) \
   > "$RES/persist.log" 2>&1 || { echo "PERSIST=FAIL"; tail -30 "$RES/persist.log"; exit 1; }
-grep -q -- "--- PASS: TestSocialLiveRestartPersist" "$RES/persist.log" || { echo "PERSIST=FAIL"; tail -30 "$RES/persist.log"; exit 1; }
+grep -q -- "--- PASS: TestSocialLiveRestartPersist (" "$RES/persist.log" || { echo "PERSIST=FAIL"; tail -30 "$RES/persist.log"; exit 1; }
 echo "PERSIST=PASS"
 
 echo "== phase 3: arrange the probe's counterparties =="
@@ -179,7 +180,7 @@ touch "$HOLD_FLAG"
 wait $HOLD_PID
 HOLD_RC=$?
 echo "hold rc=$HOLD_RC"
-grep -q -- "--- PASS: TestSocialHoldProbePeer" "$RES/hold.log" || { echo "HOLD=FAIL"; tail -20 "$RES/hold.log"; exit 1; }
+grep -q -- "--- PASS: TestSocialHoldProbePeer (" "$RES/hold.log" || { echo "HOLD=FAIL"; tail -20 "$RES/hold.log"; exit 1; }
 echo "HOLD=PASS"
 
 curl -s http://127.0.0.1:24701/status > "$RES/zone_a_status.json" 2>/dev/null
