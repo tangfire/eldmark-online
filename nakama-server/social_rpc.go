@@ -14,6 +14,13 @@ import (
 // against the SESSION user, and all reads/writes happen server-side so
 // clients cannot forge relations. The client refreshes its lists after
 // each commit (HTTP refresh; no socket friend events — §6).
+//
+// M6-2A.1 §2 — every relation change goes through commitPairChange /
+// commitSocial: the pair, BOTH friend indexes and the pinned block lists
+// commit in one transaction with both SIDES' capacity verified against
+// the snapshot the write is based on. A capacity refusal therefore
+// touches nothing, and two pairs racing for one slot serialize on the
+// shared character index instead of both winning.
 
 const (
 	rpcIdSocialFind    = "social_find"
@@ -47,15 +54,6 @@ func mapSocialErr(err error) error {
 	default:
 		return runtime.NewError(err.Error(), 13) // INTERNAL
 	}
-}
-
-// blocksContain reads ONE account's block list (directional check).
-func blocksContain(ctx context.Context, io socialIO, ownerUID, otherUID string) (bool, error) {
-	idx, err := readBlocks(ctx, io, ownerUID)
-	if err != nil {
-		return false, err
-	}
-	return idx.has(otherUID), nil
 }
 
 // --- social_find --------------------------------------------------------------
@@ -108,7 +106,7 @@ func socialFind(ctx context.Context, io socialIO, sessionUID string, req findReq
 	return findResponse{Found: true, CharRef: st.CharRef, Name: st.Name, Realm: st.Realm}, nil
 }
 
-// --- social_request -----------------------------------------------------------
+// --- shared verification --------------------------------------------------------
 
 // refRequest identifies the acting character (actor_ref, re-resolved
 // against the session — never trusted from the payload) and the target
@@ -118,10 +116,52 @@ type refRequest struct {
 	ActorRef string `json:"actor_ref"`
 }
 
+// checkBlocks applies the direction rules against the block lists pinned
+// into the transaction: target-blocks-caller is the silent not-found,
+// caller-blocks-target the explicit "unblock first".
+func checkBlocks(blocks map[string]*blockIndex, callerUID, targetUID string) error {
+	if t := blocks[targetUID]; t != nil && t.has(callerUID) {
+		return errSocialNotFound
+	}
+	if c := blocks[callerUID]; c != nil && c.has(targetUID) {
+		return errSocialBlocked
+	}
+	return nil
+}
+
+// verifyRelation is the shared capacity + block gate for request and
+// accept (§2: BOTH sides, verified against the simulated post-state, at
+// commit time — never a stale pre-read, never a truncated list):
+//
+//   - both sides must have a free friend slot BEFORE a new relation can
+//     open (a full target refuses the request early; a full acceptor
+//     refuses the accept), and the simulated result must still fit —
+//     the reverse-request convergence adds a friend in the same way;
+//   - the caller's simulated outgoing must stay within the pending cap;
+//   - the pinned block lists are re-checked so a block that committed
+//     after our reads forces a retry that then refuses.
+func verifyRelation(callerUID, targetUID string) func(preA, postA, preB, postB *friendIndex, blocks map[string]*blockIndex) error {
+	return func(preA, postA, preB, postB *friendIndex, blocks map[string]*blockIndex) error {
+		if len(preA.Friends) >= friendLimit || len(preB.Friends) >= friendLimit {
+			return errSocialFriendLimit
+		}
+		if len(postA.Friends) > friendLimit || len(postB.Friends) > friendLimit {
+			return errSocialFriendLimit
+		}
+		if len(postA.Outgoing) > maxOutgoing || len(postB.Outgoing) > maxOutgoing {
+			return errSocialPendingCap
+		}
+		return checkBlocks(blocks, callerUID, targetUID)
+	}
+}
+
+// --- social_request -----------------------------------------------------------
+
 // socialRequest sends a friend request from the session's character to
 // the target ref: identity ownership, rate gate (social.md §5), block
 // rules (both directions), same-realm rule and the list caps are all
-// enforced BEFORE the pair record is touched.
+// enforced before the atomic pair commit (which re-verifies caps and
+// blocks against the snapshot it writes from).
 func socialRequest(ctx context.Context, io socialIO, gate *inviteGate,
 	sessionUID, actorRef, targetRef string) error {
 	me, err := resolveOwnRef(ctx, io, sessionUID, actorRef)
@@ -135,8 +175,7 @@ func socialRequest(ctx context.Context, io socialIO, gate *inviteGate,
 	if err != nil {
 		return err
 	}
-	// Block rules first: target-blocks-caller is silent, the reverse is
-	// an explicit "unblock first".
+	// Fast-path block UX (the commit pins and re-checks the same lists).
 	blocks, err := blocksContain(ctx, io, themUID, sessionUID)
 	if err != nil {
 		return err
@@ -154,41 +193,51 @@ func socialRequest(ctx context.Context, io socialIO, gate *inviteGate,
 	if me.Realm != them.Realm {
 		return errSocialRealm
 	}
-	idx, err := readFriendIndex(ctx, io, me.CharRef)
+	idxA, err := readFriendIndex(ctx, io, me.CharRef)
 	if err != nil {
 		return err
 	}
-	if entriesContain(idx.Friends, them.CharRef) || entriesContain(idx.Outgoing, them.CharRef) {
+	if entriesContain(idxA.Friends, them.CharRef) || entriesContain(idxA.Outgoing, them.CharRef) {
 		return nil // already friends / already asked: idempotent success
 	}
-	// Caps before the gate: an over-full list must say so even when the
-	// caller is also out of invitation tokens (the two share code8).
-	if len(idx.Friends) >= friendLimit {
+	// Fast refusals (both SIDES — M6-2A.1): a doomed request must not
+	// burn an invitation token. The commit re-verifies authoritatively.
+	idxB, err := readFriendIndex(ctx, io, them.CharRef)
+	if err != nil {
+		return err
+	}
+	if len(idxA.Friends) >= friendLimit || len(idxB.Friends) >= friendLimit {
 		return errSocialFriendLimit
 	}
-	if len(idx.Outgoing) >= maxOutgoing {
+	if len(idxA.Outgoing) >= maxOutgoing {
 		return errSocialPendingCap
 	}
 	// The invitation gate (social.md §5:1/2s, burst 3) charges NEW
 	// invitations only — after the idempotency check, so retries of a
-	// pending request and refusals (unknown/blocked/enemy) never burn a
-	// token; the fan-out of fresh requests is what gets paced.
+	// pending request and refusals never burn a token. Internal retries
+	// inside commitSocial happen BELOW the gate and never re-charge.
 	if gate != nil && !gate.allow(sessionUID) {
 		return errSocialRate
 	}
-	return mutatePair(ctx, io, me.CharRef, them.CharRef,
-		func(rec *pairRecord) (bool, bool, error) {
+	return commitPairChange(ctx, io, pairChangeSpec{
+		refA: me.CharRef, refB: them.CharRef,
+		sumA: summarize(me), sumB: summarize(them),
+		transition: func(rec *pairRecord) (bool, bool, error) {
 			changed, err := rec.applyRequest(me.CharRef, them.CharRef)
 			return false, changed, err
 		},
-		summarize(me), summarize(them))
+		verify:    verifyRelation(sessionUID, themUID),
+		blockUIDs: []string{sessionUID, themUID},
+	})
 }
 
 // --- social_accept ------------------------------------------------------------
 
-// socialAccept accepts the request the target sent to the caller. Block
-// checks run immediately before the write (SOCIAL_MIGRATION §6: block
-// wins the race), and a duplicate accept is an idempotent success.
+// socialAccept accepts the request the target sent to the caller. The
+// same atomic commit as socialRequest: both caps verified on the
+// simulated post-state, block lists pinned (block wins the race), and a
+// duplicate accept of an existing friendship is an idempotent success
+// even when both lists are full (§1.3).
 func socialAccept(ctx context.Context, io socialIO, sessionUID, actorRef, targetRef string) error {
 	me, err := resolveOwnRef(ctx, io, sessionUID, actorRef)
 	if err != nil {
@@ -218,12 +267,16 @@ func socialAccept(ctx context.Context, io socialIO, sessionUID, actorRef, target
 	if me.Realm != them.Realm {
 		return errSocialRealm
 	}
-	return mutatePair(ctx, io, me.CharRef, them.CharRef,
-		func(rec *pairRecord) (bool, bool, error) {
+	return commitPairChange(ctx, io, pairChangeSpec{
+		refA: me.CharRef, refB: them.CharRef,
+		sumA: summarize(me), sumB: summarize(them),
+		transition: func(rec *pairRecord) (bool, bool, error) {
 			changed, err := rec.applyAccept(me.CharRef, them.CharRef)
 			return false, changed, err
 		},
-		summarize(me), summarize(them))
+		verify:    verifyRelation(sessionUID, themUID),
+		blockUIDs: []string{sessionUID, themUID},
+	})
 }
 
 // --- social_decline / social_remove ------------------------------------------
@@ -239,16 +292,20 @@ func socialDecline(ctx context.Context, io socialIO, sessionUID, actorRef, targe
 	if err != nil {
 		return err
 	}
-	return mutatePair(ctx, io, me.CharRef, them.CharRef,
-		func(rec *pairRecord) (bool, bool, error) {
+	return commitPairChange(ctx, io, pairChangeSpec{
+		refA: me.CharRef, refB: them.CharRef,
+		sumA: summarize(me), sumB: summarize(them),
+		transition: func(rec *pairRecord) (bool, bool, error) {
 			changed, err := rec.applyDecline(me.CharRef, them.CharRef)
 			return false, changed, err
 		},
-		summarize(me), summarize(them))
+	})
 }
 
 // socialRemove deletes the whole relation: friendship, my outgoing
 // request, or an incoming request (idempotent when nothing is there).
+// Removal never capacity-checks — over-limit data converges one step at
+// a time (§2), and the tombstone commits with both indexes atomically.
 func socialRemove(ctx context.Context, io socialIO, sessionUID, actorRef, targetRef string) error {
 	me, err := resolveOwnRef(ctx, io, sessionUID, actorRef)
 	if err != nil {
@@ -258,15 +315,17 @@ func socialRemove(ctx context.Context, io socialIO, sessionUID, actorRef, target
 	if err != nil {
 		return err
 	}
-	return mutatePair(ctx, io, me.CharRef, them.CharRef,
-		func(rec *pairRecord) (bool, bool, error) {
+	return commitPairChange(ctx, io, pairChangeSpec{
+		refA: me.CharRef, refB: them.CharRef,
+		sumA: summarize(me), sumB: summarize(them),
+		transition: func(rec *pairRecord) (bool, bool, error) {
 			changed, err := rec.applyRemove(me.CharRef, them.CharRef)
 			if err != nil || !changed {
 				return false, changed, err
 			}
-			return true, true, nil // remove = delete the record
+			return true, true, nil // remove = tombstone the record
 		},
-		summarize(me), summarize(them))
+	})
 }
 
 // --- social_list ---------------------------------------------------------------
@@ -278,11 +337,14 @@ type listResponse struct {
 	Friends  []friendEntry `json:"friends"`
 	Incoming []friendEntry `json:"incoming"`
 	Outgoing []friendEntry `json:"outgoing"`
-	Blocked  []blockEntry  `json:"blocked"`
+	Blocked  []blockView   `json:"blocked"`
 }
 
 // socialList returns the authoritative lists for the window (the client
-// re-reads after every commit — HTTP refresh, §6).
+// re-reads after every commit — HTTP refresh, §6). The blocked list is
+// the PUBLIC view (§3): ref + name only, the internal account id never
+// leaves the server. Lists are returned in full — never truncated to
+// the cap (over-limit legacy data must stay readable, §20).
 func socialList(ctx context.Context, io socialIO, sessionUID, actorRef string) (listResponse, error) {
 	me, err := resolveOwnRef(ctx, io, sessionUID, actorRef)
 	if err != nil {
@@ -299,7 +361,10 @@ func socialList(ctx context.Context, io socialIO, sessionUID, actorRef string) (
 	out := listResponse{
 		CharRef: me.CharRef, Name: me.Name, Realm: me.Realm,
 		Friends: idx.Friends, Incoming: idx.Incoming, Outgoing: idx.Outgoing,
-		Blocked: blocks.Blocked,
+		Blocked: make([]blockView, 0, len(blocks.Blocked)),
+	}
+	for _, b := range blocks.Blocked {
+		out.Blocked = append(out.Blocked, blockView{Ref: b.Ref, Name: b.Name})
 	}
 	if out.Friends == nil {
 		out.Friends = []friendEntry{}
@@ -310,19 +375,19 @@ func socialList(ctx context.Context, io socialIO, sessionUID, actorRef string) (
 	if out.Outgoing == nil {
 		out.Outgoing = []friendEntry{}
 	}
-	if out.Blocked == nil {
-		out.Blocked = []blockEntry{}
-	}
 	return out, nil
 }
 
 // --- social_block / social_unblock ---------------------------------------------
 
-// socialBlock blocks the target's ACCOUNT (platform.md §9.3): the block
-// list is written FIRST so a racing accept observes it (block wins), then
-// the pending request between the two given characters is cleared.
-// Existing friendships survive a block — the block only silences future
-// contact (is_blocked governs M6-2B filtering).
+// socialBlock blocks the target's ACCOUNT (platform.md §9.3). One
+// transaction carries the block-list write and — when a pending
+// relation exists — its tombstone; an existing accepted friendship is
+// left alone (blocks silence, they do not dissolve). The pair's version
+// participates in the transaction, so an accept racing from the other
+// side either lands first (block retries, sees accepted, keeps it) or
+// is refused by the block lists the accept pinned (§2 ordering: once a
+// block commits, no new request or accept can).
 func socialBlock(ctx context.Context, io socialIO, sessionUID, actorRef, targetRef string) error {
 	me, err := resolveOwnRef(ctx, io, sessionUID, actorRef)
 	if err != nil {
@@ -335,47 +400,92 @@ func socialBlock(ctx context.Context, io socialIO, sessionUID, actorRef, targetR
 	if err != nil {
 		return err
 	}
-	blocks, err := readBlocks(ctx, io, sessionUID)
-	if err != nil {
-		return err
+	// The indexes participate in the snapshot too: the pending-kill
+	// projection below reads them from here (an absent key would read as
+	// an empty index and silently skip the write).
+	keys := []string{
+		blockIndexKey(sessionUID),
+		friendIndexKey(me.CharRef),
+		friendIndexKey(them.CharRef),
+		pairKey(me.CharRef, them.CharRef),
 	}
-	if blocks.has(themUID) {
-		return nil // idempotent
-	}
-	if len(blocks.Blocked) >= blockLimit {
-		return errSocialBlockLimit
-	}
-	entry := blockEntry{UserID: themUID, Ref: them.CharRef, Name: them.Name}
-	if err := mutateSocial(ctx, io, blockIndexKey(sessionUID),
-		func(raw string, found bool) (string, bool, bool, error) {
-			idx := &blockIndex{}
-			if found {
-				if err := json.Unmarshal([]byte(raw), idx); err != nil {
-					return "", false, false, errUnmarshal
+	return commitSocial(ctx, io, keys, func(snap *socialSnapshot) ([]socialWrite, error) {
+		listRead := snap.get(blockIndexKey(sessionUID))
+		list, err := parseBlockIndex(listRead)
+		if err != nil {
+			return nil, err
+		}
+		if list.has(themUID) {
+			return nil, nil // idempotent
+		}
+		if len(list.Blocked) >= blockLimit {
+			return nil, errSocialBlockLimit
+		}
+		list.Blocked = append(list.Blocked,
+			blockEntry{UserID: themUID, Ref: them.CharRef, Name: them.Name})
+		listValue, err := jsonBytes(list)
+		if err != nil {
+			return nil, err
+		}
+		writes := []socialWrite{{Key: blockIndexKey(sessionUID),
+			Value: listValue, Version: writeVersion(listRead)}}
+
+		// Kill a pending relation in the SAME transaction — pair
+		// tombstone AND both index projections, so no ghost pending can
+		// survive the block (accepted friendships are left alone; an
+		// absent pair needs no write — a racing accept pins our block
+		// list and will be retried into refusal).
+		pairRead := snap.get(pairKey(me.CharRef, them.CharRef))
+		if pairRead.Found {
+			rec := &pairRecord{}
+			if err := json.Unmarshal([]byte(pairRead.Raw), rec); err != nil {
+				return nil, errUnmarshal
+			}
+			if len(rec.Req) > 0 && !rec.Accepted {
+				tombstone, err := pairWriteValue(rec, true)
+				if err != nil {
+					return nil, err
+				}
+				writes = append(writes, socialWrite{Key: pairKey(me.CharRef, them.CharRef),
+					Value: tombstone, Version: writeVersion(pairRead)})
+
+				// Project the killed relation out of both indexes (the
+				// tombstone's relation state is EMPTY).
+				preA, err := parseFriendIndex(snap.get(friendIndexKey(me.CharRef)))
+				if err != nil {
+					return nil, err
+				}
+				preB, err := parseFriendIndex(snap.get(friendIndexKey(them.CharRef)))
+				if err != nil {
+					return nil, err
+				}
+				postA, postB := preA.clone(), preB.clone()
+				if _, err := postA.projectPair(&pairRecord{}, summarize(me), summarize(them)); err != nil {
+					return nil, err
+				}
+				if _, err := postB.projectPair(&pairRecord{}, summarize(them), summarize(me)); err != nil {
+					return nil, err
+				}
+				if !friendIndexEqual(*preA, *postA) {
+					out, err := jsonBytes(postA)
+					if err != nil {
+						return nil, err
+					}
+					writes = append(writes, socialWrite{Key: friendIndexKey(me.CharRef),
+						Value: out, Version: writeVersion(snap.get(friendIndexKey(me.CharRef)))})
+				}
+				if !friendIndexEqual(*preB, *postB) {
+					out, err := jsonBytes(postB)
+					if err != nil {
+						return nil, err
+					}
+					writes = append(writes, socialWrite{Key: friendIndexKey(them.CharRef),
+						Value: out, Version: writeVersion(snap.get(friendIndexKey(them.CharRef)))})
 				}
 			}
-			if idx.has(themUID) {
-				return "", false, false, nil // racer already added it
-			}
-			if len(idx.Blocked) >= blockLimit {
-				return "", false, false, errSocialBlockLimit
-			}
-			idx.Blocked = append(idx.Blocked, entry)
-			out, mErr := jsonBytes(idx)
-			return out, false, true, mErr
-		}); err != nil {
-		return err
-	}
-	// Clear the pending request between these two characters (accepted
-	// friendships are left alone — see doc comment).
-	return mutatePair(ctx, io, me.CharRef, them.CharRef,
-		func(rec *pairRecord) (bool, bool, error) {
-			if rec.Accepted || len(rec.Req) == 0 {
-				return false, false, nil
-			}
-			return true, true, nil
-		},
-		summarize(me), summarize(them))
+		}
+		return writes, nil
+	})
 }
 
 // socialUnblock removes the target account from the caller's block list.
@@ -387,20 +497,25 @@ func socialUnblock(ctx context.Context, io socialIO, sessionUID, actorRef, targe
 	if err != nil {
 		return err
 	}
-	return mutateSocial(ctx, io, blockIndexKey(sessionUID),
-		func(raw string, found bool) (string, bool, bool, error) {
-			if !found {
-				return "", false, false, errSocialNotBlocked
+	return commitSocial(ctx, io, []string{blockIndexKey(sessionUID)},
+		func(snap *socialSnapshot) ([]socialWrite, error) {
+			read := snap.get(blockIndexKey(sessionUID))
+			if !read.Found {
+				return nil, errSocialNotBlocked
 			}
 			idx := &blockIndex{}
-			if err := json.Unmarshal([]byte(raw), idx); err != nil {
-				return "", false, false, errUnmarshal
+			if err := json.Unmarshal([]byte(read.Raw), idx); err != nil {
+				return nil, errUnmarshal
 			}
 			if !idx.remove(themUID) {
-				return "", false, false, errSocialNotBlocked
+				return nil, errSocialNotBlocked
 			}
-			out, mErr := jsonBytes(idx)
-			return out, false, true, mErr
+			out, err := jsonBytes(idx)
+			if err != nil {
+				return nil, err
+			}
+			return []socialWrite{{Key: blockIndexKey(sessionUID),
+				Value: out, Version: writeVersion(read)}}, nil
 		})
 }
 

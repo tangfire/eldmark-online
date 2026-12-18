@@ -215,27 +215,37 @@ func TestConcurrentLastSlotAcceptsExactlyOne(t *testing.T) {
 		if b+c != friendLimit {
 			t.Fatalf("round %d: B(%d)+C(%d) = %d, want %d", round, b, c, b+c, friendLimit)
 		}
-		// No one-way friend: every accepted edge is symmetric, and the
-		// loser's request stays as a revocable pending on both sides.
+		// No one-way friend: every accepted edge is symmetric. The
+		// WINNER's request graduated into the friendship; the LOSER's
+		// pending stays revocable on both sides (§1.1).
 		assertSymmetric(t, ctx, store, owner.CharRef)
 		aIdx, err := readFriendIndex(ctx, store, owner.CharRef)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !entriesContain(aIdx.Incoming, boris.CharRef) || !entriesContain(aIdx.Incoming, cyra.CharRef) {
-			t.Fatalf("round %d: A incoming = %+v, both pendings must survive", round, aIdx.Incoming)
+		friendsB := entriesContain(aIdx.Friends, boris.CharRef)
+		friendsC := entriesContain(aIdx.Friends, cyra.CharRef)
+		if friendsB == friendsC {
+			t.Fatalf("round %d: exactly one of B/C must be the friend (B=%v C=%v)", round, friendsB, friendsC)
+		}
+		pendingB := entriesContain(aIdx.Incoming, boris.CharRef)
+		pendingC := entriesContain(aIdx.Incoming, cyra.CharRef)
+		if pendingB == pendingC {
+			t.Fatalf("round %d: exactly one loser pending must remain (B=%v C=%v)", round, pendingB, pendingC)
 		}
 		for _, p := range []struct {
-			uid   string
-			ref   string
-			count int
-		}{{"u-b", boris.CharRef, b}, {"u-c", cyra.CharRef, c}} {
+			ref string
+			won bool
+		}{{boris.CharRef, friendsB}, {cyra.CharRef, friendsC}} {
 			idx, err := readFriendIndex(ctx, store, p.ref)
 			if err != nil {
 				t.Fatal(err)
 			}
-			// The one that did NOT gain the slot keeps its outgoing.
-			if p.count == friendLimit-1 && !entriesContain(idx.Outgoing, owner.CharRef) {
+			if p.won {
+				if !entriesContain(idx.Friends, owner.CharRef) {
+					t.Fatalf("round %d: winner's own index missing the friend: %+v", round, idx.Friends)
+				}
+			} else if !entriesContain(idx.Outgoing, owner.CharRef) {
 				t.Fatalf("round %d: loser outgoing lost: %+v", round, idx.Outgoing)
 			}
 		}
@@ -436,8 +446,10 @@ func TestFriendCapacityEdgeScenarios(t *testing.T) {
 				if acceptErr == nil {
 					t.Fatalf("round %d: accept succeeded after the block", round)
 				}
-				if !errors.Is(acceptErr, errSocialBlocked) && !errors.Is(acceptErr, errSocialNotFound) {
-					t.Fatalf("round %d: accept error = %v, want blocked/notfound", round, acceptErr)
+				if !errors.Is(acceptErr, errSocialBlocked) &&
+					!errors.Is(acceptErr, errSocialNotFound) &&
+					!errors.Is(acceptErr, errSocialNotPending) {
+					t.Fatalf("round %d: accept error = %v, want blocked/notfound/notpending", round, acceptErr)
 				}
 				aIdx, err := readFriendIndex(ctx, store, owner.CharRef)
 				if err != nil {
@@ -448,6 +460,53 @@ func TestFriendCapacityEdgeScenarios(t *testing.T) {
 				}
 			default:
 				t.Fatalf("round %d: illegal state A=%d B=%d (accept=%v)", round, aCount, bCount, acceptErr)
+			}
+		}
+	})
+
+	t.Run("concurrent remove and accept settle with no relation", func(t *testing.T) {
+		// Whichever order wins, BOTH operations completing must leave no
+		// relation at all: remove-then-accept → notpending refusal;
+		// accept-then-remove → the friendship is deleted. Never a
+		// half-state (one-way friend, ghost pending).
+		for round := 0; round < 20; round++ {
+			ctx := context.Background()
+			store := newFakeSocialStore()
+			owner := makeChar(t, ctx, store, "u-a", "char-a", "A", 1)
+			boris := makeChar(t, ctx, store, "u-b", "char-b", "B", 1)
+			if err := socialRequest(ctx, store, nil, "u-b", boris.CharRef, owner.CharRef); err != nil {
+				t.Fatal(err)
+			}
+			start := make(chan struct{})
+			errs := make(chan error, 2)
+			go func() {
+				<-start
+				errs <- socialRemove(ctx, store, "u-a", owner.CharRef, boris.CharRef)
+			}()
+			go func() {
+				<-start
+				errs <- socialAccept(ctx, store, "u-a", owner.CharRef, boris.CharRef)
+			}()
+			close(start)
+			removeErr, acceptErr := <-errs, <-errs
+			if removeErr != nil {
+				t.Fatalf("round %d: remove: %v", round, removeErr)
+			}
+			if acceptErr != nil && !errors.Is(acceptErr, errSocialNotPending) {
+				t.Fatalf("round %d: accept: %v", round, acceptErr)
+			}
+			if a := friendCount(t, ctx, store, owner.CharRef); a != 0 {
+				t.Fatalf("round %d: A friends = %d, want 0", round, a)
+			}
+			if b := friendCount(t, ctx, store, boris.CharRef); b != 0 {
+				t.Fatalf("round %d: B friends = %d, want 0", round, b)
+			}
+			aIdx, err := readFriendIndex(ctx, store, owner.CharRef)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(aIdx.Incoming) != 0 || len(aIdx.Outgoing) != 0 || len(aIdx.Friends) != 0 {
+				t.Fatalf("round %d: leftover state: %+v", round, aIdx)
 			}
 		}
 	})

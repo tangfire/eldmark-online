@@ -3,19 +3,41 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"sort"
+	"strings"
 
 	"github.com/heroiclabs/nakama-common/runtime"
 )
 
-// M6-2A §6 storage: all social records live in the SAME "eldmark"
-// collection as characters (keys prefixed `social:`), system-owned and
-// client-invisible. The pair record is truth; the per-ref friend indexes
-// and the account block list are read models maintained beside it.
+// M6-2A.1 §2 — one write path for every social mutation. Nakama runs a
+// batched StorageWrite in a SINGLE transaction (server/core_storage.go:
+// StorageWriteObjects → ExecuteInTxPgx) with per-object version CAS, so
+// pair + both friend indexes + the pinned block lists commit all-or-
+// nothing: a capacity refusal, a version conflict or a mid-batch fault
+// can never leave a one-way friend or a stale projection behind.
 //
-// Writes follow read-modify-write CAS (mutateSocial): the version from
-// the read when the record exists, "*" (Nakama's if-not-exists sentinel)
-// when it does not — so a concurrent create is REJECTED and retried,
-// never silently overwritten (which would lose a racing request).
+// OCC discipline: every attempt re-reads the ENTIRE key set (fixed,
+// sorted order), simulates the transition and both projections in
+// memory, verifies the caps and block state against that snapshot, then
+// commits with the read versions ("*" = conditional create). A rejected
+// version re-reads everything and recomputes — the last-slot race is
+// serialized on the shared character index itself, and a stale pair read
+// can no longer commit its own indexes (the pair's version lives in the
+// same transaction — the old projection-drift window is structurally
+// gone).
+//
+// Removal writes a tombstone pair record ({"rev":N}) instead of a
+// delete, so one transaction can carry the whole change; readers treat a
+// missing record and a tombstone identically (old data stays valid —
+// §2 "兼容旧的缺失记录").
+
+// socialWrite is one conditional write in a batch.
+type socialWrite struct {
+	Key     string
+	Value   string
+	Version string // read version for CAS, "*" for conditional create
+}
 
 // socialIO is the storage surface the social layer needs: characters and
 // the charref/name indexes (for identity resolution) plus the social
@@ -23,13 +45,9 @@ import (
 type socialIO interface {
 	storageIO
 	ReadSocial(ctx context.Context, key string) (value string, version string, found bool, err error)
-	// WriteSocial passes version through: "*" is a conditional create
-	// (fails when the record exists), a non-empty version is a
-	// compare-and-swap update, "" is last-write-wins (unused here).
-	WriteSocial(ctx context.Context, key, value, version string) error
-	// DeleteSocial with version "" deletes unconditionally; non-empty is
-	// a compare-and-swap delete.
-	DeleteSocial(ctx context.Context, key, version string) error
+	// WriteSocialBatch commits every write in ONE transaction: a version
+	// rejection anywhere rolls the whole batch back.
+	WriteSocialBatch(ctx context.Context, writes []socialWrite) error
 }
 
 // ReadSocial loads one social record (owner-less system object).
@@ -47,26 +65,30 @@ func (s *nkStorage) ReadSocial(ctx context.Context, key string) (string, string,
 	return objects[0].GetValue(), objects[0].GetVersion(), true, nil
 }
 
-func (s *nkStorage) WriteSocial(ctx context.Context, key, value, version string) error {
-	_, err := s.nk.StorageWrite(ctx, []*runtime.StorageWrite{{
-		Collection:      collectionCharacters,
-		Key:             key,
-		PermissionRead:  0,
-		PermissionWrite: 0,
-		Value:           value,
-		Version:         version,
-		UserID:          "", // system-owned
-	}})
+// WriteSocialBatch maps the batch onto Nakama's transactional write.
+func (s *nkStorage) WriteSocialBatch(ctx context.Context, writes []socialWrite) error {
+	if len(writes) == 0 {
+		return nil
+	}
+	// Fixed order inside the transaction as well (deadlock avoidance if
+	// the backend locks rows as it applies them).
+	sorted := make([]socialWrite, len(writes))
+	copy(sorted, writes)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Key < sorted[j].Key })
+	objs := make([]*runtime.StorageWrite, 0, len(sorted))
+	for _, w := range sorted {
+		objs = append(objs, &runtime.StorageWrite{
+			Collection:      collectionCharacters,
+			Key:             w.Key,
+			PermissionRead:  0,
+			PermissionWrite: 0,
+			Value:           w.Value,
+			Version:         w.Version,
+			UserID:          "", // system-owned
+		})
+	}
+	_, err := s.nk.StorageWrite(ctx, objs)
 	return err
-}
-
-func (s *nkStorage) DeleteSocial(ctx context.Context, key, version string) error {
-	return s.nk.StorageDelete(ctx, []*runtime.StorageDelete{{
-		Collection: collectionCharacters,
-		Key:        key,
-		Version:    version,
-		UserID:     "",
-	}})
 }
 
 // nameIndexRecord is what the charname index stores. Nakama REQUIRES
@@ -116,147 +138,254 @@ func (s *nkStorage) ReadNameIndex(ctx context.Context, lowerName string) (string
 	return rec.Ref, true, nil
 }
 
-// mutateSocial runs one read-modify-write loop over a social record. apply
-// receives the raw JSON ("" when absent) and returns the new value,
-// whether the record must be deleted, whether anything changed, and a
-// domain error. changed=false ends successfully (the state already
-// satisfies the intent). Writes are atomic compare-and-swap: the version
-// from the read when the record exists, "*" (Nakama's if-not-exists
-// sentinel — a concurrent create is rejected, not overwritten) when it
-// does not. A rejected write retries with a fresh read; socialAttempts
-// bounds the loop.
-func mutateSocial(ctx context.Context, io socialIO, key string,
-	apply func(raw string, found bool) (out string, del bool, changed bool, err error)) error {
+// isVersionConflict reports the OCC miss. Nakama surfaces it as
+// ErrStorageRejectedVersion ("... version check failed.") or the wrapped
+// status ("Storage write rejected.") — both match; anything else is a
+// real failure.
+func isVersionConflict(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, runtime.ErrStorageRejectedVersion) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "version") || strings.Contains(msg, "storage write rejected")
+}
+
+// --- the commit primitive -------------------------------------------------------
+
+// socialRead is one object's read state inside a snapshot.
+type socialRead struct {
+	Raw     string
+	Version string
+	Found   bool
+}
+
+// socialSnapshot holds every key a mutation touches, read as one set.
+type socialSnapshot struct {
+	Objects map[string]socialRead
+}
+
+func (s *socialSnapshot) get(key string) socialRead {
+	return s.Objects[key]
+}
+
+// readSocialSet reads all keys (sorted by commitSocial) in order.
+func readSocialSet(ctx context.Context, io socialIO, keys []string) (*socialSnapshot, error) {
+	snap := &socialSnapshot{Objects: make(map[string]socialRead, len(keys))}
+	for _, key := range keys {
+		raw, version, found, err := io.ReadSocial(ctx, key)
+		if err != nil {
+			return nil, err
+		}
+		snap.Objects[key] = socialRead{Raw: raw, Version: version, Found: found}
+	}
+	return snap, nil
+}
+
+// commitSocial runs plan against a fresh snapshot of keys until the
+// batch commit succeeds. plan returns nil writes when the transition is
+// an idempotent no-op; domain errors (caps, blocks, limits) are never
+// retried; a version rejection re-reads the WHOLE set and recomputes
+// (§2: "遇版本冲突，重读整个集合并重新计算"). Internal retries never
+// re-run the invitation gate — it lives in the caller, before this.
+func commitSocial(ctx context.Context, io socialIO, keys []string,
+	plan func(*socialSnapshot) ([]socialWrite, error)) error {
+	sorted := make([]string, len(keys))
+	copy(sorted, keys)
+	sort.Strings(sorted)
 	var lastErr error
 	for attempt := 0; attempt < socialAttempts; attempt++ {
-		raw, version, found, err := io.ReadSocial(ctx, key)
+		snap, err := readSocialSet(ctx, io, sorted)
 		if err != nil {
 			return err
 		}
-		out, del, changed, err := apply(raw, found)
+		writes, err := plan(snap)
 		if err != nil {
 			return err // domain errors are never retried
 		}
-		if !changed {
-			return nil
+		if len(writes) == 0 {
+			return nil // idempotent no-op
 		}
-		if del {
-			if !found {
-				return nil // already gone
-			}
-			if err := io.DeleteSocial(ctx, key, version); err != nil {
-				if isVersionConflict(err) {
-					lastErr = ErrVersionConflict
-					continue
-				}
-				return err
-			}
-			return nil
-		}
-		wv := version
-		if !found {
-			wv = "*" // conditional create: a racer's create is rejected
-		}
-		if err := io.WriteSocial(ctx, key, out, wv); err != nil {
+		if err := io.WriteSocialBatch(ctx, writes); err != nil {
 			if isVersionConflict(err) {
 				lastErr = ErrVersionConflict
-				continue
+				continue // re-read everything, recompute
 			}
 			return err
 		}
-		return nil // CAS success = the transition is committed
+		return nil // one transaction = the transition is committed
 	}
-	return lastErr
-}
-
-// mutatePair applies a state transition to the canonical pair record of
-// (refA, refB) and then re-projects BOTH character indexes from the
-// committed (or racing) state, healing any lost projection.
-func mutatePair(ctx context.Context, io socialIO, refA, refB string,
-	transition func(*pairRecord) (del bool, changed bool, err error),
-	sumA, sumB friendEntry) error {
-	key := pairKey(refA, refB)
-	err := mutateSocial(ctx, io, key, func(raw string, found bool) (string, bool, bool, error) {
-		rec := &pairRecord{}
-		if found {
-			if err := json.Unmarshal([]byte(raw), rec); err != nil {
-				return "", false, false, errUnmarshal
-			}
-		}
-		del, changed, err := transition(rec)
-		if err != nil || !changed {
-			return "", del, changed, err
-		}
-		if del {
-			return "", true, true, nil
-		}
-		out, mErr := jsonBytes(rec)
-		return out, false, true, mErr
-	})
-	if err != nil {
-		return err
-	}
-	return projectPairIndexes(ctx, io, refA, refB, sumA, sumB)
-}
-
-// projectPairIndexes recomputes both characters' entries for this pair
-// from the pair record, then VERIFIES the record did not change across
-// the projection window. Without the verify a racing transition loses:
-// the live matrix showed pair=accepted with the indexes still holding
-// the loser's pending projection (both writers computed from their own
-// read and the stale one landed last). On drift the whole projection
-// re-runs against the fresh record; the states converge (accepted and
-// delete are absorbing) so the bounded loop settles.
-func projectPairIndexes(ctx context.Context, io socialIO, refA, refB string, sumA, sumB friendEntry) error {
-	key := pairKey(refA, refB)
-	var lastErr error
-	for attempt := 0; attempt < socialAttempts; attempt++ {
-		raw, _, found, err := io.ReadSocial(ctx, key)
-		if err != nil {
-			return err
-		}
-		rec := &pairRecord{}
-		if found {
-			if err := json.Unmarshal([]byte(raw), rec); err != nil {
-				return errUnmarshal
-			}
-		}
-		for _, side := range []struct{ me, other friendEntry }{
-			{sumA, sumB}, {sumB, sumA},
-		} {
-			side := side
-			idxKey := friendIndexKey(side.me.Ref)
-			if err := mutateSocial(ctx, io, idxKey, func(raw string, found bool) (string, bool, bool, error) {
-				idx := &friendIndex{}
-				if found {
-					if err := json.Unmarshal([]byte(raw), idx); err != nil {
-						return "", false, false, errUnmarshal
-					}
-				}
-				changed, err := idx.projectPair(rec, side.me, side.other)
-				if err != nil || !changed {
-					return "", false, changed, err
-				}
-				out, mErr := jsonBytes(idx)
-				return out, false, true, mErr
-			}); err != nil {
-				return err
-			}
-		}
-		// Stability check: same record state as the read we projected
-		// from? Rev only ever advances on a real transition (mutateSocial
-		// never rewrites an unchanged record), so equal found+state means
-		// no racer slipped in between.
-		raw2, _, found2, err := io.ReadSocial(ctx, key)
-		if err != nil {
-			return err
-		}
-		if found2 == found && (found && string(raw2) == string(raw) || !found) {
-			return nil
-		}
+	if lastErr == nil {
 		lastErr = ErrVersionConflict
 	}
 	return lastErr
+}
+
+// pairChangeSpec describes one pair mutation: the transition, the
+// post-simulation verification (caps + blocks) and the block lists that
+// are pinned into the transaction.
+type pairChangeSpec struct {
+	refA, refB string
+	sumA, sumB friendEntry
+	// transition mutates the pair record; del requests the tombstone.
+	transition func(*pairRecord) (del bool, changed bool, err error)
+	// verify checks the PRE (read) and POST (simulated) indexes plus the
+	// pinned block lists. Returning an error aborts without writing.
+	verify func(preA, postA, preB, postB *friendIndex, blocks map[string]*blockIndex) error
+	// blockUIDs are pinned (and verified) inside the same transaction so
+	// a concurrent block can never slip between the check and the commit.
+	blockUIDs []string
+}
+
+func (spec pairChangeSpec) keys() []string {
+	keys := []string{
+		pairKey(spec.refA, spec.refB),
+		friendIndexKey(spec.refA),
+		friendIndexKey(spec.refB),
+	}
+	for _, uid := range spec.blockUIDs {
+		keys = append(keys, blockIndexKey(uid))
+	}
+	return keys
+}
+
+// commitPairChange runs one pair transition through commitSocial.
+func commitPairChange(ctx context.Context, io socialIO, spec pairChangeSpec) error {
+	return commitSocial(ctx, io, spec.keys(), func(snap *socialSnapshot) ([]socialWrite, error) {
+		pairRead := snap.get(pairKey(spec.refA, spec.refB))
+		rec := &pairRecord{}
+		if pairRead.Found {
+			if err := json.Unmarshal([]byte(pairRead.Raw), rec); err != nil {
+				return nil, errUnmarshal
+			}
+		}
+		del, changed, err := spec.transition(rec)
+		if err != nil || !changed {
+			return nil, err // idempotent no-op → no writes at all
+		}
+
+		// Simulate both projections on deep copies (projectPair mutates
+		// the slices in place).
+		preA, err := parseFriendIndex(snap.get(friendIndexKey(spec.refA)))
+		if err != nil {
+			return nil, err
+		}
+		preB, err := parseFriendIndex(snap.get(friendIndexKey(spec.refB)))
+		if err != nil {
+			return nil, err
+		}
+		postA, postB := preA.clone(), preB.clone()
+		// The projection must see the POST-transition relation: applyRemove
+		// does not mutate the record (it requests a tombstone), so project
+		// an EMPTY relation when deleting — otherwise the accepted state
+		// re-adds the very friend being removed (M6-2A.1 debug: pair was
+		// tombstoned while the index kept the entry).
+		projRec := rec
+		if del {
+			projRec = &pairRecord{}
+		}
+		if _, err := postA.projectPair(projRec, spec.sumA, spec.sumB); err != nil {
+			return nil, err
+		}
+		if _, err := postB.projectPair(projRec, spec.sumB, spec.sumA); err != nil {
+			return nil, err
+		}
+
+		// Pinned block lists (read state) — checked BEFORE anything is
+		// written; a concurrent block that commits first causes a version
+		// rejection below → retry re-reads and the check refuses (§2
+		// ordering: block success forbids new accepts).
+		blocks := map[string]*blockIndex{}
+		for _, uid := range spec.blockUIDs {
+			idx, err := parseBlockIndex(snap.get(blockIndexKey(uid)))
+			if err != nil {
+				return nil, err
+			}
+			blocks[uid] = idx
+		}
+		if spec.verify != nil {
+			if err := spec.verify(preA, postA, preB, postB, blocks); err != nil {
+				return nil, err
+			}
+		}
+
+		pairValue, err := pairWriteValue(rec, del)
+		if err != nil {
+			return nil, err
+		}
+		writes := []socialWrite{{Key: pairKey(spec.refA, spec.refB),
+			Value: pairValue, Version: writeVersion(pairRead)}}
+		if !friendIndexEqual(*preA, *postA) {
+			out, err := jsonBytes(postA)
+			if err != nil {
+				return nil, err
+			}
+			writes = append(writes, socialWrite{Key: friendIndexKey(spec.refA),
+				Value: out, Version: writeVersion(snap.get(friendIndexKey(spec.refA)))})
+		}
+		if !friendIndexEqual(*preB, *postB) {
+			out, err := jsonBytes(postB)
+			if err != nil {
+				return nil, err
+			}
+			writes = append(writes, socialWrite{Key: friendIndexKey(spec.refB),
+				Value: out, Version: writeVersion(snap.get(friendIndexKey(spec.refB)))})
+		}
+		// Pin the block lists: CAS on the read version (or create the
+		// empty record with "*" so a racing block's create is rejected
+		// and retried against our commit).
+		for _, uid := range spec.blockUIDs {
+			key := blockIndexKey(uid)
+			read := snap.get(key)
+			value := read.Raw
+			if !read.Found {
+				value = "{}"
+			}
+			writes = append(writes, socialWrite{Key: key, Value: value,
+				Version: writeVersion(read)})
+		}
+		return writes, nil
+	})
+}
+
+// pairWriteValue marshals the pair, or the tombstone for a removed
+// relation (rev bumps so the record keeps a monotone revision).
+func pairWriteValue(rec *pairRecord, del bool) (string, error) {
+	if del {
+		return jsonBytes(&pairRecord{Rev: rec.Rev + 1})
+	}
+	return jsonBytes(rec)
+}
+
+// writeVersion maps a read to the batch's version argument: the read
+// version for CAS, "*" for a conditional create.
+func writeVersion(read socialRead) string {
+	if read.Found {
+		return read.Version
+	}
+	return "*"
+}
+
+func parseFriendIndex(read socialRead) (*friendIndex, error) {
+	idx := &friendIndex{}
+	if read.Found {
+		if err := json.Unmarshal([]byte(read.Raw), idx); err != nil {
+			return nil, errUnmarshal
+		}
+	}
+	return idx, nil
+}
+
+func parseBlockIndex(read socialRead) (*blockIndex, error) {
+	idx := &blockIndex{}
+	if read.Found {
+		if err := json.Unmarshal([]byte(read.Raw), idx); err != nil {
+			return nil, errUnmarshal
+		}
+	}
+	return idx, nil
 }
 
 // --- identity resolution ------------------------------------------------------
@@ -346,6 +475,15 @@ func isBlocked(ctx context.Context, io socialIO, uidA, uidB string) (bool, error
 		}
 	}
 	return false, nil
+}
+
+// blocksContain reads ONE account's block list (directional check).
+func blocksContain(ctx context.Context, io socialIO, ownerUID, otherUID string) (bool, error) {
+	idx, err := readBlocks(ctx, io, ownerUID)
+	if err != nil {
+		return false, err
+	}
+	return idx.has(otherUID), nil
 }
 
 // readBlocks loads an account's block list (missing = empty).

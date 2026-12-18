@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
@@ -23,6 +24,9 @@ type fakeSocialStore struct {
 	*fakeStore
 	social map[string]*fakeRecord
 	seq    int
+	// failNextBatch injects a mid-transaction fault: the next batch
+	// validates then applies NOTHING (rollback semantics).
+	failNextBatch bool
 }
 
 func newFakeSocialStore() *fakeSocialStore {
@@ -39,52 +43,49 @@ func (f *fakeSocialStore) ReadSocial(_ context.Context, key string) (string, str
 	return rec.value, rec.version, true, nil
 }
 
-func (f *fakeSocialStore) WriteSocial(_ context.Context, key, value, version string) error {
+// WriteSocialBatch mirrors the REAL transactional semantics (§2): ALL
+// conditions are validated first and the whole batch applies atomically
+// — a version rejection or an injected fault leaves EVERY object
+// untouched, exactly like ExecuteInTxPgx rolling the transaction back.
+func (f *fakeSocialStore) WriteSocialBatch(_ context.Context, writes []socialWrite) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := requireJSONObject(value); err != nil {
-		return err
-	}
-	rec, ok := f.social[key]
-	switch {
-	case version == "*":
-		if ok {
-			return errors.New("storage write failed: version mismatch")
+	// Phase 1: validate every condition (versions, JSON-object rule).
+	for _, w := range writes {
+		if err := requireJSONObject(w.Value); err != nil {
+			return err
 		}
+		rec, ok := f.social[w.Key]
+		switch {
+		case w.Version == "*":
+			if ok {
+				return errors.New("storage write failed: version mismatch")
+			}
+		case w.Version == "":
+			// unconditional upsert
+		default:
+			if !ok || rec.version != w.Version {
+				return errors.New("storage write failed: version mismatch")
+			}
+		}
+	}
+	// Phase 2: the fault window — a mid-transaction failure applies
+	// nothing (the real tx would roll back).
+	if f.failNextBatch {
+		f.failNextBatch = false
+		return errors.New("storage write failed: injected batch failure")
+	}
+	// Phase 3: apply all.
+	for _, w := range writes {
 		f.seq++
-		f.social[key] = &fakeRecord{value: value, version: strconv.Itoa(f.seq)}
-		return nil
-	case version == "":
-		f.seq++
-		if !ok {
-			f.social[key] = &fakeRecord{value: value, version: strconv.Itoa(f.seq)}
+		version := strconv.Itoa(f.seq)
+		if rec, ok := f.social[w.Key]; ok {
+			rec.value = w.Value
+			rec.version = version
 		} else {
-			rec.value = value
-			rec.version = strconv.Itoa(f.seq)
+			f.social[w.Key] = &fakeRecord{value: w.Value, version: version}
 		}
-		return nil
-	default:
-		if !ok || rec.version != version {
-			return errors.New("storage write failed: version mismatch")
-		}
-		f.seq++
-		rec.value = value
-		rec.version = strconv.Itoa(f.seq)
-		return nil
 	}
-}
-
-func (f *fakeSocialStore) DeleteSocial(_ context.Context, key, version string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	rec, ok := f.social[key]
-	if !ok {
-		return nil
-	}
-	if version != "" && rec.version != version {
-		return errors.New("storage write failed: version mismatch")
-	}
-	delete(f.social, key)
 	return nil
 }
 
@@ -536,6 +537,51 @@ func TestSameRealmQuery(t *testing.T) {
 	}
 }
 
+// TestBlockedListNeverLeaksAccountIDs pins §3: the wire shape of
+// social_list carries ref + name only — the persisted blockEntry keeps
+// its UserID for server-side matching, but the JSON response must not.
+func TestBlockedListNeverLeaksAccountIDs(t *testing.T) {
+	ctx := context.Background()
+	store := newFakeSocialStore()
+	ana := makeChar(t, ctx, store, "u-ana", "char-ana", "Ana", 1)
+	boris := makeChar(t, ctx, store, "u-boris", "char-boris", "Boris", 1)
+	if err := socialBlock(ctx, store, "u-ana", ana.CharRef, boris.CharRef); err != nil {
+		t.Fatal(err)
+	}
+	// The persisted record still keys the ACCOUNT (internal matching).
+	raw, _, found, err := store.ReadSocial(ctx, blockIndexKey("u-ana"))
+	if err != nil || !found {
+		t.Fatalf("block list missing: found=%v err=%v", found, err)
+	}
+	if !strings.Contains(raw, `"user_id":"u-boris"`) {
+		t.Fatalf("persisted block lost the account key: %s", raw)
+	}
+	// The RPC response must not.
+	list, err := socialList(ctx, store, "u-ana", ana.CharRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Blocked) != 1 || list.Blocked[0].Ref != boris.CharRef ||
+		list.Blocked[0].Name != "Boris" {
+		t.Fatalf("blocked view = %+v", list.Blocked)
+	}
+	body, err := json.Marshal(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(body), "user_id") {
+		t.Fatalf("response leaks the internal account id: %s", body)
+	}
+	// Unblock by ref still works after the view change.
+	if err := socialUnblock(ctx, store, "u-ana", ana.CharRef, boris.CharRef); err != nil {
+		t.Fatalf("unblock by ref: %v", err)
+	}
+	list, err = socialList(ctx, store, "u-ana", ana.CharRef)
+	if err != nil || len(list.Blocked) != 0 {
+		t.Fatalf("after unblock: %+v err=%v", list.Blocked, err)
+	}
+}
+
 // --- decline / remove -------------------------------------------------------------
 
 func TestDeclineAndRemove(t *testing.T) {
@@ -801,92 +847,53 @@ func containsAll(s string, subs ...string) bool {
 	return true
 }
 
-// --- projection stability (the live race, made deterministic) ------------------
-
-// hookStore fires a callback AFTER each social write — the test uses it to
-// slip a racing transition in between the projection's reads and writes.
-type hookStore struct {
-	*fakeSocialStore
-	onWrite func(key string)
-}
-
-func (h *hookStore) WriteSocial(ctx context.Context, key, value, version string) error {
-	if err := h.fakeSocialStore.WriteSocial(ctx, key, value, version); err != nil {
-		return err
-	}
-	if h.onWrite != nil {
-		h.onWrite(key)
-	}
-	return nil
-}
-
-// TestProjectionSurvivesRacingTransition reproduces the live matrix
-// failure: the pair converges to accepted while a STALE projection (from
-// a read taken before the accept) lands last and clobbers the indexes
-// back to pending. projectPairIndexes must notice the drift and
-// re-project — the final read model has to match the pair truth.
-func TestProjectionSurvivesRacingTransition(t *testing.T) {
+// TestBatchFailureLeavesNoPartialState pins §2/§4: the commit is all-
+// or-nothing. The fake fails the batch the way the real transaction
+// rolls back (conditions validated, nothing applied), and the test
+// asserts pair and BOTH indexes are untouched, then that a retry after
+// the fault clears succeeds.
+func TestBatchFailureLeavesNoPartialState(t *testing.T) {
 	ctx := context.Background()
-	base := newFakeSocialStore()
-	ana := makeChar(t, ctx, base, "u-ana", "char-ana", "Ana", 1)
-	boris := makeChar(t, ctx, base, "u-boris", "char-boris", "Boris", 1)
-	sumA := summarize(ana)
-	sumB := summarize(boris)
-	key := pairKey(ana.CharRef, boris.CharRef)
-
-	// The stale read this projection computes from: B alone requested.
-	stale := `{"req":["` + boris.CharRef + `"],"rev":1}`
-	if err := base.WriteSocial(ctx, key, stale, ""); err != nil {
+	store := newFakeSocialStore()
+	owner := makeChar(t, ctx, store, "u-a", "char-a", "A", 1)
+	boris := makeChar(t, ctx, store, "u-b", "char-b", "B", 1)
+	if err := socialRequest(ctx, store, nil, "u-b", boris.CharRef, owner.CharRef); err != nil {
 		t.Fatal(err)
 	}
 
-	raced := false
-	store := &hookStore{fakeSocialStore: base}
-	store.onWrite = func(written string) {
-		// Exactly once — right after the FIRST index write — the racing
-		// writer commits the accept and its own (correct) projection.
-		if raced || written == key {
-			return
-		}
-		raced = true
-		accepted := `{"req":["` + boris.CharRef + `","` + ana.CharRef +
-			`"],"rev":2,"accepted":true}`
-		if err := base.WriteSocial(ctx, key, accepted, ""); err != nil {
-			t.Fatal(err)
-		}
-		projA := `{"friends":[{"ref":"` + boris.CharRef + `","name":"Boris","realm":1}]}`
-		projB := `{"friends":[{"ref":"` + ana.CharRef + `","name":"Ana","realm":1}]}`
-		if err := base.WriteSocial(ctx, friendIndexKey(ana.CharRef), projA, ""); err != nil {
-			t.Fatal(err)
-		}
-		if err := base.WriteSocial(ctx, friendIndexKey(boris.CharRef), projB, ""); err != nil {
-			t.Fatal(err)
-		}
+	// Inject a mid-batch fault on the accept.
+	store.failNextBatch = true
+	if err := socialAccept(ctx, store, "u-a", owner.CharRef, boris.CharRef); err == nil {
+		t.Fatal("injected batch failure must surface")
 	}
 
-	// The stale projector runs against the raced store: its own writes
-	// would leave pending entries; the verify loop must re-project.
-	if err := projectPairIndexes(ctx, store, ana.CharRef, boris.CharRef, sumA, sumB); err != nil {
-		t.Fatalf("projectPairIndexes: %v", err)
+	// Nothing may have landed: no pair transition, no index changes.
+	pairRaw, _, found, perr := store.ReadSocial(ctx, pairKey(owner.CharRef, boris.CharRef))
+	if perr != nil {
+		t.Fatal(perr)
 	}
-	if !raced {
-		t.Fatal("race hook never fired")
+	if found {
+		rec := &pairRecord{}
+		if err := json.Unmarshal([]byte(pairRaw), rec); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Accepted {
+			t.Fatalf("pair committed despite batch failure: %+v", rec)
+		}
 	}
-	idxA, err := readFriendIndex(ctx, base, ana.CharRef)
-	if err != nil {
-		t.Fatal(err)
+	if n := friendCount(t, ctx, store, owner.CharRef); n != 0 {
+		t.Fatalf("A friends = %d after failed batch, want 0", n)
 	}
-	idxB, err := readFriendIndex(ctx, base, boris.CharRef)
-	if err != nil {
-		t.Fatal(err)
+	if n := friendCount(t, ctx, store, boris.CharRef); n != 0 {
+		t.Fatalf("B friends = %d after failed batch, want 0", n)
 	}
-	if len(idxA.Friends) != 1 || idxA.Friends[0].Ref != boris.CharRef {
-		t.Fatalf("A index = %+v, want friends=[Boris] (pair truth)", idxA)
+
+	// Retry with the fault cleared: the accept completes atomically.
+	if err := socialAccept(ctx, store, "u-a", owner.CharRef, boris.CharRef); err != nil {
+		t.Fatalf("retry after fault: %v", err)
 	}
-	if len(idxB.Friends) != 1 || idxB.Friends[0].Ref != ana.CharRef {
-		t.Fatalf("B index = %+v, want friends=[Ana] (pair truth)", idxB)
+	if n := friendCount(t, ctx, store, owner.CharRef); n != 1 {
+		t.Fatalf("after retry: A friends = %d, want 1", n)
 	}
-	if len(idxA.Outgoing)+len(idxA.Incoming)+len(idxB.Outgoing)+len(idxB.Incoming) != 0 {
-		t.Fatalf("pending entries survived: A=%+v B=%+v", idxA, idxB)
-	}
+	assertSymmetric(t, ctx, store, owner.CharRef)
 }

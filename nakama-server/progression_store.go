@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 
 	"github.com/heroiclabs/nakama-common/runtime"
 )
@@ -114,12 +113,6 @@ func (s *nkStorage) ReadRefIndex(ctx context.Context, ref string) (string, bool,
 		return "", false, nil
 	}
 	return objects[0].GetValue(), true, nil
-}
-
-// isVersionConflict reports the OCC miss (Nakama phrases it around
-// "version"); anything else is a real failure.
-func isVersionConflict(err error) bool {
-	return err != nil && strings.Contains(strings.ToLower(err.Error()), "version")
 }
 
 // NotFound reports a missing character when create is not allowed.

@@ -159,6 +159,16 @@ type friendIndex struct {
 	Friends  []friendEntry `json:"friends,omitempty"`
 }
 
+// clone deep-copies the index so a simulated projection can never touch
+// the snapshot's slices (projectPair reuses the backing arrays).
+func (idx *friendIndex) clone() *friendIndex {
+	return &friendIndex{
+		Outgoing: append([]friendEntry(nil), idx.Outgoing...),
+		Incoming: append([]friendEntry(nil), idx.Incoming...),
+		Friends:  append([]friendEntry(nil), idx.Friends...),
+	}
+}
+
 func entriesContain(list []friendEntry, ref string) bool {
 	for _, e := range list {
 		if e.Ref == ref {
@@ -229,6 +239,15 @@ type blockEntry struct {
 	UserID string `json:"user_id"`
 	Ref    string `json:"ref"`
 	Name   string `json:"name"`
+}
+
+// blockView is the PUBLIC shape of a block entry (§3): clients get the
+// character ref and display name only — the account id stays inside the
+// persisted blockEntry for server-side matching and never leaves in
+// listResponse.
+type blockView struct {
+	Ref  string `json:"ref"`
+	Name string `json:"name"`
 }
 
 // blockIndex is account-dimension: one list per blocking ACCOUNT, so the
