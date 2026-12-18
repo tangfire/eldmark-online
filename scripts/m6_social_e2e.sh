@@ -127,7 +127,10 @@ def rpc(token, rid, payload):
     return json.loads(inner) if inner else {}
 
 tok_a = auth("menu-ana-0001")
-rpc(tok_a, "get_profile", {"character_id": "char-menu-ana",
+# The client derives its character id as "char-" + display name
+# (nakama_flow.gd): the SAME id here or the probe logs into a SECOND
+# MenuAna character and the arranged request lands on the wrong one.
+rpc(tok_a, "get_profile", {"character_id": "char-MenuAna",
                            "character_name": "MenuAna", "realm": 1})
 tok_b = auth("soc-boris-0001")
 found = rpc(tok_b, "social_find", {"name": "MenuAna"})
