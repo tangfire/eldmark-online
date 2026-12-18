@@ -200,42 +200,63 @@ func mutatePair(ctx context.Context, io socialIO, refA, refB string,
 }
 
 // projectPairIndexes recomputes both characters' entries for this pair
-// from the CURRENT pair record (reads truth again, so a racing transition
-// is projected, not ours alone).
+// from the pair record, then VERIFIES the record did not change across
+// the projection window. Without the verify a racing transition loses:
+// the live matrix showed pair=accepted with the indexes still holding
+// the loser's pending projection (both writers computed from their own
+// read and the stale one landed last). On drift the whole projection
+// re-runs against the fresh record; the states converge (accepted and
+// delete are absorbing) so the bounded loop settles.
 func projectPairIndexes(ctx context.Context, io socialIO, refA, refB string, sumA, sumB friendEntry) error {
-	raw, _, found, err := io.ReadSocial(ctx, pairKey(refA, refB))
-	if err != nil {
-		return err
-	}
-	rec := &pairRecord{}
-	if found {
-		if err := json.Unmarshal([]byte(raw), rec); err != nil {
-			return errUnmarshal
-		}
-	}
-	for _, side := range []struct{ me, other friendEntry }{
-		{sumA, sumB}, {sumB, sumA},
-	} {
-		side := side
-		key := friendIndexKey(side.me.Ref)
-		if err := mutateSocial(ctx, io, key, func(raw string, found bool) (string, bool, bool, error) {
-			idx := &friendIndex{}
-			if found {
-				if err := json.Unmarshal([]byte(raw), idx); err != nil {
-					return "", false, false, errUnmarshal
-				}
-			}
-			changed, err := idx.projectPair(rec, side.me, side.other)
-			if err != nil || !changed {
-				return "", false, changed, err
-			}
-			out, mErr := jsonBytes(idx)
-			return out, false, true, mErr
-		}); err != nil {
+	key := pairKey(refA, refB)
+	var lastErr error
+	for attempt := 0; attempt < socialAttempts; attempt++ {
+		raw, _, found, err := io.ReadSocial(ctx, key)
+		if err != nil {
 			return err
 		}
+		rec := &pairRecord{}
+		if found {
+			if err := json.Unmarshal([]byte(raw), rec); err != nil {
+				return errUnmarshal
+			}
+		}
+		for _, side := range []struct{ me, other friendEntry }{
+			{sumA, sumB}, {sumB, sumA},
+		} {
+			side := side
+			idxKey := friendIndexKey(side.me.Ref)
+			if err := mutateSocial(ctx, io, idxKey, func(raw string, found bool) (string, bool, bool, error) {
+				idx := &friendIndex{}
+				if found {
+					if err := json.Unmarshal([]byte(raw), idx); err != nil {
+						return "", false, false, errUnmarshal
+					}
+				}
+				changed, err := idx.projectPair(rec, side.me, side.other)
+				if err != nil || !changed {
+					return "", false, changed, err
+				}
+				out, mErr := jsonBytes(idx)
+				return out, false, true, mErr
+			}); err != nil {
+				return err
+			}
+		}
+		// Stability check: same record state as the read we projected
+		// from? Rev only ever advances on a real transition (mutateSocial
+		// never rewrites an unchanged record), so equal found+state means
+		// no racer slipped in between.
+		raw2, _, found2, err := io.ReadSocial(ctx, key)
+		if err != nil {
+			return err
+		}
+		if found2 == found && (found && string(raw2) == string(raw) || !found) {
+			return nil
+		}
+		lastErr = ErrVersionConflict
 	}
-	return nil
+	return lastErr
 }
 
 // --- identity resolution ------------------------------------------------------

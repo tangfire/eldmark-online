@@ -800,3 +800,93 @@ func containsAll(s string, subs ...string) bool {
 	}
 	return true
 }
+
+// --- projection stability (the live race, made deterministic) ------------------
+
+// hookStore fires a callback AFTER each social write — the test uses it to
+// slip a racing transition in between the projection's reads and writes.
+type hookStore struct {
+	*fakeSocialStore
+	onWrite func(key string)
+}
+
+func (h *hookStore) WriteSocial(ctx context.Context, key, value, version string) error {
+	if err := h.fakeSocialStore.WriteSocial(ctx, key, value, version); err != nil {
+		return err
+	}
+	if h.onWrite != nil {
+		h.onWrite(key)
+	}
+	return nil
+}
+
+// TestProjectionSurvivesRacingTransition reproduces the live matrix
+// failure: the pair converges to accepted while a STALE projection (from
+// a read taken before the accept) lands last and clobbers the indexes
+// back to pending. projectPairIndexes must notice the drift and
+// re-project — the final read model has to match the pair truth.
+func TestProjectionSurvivesRacingTransition(t *testing.T) {
+	ctx := context.Background()
+	base := newFakeSocialStore()
+	ana := makeChar(t, ctx, base, "u-ana", "char-ana", "Ana", 1)
+	boris := makeChar(t, ctx, base, "u-boris", "char-boris", "Boris", 1)
+	sumA := summarize(ana)
+	sumB := summarize(boris)
+	key := pairKey(ana.CharRef, boris.CharRef)
+
+	// The stale read this projection computes from: B alone requested.
+	stale := `{"req":["` + boris.CharRef + `"],"rev":1}`
+	if err := base.WriteSocial(ctx, key, stale, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	raced := false
+	store := &hookStore{fakeSocialStore: base}
+	store.onWrite = func(written string) {
+		// Exactly once — right after the FIRST index write — the racing
+		// writer commits the accept and its own (correct) projection.
+		if raced || written == key {
+			return
+		}
+		raced = true
+		accepted := `{"req":["` + boris.CharRef + `","` + ana.CharRef +
+			`"],"rev":2,"accepted":true}`
+		if err := base.WriteSocial(ctx, key, accepted, ""); err != nil {
+			t.Fatal(err)
+		}
+		projA := `{"friends":[{"ref":"` + boris.CharRef + `","name":"Boris","realm":1}]}`
+		projB := `{"friends":[{"ref":"` + ana.CharRef + `","name":"Ana","realm":1}]}`
+		if err := base.WriteSocial(ctx, friendIndexKey(ana.CharRef), projA, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := base.WriteSocial(ctx, friendIndexKey(boris.CharRef), projB, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The stale projector runs against the raced store: its own writes
+	// would leave pending entries; the verify loop must re-project.
+	if err := projectPairIndexes(ctx, store, ana.CharRef, boris.CharRef, sumA, sumB); err != nil {
+		t.Fatalf("projectPairIndexes: %v", err)
+	}
+	if !raced {
+		t.Fatal("race hook never fired")
+	}
+	idxA, err := readFriendIndex(ctx, base, ana.CharRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idxB, err := readFriendIndex(ctx, base, boris.CharRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(idxA.Friends) != 1 || idxA.Friends[0].Ref != boris.CharRef {
+		t.Fatalf("A index = %+v, want friends=[Boris] (pair truth)", idxA)
+	}
+	if len(idxB.Friends) != 1 || idxB.Friends[0].Ref != ana.CharRef {
+		t.Fatalf("B index = %+v, want friends=[Ana] (pair truth)", idxB)
+	}
+	if len(idxA.Outgoing)+len(idxA.Incoming)+len(idxB.Outgoing)+len(idxB.Incoming) != 0 {
+		t.Fatalf("pending entries survived: A=%+v B=%+v", idxA, idxB)
+	}
+}
