@@ -1861,6 +1861,11 @@ func _on_own_spawn(spawn: NetMessages.EntitySpawn) -> void:
 	if _state != State.READY_SENT:
 		push_warning("[Eldmark] ENTITY_SPAWN propio inesperado (estado %s)" % State.keys()[_state])
 		return
+	# M6-1A/M6-2A: the zone's verified realm for THIS session lands with the
+	# own SPAWN (DR-008): every welcome.realm consumer — gate prediction,
+	# friendly-fire feedback, bot sight — reads it from here on.
+	if _welcome != null:
+		_welcome.realm = spawn.realm
 	_rtt_ticks = maxi(mini(_rtt_hello_ticks, _local_tick - _ready_local_tick), 0)
 	var first_real_tick: int = _tick_sync.start(spawn.spawn_tick, _rtt_ticks)
 	var character: PlayerCharacter = _instantiate_character()

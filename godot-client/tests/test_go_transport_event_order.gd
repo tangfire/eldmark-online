@@ -78,6 +78,9 @@ func _spawn_event(seq: int, target: int, name: String) -> PackedByteArray:
 	out.encode_float(at + 8, 0.0)
 	out.encode_float(at + 12, 0.0)
 	_app_u16(out, 100)
+	# v3 (M6-2A): realm u8 + flags u8 trail the SPAWN payload.
+	_app_u8(out, 1)
+	_app_u8(out, 0)
 	return out
 
 

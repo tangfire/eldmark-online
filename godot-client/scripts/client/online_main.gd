@@ -546,6 +546,11 @@ func get_zone_switch_flow() -> ZoneSwitchFlow:
 func get_display_name() -> String:
 	return str(config.display_name) if config != null else ""
 
+## The realm the client asks for on first join (M6-2A): validated and
+## persisted server-side; a stored realm always wins afterwards.
+func get_realm() -> int:
+	return int(config.realm) if config != null else 0
+
 
 ## Builds the target zone's session while the old one is still connected: the
 ## LEAVE to the old zone goes out only after the new zone has welcomed and

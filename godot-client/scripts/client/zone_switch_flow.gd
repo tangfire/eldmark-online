@@ -131,6 +131,7 @@ func request_ticket(zone_id: String) -> Dictionary:
 	var r: Dictionary = await _rpc("join_zone", {
 			"character_id": _character_id(),
 			"character_name": _online.get_display_name(),
+			"realm": _online.get_realm(),
 			"zone_id": zone_id})
 	if int(r.get("code", -1)) != 0:
 		return {"ok": false, "stage": STAGE_TICKET, "code": int(r["code"]),

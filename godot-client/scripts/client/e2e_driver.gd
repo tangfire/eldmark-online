@@ -702,6 +702,12 @@ func _aim(a: Vector3, b: Vector3) -> float:
 
 
 func _own_realm() -> int:
+	# The zone-confirmed realm wins (welcome.realm is patched from the own
+	# SPAWN, M6-2A); the config flag is the pre-join fallback only.
+	if _client != null and is_instance_valid(_client) \
+			and _client._welcome != null \
+			and int(_client._welcome.realm) != NetProtocol.Realm.NONE:
+		return int(_client._welcome.realm)
 	return int(_config.realm)
 
 

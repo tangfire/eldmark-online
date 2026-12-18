@@ -81,6 +81,9 @@ static func _run(client: NakamaClient, config: ClientConfig) -> String:
 	var payload: Dictionary = {
 		"character_id": character_id,
 		"character_name": config.display_name,
+		# Creation/completion intent (M6-2A): validated server-side against
+		# the open realms; a persisted realm wins and is never overwritten.
+		"realm": int(config.realm),
 	}
 	# M6-1: pin the join to a target zone when one was requested (initial
 	# --zone= or a switch); empty lets the control plane allocate.

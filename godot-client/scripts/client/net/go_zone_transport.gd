@@ -432,6 +432,8 @@ func _map_reject_code(code: int) -> int:
 			return NetProtocol.Result.FULL
 		GoProtocol.REJECT_RATE_LIMIT:
 			return NetProtocol.Result.TOO_MANY_CONNECTIONS
+		GoProtocol.REJECT_REALM:
+			return NetProtocol.Result.REALM
 		_:
 			return NetProtocol.Result.MALFORMED
 
@@ -825,8 +827,11 @@ func _emit_spawn(d: Dictionary) -> void:
 	spawn.net_id = d["target"]
 	spawn.kind = NetProtocol.EntityKind.PLAYER
 	spawn.spawn_tick = d["tick"]
-	spawn.realm = NetProtocol.Realm.NONE
-	spawn.is_yours = d["name"] == _display_name
+	# M6-2A: the zone sends the body's verified realm and marks the
+	# recipient's own SPAWN (SpawnFlagSelf) — no more display-name guessing
+	# (two accounts may share a name).
+	spawn.realm = int(d.get("realm", NetProtocol.Realm.NONE))
+	spawn.is_yours = (int(d.get("flags", 0)) & GoProtocol.SPAWN_FLAG_SELF) != 0
 	if spawn.is_yours:
 		_own_net_id = spawn.net_id
 	elif d["name"] == "training_dummy":

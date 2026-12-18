@@ -16,7 +16,7 @@ extends RefCounted
 ## duplicates — is acked; the GoZoneTransport already does this).
 
 const MAGIC: int = 0x5A45
-const VERSION: int = 2
+const VERSION: int = 3
 const HEADER_SIZE: int = 26
 const MAX_DATAGRAM: int = 1200
 const INPUT_RECORD_SIZE: int = 12
@@ -54,6 +54,11 @@ const REJECT_DUPLICATE: int = 6
 const REJECT_FULL: int = 7
 const REJECT_PROTOCOL_ERR: int = 8
 const REJECT_RATE_LIMIT: int = 9
+## v3 (M6-2A): the ticket's realm this zone does not admit.
+const REJECT_REALM: int = 10
+
+## SPAWN event flags (Event.Flags, v3): bit0 marks the recipient's own entity.
+const SPAWN_FLAG_SELF: int = 1 << 0
 
 # Snapshot own-state flags.
 const STATE_GROUNDED: int = 1 << 0
@@ -359,12 +364,15 @@ static func decode_event(b: PackedByteArray) -> Dictionary:
 				return {}
 			out["target"] = b.decode_u16(off)
 		EVENT_SPAWN:
+			# v3 (M6-2A): after max_health follow realm u8 and flags u8
+			# (bit0 = the recipient's own entity); v2 peers must not parse
+			# this layout — the header Version keeps them apart.
 			if b.size() < off + 2 + 2:
 				return {}
 			out["target"] = b.decode_u16(off)
 			var name_len: int = b.decode_u16(off + 2)
 			off += 4
-			if b.size() < off + name_len + 16 + 2:
+			if b.size() < off + name_len + 16 + 2 + 2:
 				return {}
 			out["name"] = b.slice(off, off + name_len).get_string_from_utf8()
 			off += name_len
@@ -373,6 +381,8 @@ static func decode_event(b: PackedByteArray) -> Dictionary:
 			out["z"] = b.decode_float(off + 8)
 			out["yaw"] = b.decode_float(off + 12)
 			out["max_health"] = b.decode_u16(off + 16)
+			out["realm"] = b.decode_u8(off + 18)
+			out["flags"] = b.decode_u8(off + 19)
 		EVENT_DESPAWN:
 			if b.size() < off + 3:
 				return {}

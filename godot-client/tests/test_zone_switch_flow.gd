@@ -34,6 +34,9 @@ class FakeOnline extends Node:
 	func get_display_name() -> String:
 		return display_name
 
+	func get_realm() -> int:
+		return 1
+
 	func begin_zone_switch(host: String, port: int, _ticket: PackedByteArray,
 			zone_id: String) -> String:
 		if not begin_refuses.is_empty():
