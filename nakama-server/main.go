@@ -147,7 +147,7 @@ func InitModule(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runti
 	if err := initializer.RegisterRpc(rpcIdChatBind, rpcChatBind(progIO, nk)); err != nil {
 		return err
 	}
-	if err := initializer.RegisterRpc(rpcIdChatProbe, rpcChatProbe()); err != nil {
+	if err := initializer.RegisterRpc(rpcIdChatProbe, rpcChatProbe(nk)); err != nil {
 		return err
 	}
 	if err := initializer.RegisterRpc(rpcIdChatSend, rpcChatSend(progIO, nk, zoneCfg.TicketKey)); err != nil {

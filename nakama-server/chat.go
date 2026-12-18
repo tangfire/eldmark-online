@@ -282,9 +282,11 @@ func rpcChatPresence(key []byte) nakamaRpcFunc {
 			return "", runtime.NewError("chat_presence: stale timestamp", 16)
 		}
 		if !VerifyChatPresence(&p, key) {
+			logger.Error("chat_presence rejected: bad signature zone=%s", p.ZoneID)
 			return "", runtime.NewError("chat_presence: bad signature", 16)
 		}
 		upsertChatPresence(p.ZoneID, p.QueryAddr, p.CharRefs, p.TS)
+		logger.Debug("chat_presence ok zone=%s chars=%d", p.ZoneID, len(p.CharRefs))
 		return `{"ok":true}`, nil
 	}
 }
