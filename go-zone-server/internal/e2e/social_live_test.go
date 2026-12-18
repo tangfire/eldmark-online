@@ -366,10 +366,12 @@ func TestSocialLive(t *testing.T) {
 	// B → A must be SILENT: plain not-found, never the word "blocked".
 	socExpectErr(t, nakamaHTTP, tokB, "social_request", map[string]any{
 		"actor_ref": refB, "char_ref": refA}, 5, "player not found")
-	// The blocker's own find hides the blocked player too.
+	// The BLOCKER still finds the target (their own blocked list shows
+	// them too — unblock must stay possible); the silent direction is the
+	// one asserted above: the blocked caller cannot see the blocker.
 	got = socMust(t, nakamaHTTP, tokA, "social_find", map[string]any{"name": socNameBoris})
-	if found, _ := got["found"].(bool); found {
-		t.Fatalf("blocker still finds the blocked player: %v", got)
+	if found, _ := got["found"].(bool); !found {
+		t.Fatalf("blocker lost visibility of the blocked player: %v", got)
 	}
 	// A's block list keys the ACCOUNT.
 	_, _, _, blockedA := socList(t, nakamaHTTP, tokA, refA)

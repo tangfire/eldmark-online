@@ -161,18 +161,20 @@ func socialRequest(ctx context.Context, io socialIO, gate *inviteGate,
 	if entriesContain(idx.Friends, them.CharRef) || entriesContain(idx.Outgoing, them.CharRef) {
 		return nil // already friends / already asked: idempotent success
 	}
+	// Caps before the gate: an over-full list must say so even when the
+	// caller is also out of invitation tokens (the two share code8).
+	if len(idx.Friends) >= friendLimit {
+		return errSocialFriendLimit
+	}
+	if len(idx.Outgoing) >= maxOutgoing {
+		return errSocialPendingCap
+	}
 	// The invitation gate (social.md §5:1/2s, burst 3) charges NEW
 	// invitations only — after the idempotency check, so retries of a
 	// pending request and refusals (unknown/blocked/enemy) never burn a
 	// token; the fan-out of fresh requests is what gets paced.
 	if gate != nil && !gate.allow(sessionUID) {
 		return errSocialRate
-	}
-	if len(idx.Friends) >= friendLimit {
-		return errSocialFriendLimit
-	}
-	if len(idx.Outgoing) >= maxOutgoing {
-		return errSocialPendingCap
 	}
 	return mutatePair(ctx, io, me.CharRef, them.CharRef,
 		func(rec *pairRecord) (bool, bool, error) {

@@ -180,6 +180,13 @@ func mapZoneErr(err error) error {
 		return runtime.NewError(err.Error(), 7) // PERMISSION_DENIED
 	case errCharacterNotFound:
 		return runtime.NewError(err.Error(), 5) // NOT_FOUND
+	case ErrRealmConflict, ErrNameConflict, ErrRealmUnset, ErrNameUnset:
+		// FAILED_PRECONDITION: the stored identity and the request
+		// disagree (or a legacy record is incomplete) — explicit, never
+		// an overwrite and never an opaque internal error (M6-2A §1.3).
+		return runtime.NewError(err.Error(), 9)
+	case ErrRealmInvalid:
+		return runtime.NewError(err.Error(), 3) // INVALID_ARGUMENT: closed realm
 	default:
 		return errInternalError
 	}

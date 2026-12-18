@@ -51,6 +51,11 @@ func mapProgressionErr(err error) error {
 		return runtime.NewError(err.Error(), 16) // UNAUTHENTICATED
 	case errNoUserIdFound, ErrBadAmount, ErrIllegalItem, ErrCannotEquip, ErrClaimNotEarned:
 		return runtime.NewError(err.Error(), 3) // INVALID_ARGUMENT
+	case ErrRealmConflict, ErrNameConflict, ErrRealmUnset, ErrNameUnset:
+		// FAILED_PRECONDITION: identity conflicts are explicit (M6-2A §1.3).
+		return runtime.NewError(err.Error(), 9)
+	case ErrRealmInvalid:
+		return runtime.NewError(err.Error(), 3) // INVALID_ARGUMENT: closed realm
 	default:
 		return runtime.NewError(err.Error(), 13) // INTERNAL
 	}
