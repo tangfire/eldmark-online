@@ -246,15 +246,16 @@ func main() {
 				return
 			}
 			var req struct {
-				Sender string `json:"sender_ref"`
-				TS     int64  `json:"ts"`
-				Sig    string `json:"sig"`
+				Sender  string `json:"sender_ref"`
+				Channel int    `json:"channel"`
+				TS      int64  `json:"ts"`
+				Sig     string `json:"sig"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				http.Error(w, "bad body", http.StatusBadRequest)
 				return
 			}
-			if !control.VerifyChatPeers(req.Sender, req.TS, req.Sig, []byte(*ticketKey)) {
+			if !control.VerifyChatPeers(req.Sender, req.Channel, req.TS, req.Sig, []byte(*ticketKey)) {
 				http.Error(w, "bad signature", http.StatusForbidden)
 				return
 			}
@@ -279,19 +280,23 @@ func main() {
 				fmt.Fprintf(w, `{"tick":%d,"sender_found":false,"peers":[]}`, snap.Tick)
 				return
 			}
-			// Same realm, within 30 m in 3D (inclusive boundary), the
-			// sender excluded (chat_send echoes separately).
+			// Same realm always; channel0 (say) additionally within 30 m
+			// in 3D (inclusive boundary); channel1 (zone) is the whole
+			// instance. The sender is excluded (chat_send echoes it).
 			peers := make([]string, 0, len(snap.Players))
 			for _, p := range snap.Players {
 				if p.CharRef == req.Sender || p.Side != sender.Side {
 					continue
 				}
-				dx := p.Pos.X - sender.Pos.X
-				dy := p.Pos.Y - sender.Pos.Y
-				dz := p.Pos.Z - sender.Pos.Z
-				if dx*dx+dy*dy+dz*dz <= chatReach*chatReach {
-					peers = append(peers, p.CharRef)
+				if req.Channel == 0 {
+					dx := p.Pos.X - sender.Pos.X
+					dy := p.Pos.Y - sender.Pos.Y
+					dz := p.Pos.Z - sender.Pos.Z
+					if dx*dx+dy*dy+dz*dz > chatReach*chatReach {
+						continue
+					}
 				}
+				peers = append(peers, p.CharRef)
 			}
 			sort.Strings(peers)
 			out, _ := json.Marshal(struct {

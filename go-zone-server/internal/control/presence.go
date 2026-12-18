@@ -50,9 +50,12 @@ func PresenceSigInput(zoneID, queryAddr string, refs []string, ts int64) string 
 }
 
 // ChatPeersSigInput is the canonical string for the /chat_peers QUERY
-// (Nakama → zone), also golden-pinned across the two repos.
-func ChatPeersSigInput(senderRef string, ts int64) string {
-	return "chatpeers|" + senderRef + "|" + strconv.FormatInt(ts, 10)
+// (Nakama → zone), also golden-pinned across the two repos. The channel
+// (0 say /1 zone) is part of the signed intent so a captured query
+// cannot be replayed as a different one.
+func ChatPeersSigInput(senderRef string, channel int, ts int64) string {
+	return "chatpeers|" + senderRef + "|" + strconv.Itoa(channel) + "|" +
+		strconv.FormatInt(ts, 10)
 }
 
 // SignPresence HMACs a roster payload with the shared ticket key.
@@ -67,16 +70,16 @@ func VerifyPresence(p *Presence, key []byte) bool {
 }
 
 // SignChatPeers / VerifyChatPeers sign and check the peer QUERY.
-func SignChatPeers(senderRef string, ts int64, key []byte) string {
-	return hmacBase64(ChatPeersSigInput(senderRef, ts), key)
+func SignChatPeers(senderRef string, channel int, ts int64, key []byte) string {
+	return hmacBase64(ChatPeersSigInput(senderRef, channel, ts), key)
 }
 
 // VerifyChatPeers checks the query signature AND the ±60 s clock window.
-func VerifyChatPeers(senderRef string, ts int64, sig string, key []byte) bool {
+func VerifyChatPeers(senderRef string, channel int, ts int64, sig string, key []byte) bool {
 	if ts < time.Now().Unix()-60 || ts > time.Now().Unix()+60 {
 		return false
 	}
-	return hmac.Equal([]byte(SignChatPeers(senderRef, ts, key)), []byte(sig))
+	return hmac.Equal([]byte(SignChatPeers(senderRef, channel, ts, key)), []byte(sig))
 }
 
 // hmacBase64 is base64url (RawURLEncoding) — the SAME alphabet the

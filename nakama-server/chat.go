@@ -33,6 +33,7 @@ const (
 	rpcIdChatPresence = "chat_presence"
 	rpcIdChatBind     = "chat_bind"
 	rpcIdChatProbe    = "chat_probe"
+	rpcIdChatSend     = "chat_send"
 )
 
 const (
@@ -242,9 +243,11 @@ func SignChatPresence(zoneID, queryAddr string, refs []string, ts int64, key []b
 }
 
 // SignChatPeersQuery signs the /chat_peers call (Nakama → zone) — the
-// zone-side twin is control.SignChatPeers, golden-pinned.
-func SignChatPeersQuery(senderRef string, ts int64, key []byte) string {
-	return hmacBase64("chatpeers|"+senderRef+"|"+strconvFormatInt(ts), key)
+// zone-side twin is control.SignChatPeers, golden-pinned (the channel is
+// part of the signed intent).
+func SignChatPeersQuery(senderRef string, channel int, ts int64, key []byte) string {
+	return hmacBase64("chatpeers|"+senderRef+"|"+strconv.Itoa(channel)+"|"+
+		strconvFormatInt(ts), key)
 }
 
 // --- RPCs -----------------------------------------------------------------------

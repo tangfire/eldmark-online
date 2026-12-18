@@ -150,6 +150,9 @@ func InitModule(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runti
 	if err := initializer.RegisterRpc(rpcIdChatProbe, rpcChatProbe()); err != nil {
 		return err
 	}
+	if err := initializer.RegisterRpc(rpcIdChatSend, rpcChatSend(progIO, nk, zoneCfg.TicketKey)); err != nil {
+		return err
+	}
 	startChatPresenceSweeper(ctx)
 
 	if err := initializer.RegisterRpc(rpcIdFindMatch, rpcFindMatch(marshaler, unmarshaler)); err != nil {

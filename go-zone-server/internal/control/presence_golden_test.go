@@ -16,8 +16,8 @@ func TestPresenceGoldenVectors(t *testing.T) {
 	if got != wantPresence {
 		t.Fatalf("presence sig = %q, want %q", got, wantPresence)
 	}
-	gotPeers := SignChatPeers("cr_Sender", 1700000000, key)
-	const wantPeers = "M8bi1zLY-6QAukW46y3lYaxhMBdK_FQq-iunD2Ckrds"
+	gotPeers := SignChatPeers("cr_Sender", 0, 1700000000, key)
+	const wantPeers = "PE7rfiASxA8unU8oZmOJazwjilNzoJfH2IWzwcacIas"
 	if gotPeers != wantPeers {
 		t.Fatalf("chatpeers sig = %q, want %q", gotPeers, wantPeers)
 	}
