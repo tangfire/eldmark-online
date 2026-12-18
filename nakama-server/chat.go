@@ -19,6 +19,7 @@ import (
 	"crypto/hmac"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -37,13 +38,18 @@ const (
 )
 
 const (
-	// chatStreamMode is the server's StreamModeChannel (its iota starts
-	// at0); proven by the minimal integration probe before business use.
-	chatStreamMode uint8 = 0
-	// The single chat stream's key (subject:subcontext:label).
-	chatStreamSubject    = "eldmark"
+	// chatStreamMode is Nakama's chat-channel stream mode ('2' per the
+	// StreamUserJoin docs; modes0/1 are not chat). PROVEN by the
+	// minimal integration probe (scripts/m6_chat_e2e.sh phase0).
+	chatStreamMode uint8 = 2
+	// The single chat stream's key. subject/subcontext must be UUIDs or
+	// empty (Nakama validates with uuid.FromString) — the label is
+	// free-form and carries "eldmark" so the client's topic filter
+	// (room_name contains the prefix) matches whatever join shape the
+	// server builds ("::eldmark").
+	chatStreamSubject    = ""
 	chatStreamSubcontext = ""
-	chatStreamLabel      = ""
+	chatStreamLabel      = "eldmark"
 	// chatPresenceTTL: a character's in-world record expires without a
 	// roster renewal (zone dead / network split); roster cadence is the
 	// heartbeat's2 s, so15 s is7 missed beats of slack.
@@ -156,6 +162,7 @@ func startChatPresenceSweeper(ctx context.Context) {
 type chatStreamIO interface {
 	StreamUserList(mode uint8, subject, subcontext, label string, includeHidden, includeNotHidden bool) ([]runtime.Presence, error)
 	StreamUserJoin(mode uint8, subject, subcontext, label, userID, sessionID string, hidden, persistence bool, status string) (bool, error)
+	StreamUserUpdate(mode uint8, subject, subcontext, label, userID, sessionID string, hidden, persistence bool, status string) error
 	StreamUserKick(mode uint8, subject, subcontext, label string, presence runtime.Presence) error
 	StreamSend(mode uint8, subject, subcontext, label, data string, presences []runtime.Presence, reliable bool) error
 }
@@ -207,10 +214,19 @@ func chatBindSession(nk chatStreamIO, userID, sessionID, charRef string) error {
 			}
 		}
 	}
-	_, err = nk.StreamUserJoin(chatStreamMode, chatStreamSubject,
+	if _, err = nk.StreamUserJoin(chatStreamMode, chatStreamSubject,
+		chatStreamSubcontext, chatStreamLabel, userID, sessionID,
+		false, false, charRef); err != nil {
+		return err
+	}
+	// The client usually join_chat'd FIRST (its own subscription has an
+	// empty status), and the tracker's Track NEVER updates an existing
+	// presence's meta — so the join above can be a no-op for status.
+	// StreamUserUpdate DOES update: the charref must be (re)applied here
+	// or cross-session lookups (whisper by CharRef) can never resolve.
+	return nk.StreamUserUpdate(chatStreamMode, chatStreamSubject,
 		chatStreamSubcontext, chatStreamLabel, userID, sessionID,
 		false, false, charRef)
-	return err
 }
 
 // --- RPC payloads ---------------------------------------------------------------
@@ -324,16 +340,78 @@ func rpcChatBind(io socialIO, stream chatStreamIO) nakamaRpcFunc {
 // rpcChatProbe is the minimal integration aid (M6-2B §1.5): it echoes
 // exactly which identity keys the RPC context carries, so the socket
 // context contract is proven empirically before the business binds to
+// it. With {"echo":true} it additionally joins the caller into the chat
+// stream (status "probe:<uid>" — never a real charref) and delivers a
+// system line TO THAT SESSION: the full ctx → join → directed
+// StreamSend → client-receive loop, proven before chat_bind depends on
 // it. It reveals nothing the caller does not already own.
-func rpcChatProbe() nakamaRpcFunc {
+func rpcChatProbe(stream chatStreamIO) nakamaRpcFunc {
 	return func(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runtime.NakamaModule, payload string) (string, error) {
 		uid, _ := ctx.Value(runtime.RUNTIME_CTX_USER_ID).(string)
 		sid, _ := ctx.Value(runtime.RUNTIME_CTX_SESSION_ID).(string)
-		out, _ := json.Marshal(map[string]any{
+		out := map[string]any{
 			"has_user":    uid != "",
 			"has_session": sid != "",
 			"session_id":  sid,
-		})
-		return string(out), nil
+		}
+		req := struct {
+			Echo bool `json:"echo"`
+		}{}
+		if payload != "" {
+			_ = json.Unmarshal([]byte(payload), &req)
+		}
+		if req.Echo && uid != "" && sid != "" {
+			status := "probe:" + uid
+			if err := chatBindSession(stream, uid, sid, status); err != nil {
+				out["echo_error"] = "join failed: " + err.Error()
+			} else {
+				presence, err := chatBindingForStatus(stream, status, sid)
+				if err != nil || presence == nil {
+					// Diagnostic: what the stream actually holds (the
+					// probe report shows it; harmless meta, no message
+					// content ever passes through here).
+					all, listErr := chatBindings(stream)
+					seen := []string{}
+					if listErr == nil {
+						for _, p := range all {
+							seen = append(seen, p.GetStatus()+"/"+p.GetSessionId())
+						}
+					}
+					out["echo_error"] = fmt.Sprintf("presence not found (want %s/%s): %v %v",
+						status, sid, err, seen)
+				} else {
+					deliver := map[string]any{
+						"message_id": nextChatMessageID(),
+						"channel":    7, // system (S→C only, ChatChannel.Id.SYSTEM)
+						"sender":     map[string]any{"char_ref": "", "name": "servidor", "realm": 0},
+						"text":       "chat probe ok",
+						"ts":         time.Now().UnixMilli(),
+					}
+					data, _ := json.Marshal(deliver)
+					if err := chatStreamSend(stream, string(data), []runtime.Presence{presence}); err != nil {
+						out["echo_error"] = "send failed: " + err.Error()
+					} else {
+						out["echoed"] = true
+					}
+				}
+			}
+		}
+		raw, _ := json.Marshal(out)
+		return string(raw), nil
 	}
+}
+
+// chatBindingForStatus finds the presence with a specific status AND
+// session (the probe's own, so a stale same-status session is skipped).
+func chatBindingForStatus(nk chatStreamIO, status, sessionID string) (runtime.Presence, error) {
+	all, err := chatBindings(nk)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range all {
+		if p.GetStatus() == status && p.GetSessionId() == sessionID {
+			return p, nil
+		}
+	}
+	return nil, nil
 }

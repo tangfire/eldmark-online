@@ -30,6 +30,11 @@ var _closing: bool = false
 ## The stream's channel topic (server: subject:subcontext:label with the
 ## chat stream's constants); receive filters on it.
 const TOPIC_PREFIX: String = "eldmark"
+## The stream's join target: a ChannelJoin_ROOM join sets the stream's
+## LABEL to the target verbatim (core_channel.go BuildChannelId), and
+## our server stream is (mode2, empty subject, empty subcontext, label
+## "eldmark") — so the target is the bare word, no colons.
+const TOPIC_JOIN_TARGET: String = "eldmark"
 
 
 func is_bound() -> bool:
@@ -54,8 +59,12 @@ func open(session: NakamaSession, client: NakamaClient, nakama_node: Node) -> vo
 	var my_generation: int = generation
 	var socket: NakamaSocket = nakama_node.create_socket_from(client)
 	_socket = socket
-	socket.received_channel_message.connect(
-			_on_channel_message.bind(my_generation))
+	# The server's directed chat push arrives as StreamData (the
+	# minimal probe proved the shape: received_stream_state, NOT
+	# received_channel_message — StreamSend does not emit channel
+	# messages), filtered by our stream's label.
+	socket.received_stream_state.connect(
+			_on_stream_data.bind(my_generation))
 	socket.received_error.connect(_on_socket_error.bind(my_generation))
 	var res = await socket.connect_async(session, false, 3)
 	if my_generation != generation:
@@ -66,6 +75,18 @@ func open(session: NakamaSession, client: NakamaClient, nakama_node: Node) -> vo
 		push_warning("[ChatLink] connect failed: %s" %
 				(str(res.get_exception()) if res != null else "null"))
 		_socket = null
+		_schedule_reconnect()
+		return
+	# Subscribe to the chat stream's topic: server-side presence alone
+	# does not route the pushes to this socket (proven by phase0).
+	var join = await socket.join_chat_async(TOPIC_JOIN_TARGET,
+			NakamaRTMessage.ChannelJoin.ChannelType.Room, false, false)
+	if my_generation != generation:
+		socket.close()
+		return
+	if join == null or join.is_exception():
+		push_warning("[ChatLink] join_chat failed: %s" %
+				(str(join.get_exception()) if join != null else "null"))
 		_schedule_reconnect()
 		return
 	_reconnect_attempt = 0
@@ -143,13 +164,13 @@ func _send_rpc(payload: String, my_generation: int) -> void:
 
 # --- receive ---------------------------------------------------------------------
 
-func _on_channel_message(msg, my_generation: int) -> void:
+func _on_stream_data(msg, my_generation: int) -> void:
 	if my_generation != generation or msg == null:
 		return
-	var topic: String = str(msg.room_name)
-	if not topic.contains(TOPIC_PREFIX):
+	# Only OUR chat stream's data (label), never other streams'.
+	if msg.stream == null or str(msg.stream.label) != TOPIC_PREFIX:
 		return
-	var parsed: Variant = JSON.parse_string(str(msg.content))
+	var parsed: Variant = JSON.parse_string(str(msg.state))
 	if typeof(parsed) != TYPE_DICTIONARY:
 		return
 	var data: Dictionary = parsed
@@ -201,7 +222,7 @@ func _schedule_reconnect() -> void:
 		return
 	var fresh: NakamaSocket = nakama_node.create_socket_from(client)
 	_socket = fresh
-	fresh.received_channel_message.connect(_on_channel_message.bind(my_generation))
+	fresh.received_stream_state.connect(_on_stream_data.bind(my_generation))
 	fresh.received_error.connect(_on_socket_error.bind(my_generation))
 	var res = await fresh.connect_async(_session, false, 3)
 	if my_generation != generation:

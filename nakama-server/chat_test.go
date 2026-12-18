@@ -130,6 +130,16 @@ func (f *fakeStream) StreamUserJoin(mode uint8, subject, subcontext, label, user
 	return true, nil
 }
 
+func (f *fakeStream) StreamUserUpdate(mode uint8, subject, subcontext, label, userID, sessionID string, _, _ bool, status string) error {
+	for i, m := range f.members {
+		if m.GetSessionId() == sessionID {
+			f.members[i] = testPresence{uid: userID, sid: sessionID, status: status}
+			return nil
+		}
+	}
+	return errors.New("presence not found")
+}
+
 func (f *fakeStream) StreamUserKick(mode uint8, subject, subcontext, label string, p runtime.Presence) error {
 	f.kicked = append(f.kicked, p.GetSessionId())
 	for i, m := range f.members {
