@@ -25,6 +25,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -476,8 +477,11 @@ func TestSocialLiveLimits(t *testing.T) {
 		targetRefs = append(targetRefs, socCharRef(t, prof))
 	}
 	for i, ref := range targetRefs {
-		socMust(t, nakamaHTTP, tokCaller, "social_request", map[string]any{
-			"actor_ref": refCaller, "char_ref": ref})
+		// The REAL invitation gate (1/2s, burst 3) applies to live
+		// accounts: pace the fresh invitations instead of bypassing the
+		// production rule — this is exactly what a player's100 friends
+		// cost.
+		socRequestPaced(t, nakamaHTTP, tokCaller, refCaller, ref)
 		socMust(t, nakamaHTTP, tokTargets, "social_accept", map[string]any{
 			"actor_ref": ref, "char_ref": refCaller})
 		if i%25 == 0 {
@@ -521,6 +525,29 @@ func TestSocialLiveLimits(t *testing.T) {
 		8, "block limit reached")
 	t.Logf("limits ok: %d friends, %d blocks, both caps enforced",
 		friendLimitLive, blockLimitLive)
+}
+
+// socRequestPaced sends one friend request, waiting out the invitation
+// gate when it refuses (code8 rate limit) — the production pacing, not a
+// bypass.
+func socRequestPaced(t *testing.T, nakamaHTTP, token, actorRef, targetRef string) {
+	t.Helper()
+	for attempt := 0; attempt < 12; attempt++ {
+		_, code, msg, err := socPost(nakamaHTTP, token, "social_request", map[string]any{
+			"actor_ref": actorRef, "char_ref": targetRef})
+		if err != nil {
+			t.Fatalf("paced request: %v", err)
+		}
+		if code == 0 {
+			return
+		}
+		if code == 8 && strings.Contains(msg, "rate limited") {
+			time.Sleep(2100 * time.Millisecond)
+			continue
+		}
+		t.Fatalf("paced request: code %d (%s)", code, msg)
+	}
+	t.Fatal("invitation gate never refilled")
 }
 
 // friendLimitLive / blockLimitLive mirror the server constants (100).

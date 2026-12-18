@@ -131,9 +131,6 @@ func socialRequest(ctx context.Context, io socialIO, gate *inviteGate,
 	if actorRef == targetRef {
 		return errSocialSelf
 	}
-	if gate != nil && !gate.allow(sessionUID) {
-		return errSocialRate
-	}
 	themUID, them, err := resolveTargetRef(ctx, io, targetRef)
 	if err != nil {
 		return err
@@ -163,6 +160,13 @@ func socialRequest(ctx context.Context, io socialIO, gate *inviteGate,
 	}
 	if entriesContain(idx.Friends, them.CharRef) || entriesContain(idx.Outgoing, them.CharRef) {
 		return nil // already friends / already asked: idempotent success
+	}
+	// The invitation gate (social.md §5:1/2s, burst 3) charges NEW
+	// invitations only — after the idempotency check, so retries of a
+	// pending request and refusals (unknown/blocked/enemy) never burn a
+	// token; the fan-out of fresh requests is what gets paced.
+	if gate != nil && !gate.allow(sessionUID) {
+		return errSocialRate
 	}
 	if len(idx.Friends) >= friendLimit {
 		return errSocialFriendLimit
