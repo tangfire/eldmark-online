@@ -79,13 +79,15 @@ echo "== phase 1: live account matrix (cross-zone sessions) =="
   MULTI_ZONE_E2E=1 NAKAMA_HTTP=$NAKAMA ZONE_TICKET_KEY="$KEY" \
   E2E_TICKET_KEY="$KEY" \
   E2E_ZONE_ADDR=127.0.0.1:24700 E2E_ZONE_ADDR_B=127.0.0.1:24702 \
-  go test -count=1 -run 'TestSocialLive$|TestSocialLiveLimits$' -v ./internal/e2e/) \
+  go test -count=1 -run 'TestSocialLive$|TestSocialLiveLimits$|TestSocialLiveCapacityRace$' -v ./internal/e2e/) \
   > "$RES/matrix.log" 2>&1 || { echo "MATRIX=FAIL"; tail -30 "$RES/matrix.log"; kill $ZONE_A_PID $ZONE_B_PID 2>/dev/null; exit 1; }
 # "(" pins the exact test: TestSocialLive must not match the Limits name.
 grep -q -- "--- PASS: TestSocialLive (" "$RES/matrix.log" || { echo "MATRIX=FAIL"; tail -30 "$RES/matrix.log"; exit 1; }
 grep -q -- "--- PASS: TestSocialLiveLimits (" "$RES/matrix.log" || { echo "LIMITS=FAIL"; tail -30 "$RES/matrix.log"; exit 1; }
+grep -q -- "--- PASS: TestSocialLiveCapacityRace (" "$RES/matrix.log" || { echo "CAPACITY=FAIL"; tail -30 "$RES/matrix.log"; exit 1; }
 echo "MATRIX=PASS"
 echo "LIMITS=PASS"
+echo "CAPACITY=PASS"
 
 echo "== phase 2: restart Nakama, markers must survive =="
 docker restart template_nk_backend >/dev/null || exit 1
