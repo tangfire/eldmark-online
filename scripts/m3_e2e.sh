@@ -21,11 +21,19 @@ IMPAIR_ARGS=()
 [ -n "${ZONE_IMPAIR_SEED:-}" ]   && IMPAIR_ARGS+=(-impair-seed "$ZONE_IMPAIR_SEED")
 [ ${#IMPAIR_ARGS[@]} -gt 0 ] && echo "== impairment: ${IMPAIR_ARGS[*]} =="
 
+# Extra zone flags for diagnostics (M6-1A §4.2), e.g.
+#   ZONE_EXTRA_ARGS='-debug-inputs' bash scripts/m3_e2e.sh
+EXTRA_ARGS=()
+[ -n "${ZONE_EXTRA_ARGS:-}" ] && EXTRA_ARGS+=(${ZONE_EXTRA_ARGS})
+[ ${#EXTRA_ARGS[@]} -gt 0 ] && echo "== extra zone args: ${EXTRA_ARGS[*]} =="
+
 echo "== build go-zone =="
 (cd "$ROOT/go-zone-server" && go build -o /tmp/go-zone.exe ./cmd/go-zone) || exit 1
 
 echo "== clean leftovers =="
-taskkill //IM Godot_v4.7.2-stable_win64.exe //F >/dev/null 2>&1
+# Only Godot processes launched from THIS client tree (M6-1A §4.2: never a
+# global kill — another project's editor or test must survive our cleanup).
+powershell -Command "Get-CimInstance Win32_Process -Filter \"Name='Godot_v4.7.2-stable_win64.exe'\" | Where-Object { \$_.CommandLine -like '*godot-client*' } | ForEach-Object { Stop-Process -Id \$_.ProcessId -Force }" >/dev/null 2>&1
 for pid in $(netstat -ano | grep ":24700" | grep -oE "[0-9]+$" | sort -u); do
   taskkill //PID "$pid" //F >/dev/null 2>&1
 done
@@ -39,7 +47,7 @@ echo "== start go-zone =="
   -npc -npc-respawn=6s \
   -fortress -fort-passive-garrison -fort-gate-health=100 -fort-capture-s=8s \
   -nakama-addr=127.0.0.1:8450 \
-  "${IMPAIR_ARGS[@]}" > "$RES/zone.log" 2>&1 &
+  "${IMPAIR_ARGS[@]}" "${EXTRA_ARGS[@]}" > "$RES/zone.log" 2>&1 &
 ZONE_PID=$!
 
 echo "== start nakama =="

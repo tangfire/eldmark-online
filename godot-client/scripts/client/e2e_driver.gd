@@ -766,6 +766,7 @@ func _walk_to(target: Vector3, stop_dist: float, timeout_s: float) -> bool:
 func _swing_until(target: Vector3, timeout_s: float, cond: Callable) -> bool:
 	var rig = _combat_rig()
 	var deadline: float = Time.get_ticks_msec() / 1000.0 + timeout_s
+	var attempt: int = 0
 	while Time.get_ticks_msec() / 1000.0 < deadline:
 		if cond.call():
 			return true
@@ -778,10 +779,44 @@ func _swing_until(target: Vector3, timeout_s: float, cond: Callable) -> bool:
 		Input.action_press("primary_attack")
 		await get_tree().create_timer(0.1).timeout
 		_force_combat_cursor()
+		attempt += 1
+		_swing_diagnostics(attempt, ch, cond)
 		Input.action_release("primary_attack")
 		await _wait_until(cond, 1.4)
 		await get_tree().create_timer(0.1).timeout
 	return cond.call()
+
+
+## One line per swing attempt (M6-1A §4.2 trace): whether the PRIMARY press
+## was device-held, blocked, suppressed, or actually carried into a built
+## input, plus the local floor/action state the server mirrors before it
+## starts an attack. Printed once per attempt (~1.6 s apart), never per
+## frame, so the timing of the run does not change.
+func _swing_diagnostics(attempt: int, ch: Node, cond: Callable) -> void:
+	var ctl = _client._controller
+	var hist_tick: int = -1
+	var hist_btn: int = -1
+	if ctl != null:
+		var hist: Array[PlayerInput] = ctl.get_input_history()
+		if not hist.is_empty():
+			var last: PlayerInput = hist[hist.size() - 1]
+			hist_tick = int(last.tick)
+			hist_btn = int(last.buttons)
+	var rig = _combat_rig()
+	print("[E2E] swing#%d dev=%s hist_tick=%d hist_btn=0x%04x prim=%s blocked=%s text=%s supp=%d cursor_free=%s focused=%s floor=%s action=%s cond=%s pred=%d" % [
+			attempt,
+			str(Input.is_action_pressed(&"primary_attack")),
+			hist_tick, hist_btn,
+			str((hist_btn & PlayerInput.PRIMARY) != 0),
+			str(ctl != null and ctl.is_input_blocked()),
+			str(ctl != null and ctl.is_text_input_focused()),
+			int(ctl._suppressed_buttons) if ctl != null else -1,
+			str(rig != null and rig.is_cursor_free()),
+			str(get_window().has_focus()),
+			str(ch.is_on_floor()),
+			str(ch.combat.action),
+			str(cond.call()),
+			int(_client.get_stats().get("predicted_tick", -1))])
 
 
 func _last_npc_pos() -> Vector3:

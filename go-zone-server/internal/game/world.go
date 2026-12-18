@@ -1,6 +1,7 @@
 package game
 
 import (
+	"fmt"
 	"math"
 	"sort"
 
@@ -160,6 +161,12 @@ type World struct {
 	HitsRejected   uint64
 	Deaths         uint64
 	Respawns       uint64
+
+	// InputDebug logs one line per player tick that carries buttons or an
+	// active combat action (cmd flag -debug-inputs): the E2E trace that
+	// aligns a client swing with what Combat.Step actually received
+	// (M6-1A §4.2). Off by default; print-only, no behaviour change.
+	InputDebug bool
 }
 
 // NewWorld creates an empty world.
@@ -342,6 +349,9 @@ func (w *World) Step(tick uint32, inputs map[uint16]Input) {
 	// 1. Movement + action machine, ascending net id (deterministic order).
 	for _, id := range w.order {
 		e := w.entities[id]
+		if w.InputDebug && e.Type == EntityPlayer {
+			w.debugPlayerInput(tick, id, e, inputs)
+		}
 		if e.Dead {
 			continue
 		}
@@ -385,6 +395,27 @@ func (w *World) Step(tick uint32, inputs map[uint16]Input) {
 	// movement step sees this tick's breakage/ownership (deterministic:
 	// written once per step, after the fortress step).
 	w.Arena.GateState = w.gateBlocker()
+}
+
+// debugPlayerInput prints the input/combat state Combat.Step is about to
+// consume for one player (M6-1A §4.2 trace): the client input tick and its
+// buttons (primary=0x0008, substituted bit visible in the mask), the
+// grounded/dead gates and the action machine's prev/link state — enough to
+// tell "no edge arrived" from "arrived but the machine refused it". Only
+// ticks with buttons or an active action print, so the volume stays at
+// swing scale.
+func (w *World) debugPlayerInput(tick uint32, id uint16, e *Entity, inputs map[uint16]Input) {
+	in, has := inputs[id]
+	if !has {
+		return
+	}
+	if in.Buttons == 0 && e.Combat.Action == ActionNone {
+		return
+	}
+	fmt.Printf("[IN] srv=%d ent=%d inTick=%d btn=0x%04x move=(%d,%d) has=%v dead=%v grnd=%v prev=0x%04x act=%d atkT=%d link=%v\n",
+		tick, id, in.Tick, in.Buttons, in.MoveX, in.MoveY, has,
+		e.Dead, e.Char.Grounded, e.Char.PrevButtons,
+		int(e.Combat.Action), e.Combat.ActionTick, e.Combat.PendingLink)
 }
 
 // resolveHits ports the active-window hit test of CombatResolver (simplified:
