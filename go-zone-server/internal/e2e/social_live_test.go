@@ -809,14 +809,16 @@ func TestSocialLiveCapacityRace(t *testing.T) {
 	} else if !socHasRef(aFriends, refC) || !socHasRef(aIncoming, refB2) || len(b2Out) != 1 {
 		t.Fatalf("C won: aFriends=%v aIncoming=%v b2Out=%v", aFriends, aIncoming, b2Out)
 	}
-	// Full symmetry over every accepted edge.
+	// Full symmetry over EVERY accepted edge: the race winner (B2 or C)
+	// and the whole fixture (every CapT*/CapLast lives on tokTgts).
 	for _, e := range aFriends {
 		friendRef, _ := e.(map[string]any)["ref"].(string)
-		peerTok, peerRef := tokB2, refB2
-		if friendRef == refC {
+		peerTok, peerRef := tokTgts, friendRef // fixture default
+		switch friendRef {
+		case refB2:
+			peerTok, peerRef = tokB2, refB2
+		case refC:
 			peerTok, peerRef = tokC, refC
-		} else if friendRef != refB2 {
-			t.Fatalf("unexpected friend: %v", e)
 		}
 		pf, _, _, _ := socList(t, nakamaHTTP, peerTok, peerRef)
 		if !socHasRef(pf, refA) {
