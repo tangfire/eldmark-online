@@ -159,6 +159,44 @@ func (a *Adapter) Step(tick uint32, inputs map[zone.EntityID]protocol.Input, rew
 	a.publishChatSnapshot(tick)
 }
 
+// ChatRecipients is the pure routing filter over a published snapshot:
+// same realm always, channel0 (say) additionally within reach meters in
+// 3D (inclusive boundary — exactly30.0 counts), channel1 (zone) the
+// whole instance; the sender is excluded (chat_send echoes it). Extracted
+// from the HTTP handler so the boundary has fixed-coordinate unit tests
+// (M6-2B §3:29.9 in,30.0 in,30.1 out, plus height differences).
+func ChatRecipients(snap *ChatSnapshot, senderRef string, channel int, reach float64) []string {
+	if snap == nil {
+		return nil
+	}
+	var sender *ChatPlayer
+	for i := range snap.Players {
+		if snap.Players[i].CharRef == senderRef {
+			sender = &snap.Players[i]
+			break
+		}
+	}
+	if sender == nil {
+		return nil
+	}
+	out := make([]string, 0, len(snap.Players))
+	for _, p := range snap.Players {
+		if p.CharRef == senderRef || p.Side != sender.Side {
+			continue
+		}
+		if channel == 0 {
+			dx := p.Pos.X - sender.Pos.X
+			dy := p.Pos.Y - sender.Pos.Y
+			dz := p.Pos.Z - sender.Pos.Z
+			if dx*dx+dy*dy+dz*dz > reach*reach {
+				continue
+			}
+		}
+		out = append(out, p.CharRef)
+	}
+	return out
+}
+
 // publishChatSnapshot rebuilds the immutable chat view at the end of the
 // tick (players only — CharRef is set for players alone). The slice is
 // fresh every time; readers never observe a half-updated snapshot.

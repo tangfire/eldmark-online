@@ -280,24 +280,12 @@ func main() {
 				fmt.Fprintf(w, `{"tick":%d,"sender_found":false,"peers":[]}`, snap.Tick)
 				return
 			}
-			// Same realm always; channel0 (say) additionally within 30 m
-			// in 3D (inclusive boundary); channel1 (zone) is the whole
-			// instance. The sender is excluded (chat_send echoes it).
-			peers := make([]string, 0, len(snap.Players))
-			for _, p := range snap.Players {
-				if p.CharRef == req.Sender || p.Side != sender.Side {
-					continue
-				}
-				if req.Channel == 0 {
-					dx := p.Pos.X - sender.Pos.X
-					dy := p.Pos.Y - sender.Pos.Y
-					dz := p.Pos.Z - sender.Pos.Z
-					if dx*dx+dy*dy+dz*dz > chatReach*chatReach {
-						continue
-					}
-				}
-				peers = append(peers, p.CharRef)
-			}
+			// Same realm always; channel0 (say) adds the30 m 3D rule,
+			// channel1 (zone) is the whole instance (the sender is
+			// excluded — chat_send echoes it). The pure filter lives in
+			// the game package so the exact boundary has fixed-coordinate
+			// unit tests (M6-2B §3).
+			peers := game.ChatRecipients(snap, sender.CharRef, req.Channel, chatReach)
 			sort.Strings(peers)
 			out, _ := json.Marshal(struct {
 				Tick        uint32   `json:"tick"`

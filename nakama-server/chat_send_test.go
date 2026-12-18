@@ -555,3 +555,90 @@ func TestChatBlockFilteringAtDelivery(t *testing.T) {
 		}
 	})
 }
+
+// --- identity precision (M6-2B matrix: same-name, other-character) --------
+
+func TestChatWhisperTargetsTheExactCharacterOfTheAccount(t *testing.T) {
+	withFakeClock(t, func(advance func(time.Duration)) {
+		f := newChatSendFixture(t, func(string, int) (bool, []string) { return false, nil })
+		// Same account, TWO characters, both bound on their own sockets.
+		other := makeChar(t, context.Background(), f.store, "u-ana", "char-ana-2", "Ana", 1)
+		f.bind(other.CharRef, "sock-ana-2")
+		// A whisper to the OTHER character must reach only that
+		// session — never the account's first character (matrix: the
+		// current account must not misreceive whispers for its other
+		// character).
+		_, code, msg := f.send(t, map[string]any{
+			"request_id": "exact-1", "actor_ref": f.ana.CharRef,
+			"channel": chatChannelWhisper, "text": "para el otro",
+			"target": other.CharRef,
+		})
+		if code != 0 {
+			t.Fatalf("whisper: code=%d msg=%s", code, msg)
+		}
+		sids := map[string]bool{}
+		for _, p := range f.stream.sent[0] {
+			sids[p.GetSessionId()] = true
+		}
+		if !sids["sock-ana-2"] {
+			t.Fatal("the target character's session did not receive it")
+		}
+		if sids[f.sid] && sids["sock-ana-2"] && len(f.stream.sent[0]) < 2 {
+			t.Fatal("impossible")
+		}
+		// The SENDER's echo goes to the sender's session (ana's), and the
+		// other CHARACTER's session must stay quiet — only the target
+		// character + echo are in the set.
+		if len(f.stream.sent[0]) != 2 {
+			t.Fatalf("presences = %d, want target+echo", len(f.stream.sent[0]))
+		}
+	})
+}
+
+func TestChatWhisperByNameResolvesTheIndexedCharacter(t *testing.T) {
+	withFakeClock(t, func(advance func(time.Duration)) {
+		f := newChatSendFixture(t, func(string, int) (bool, []string) { return false, nil })
+		// Two DIFFERENT accounts share the display name "Twin": the name
+		// index keeps the LAST bound one (SOC-13 not migrated — the
+		// documented simplification), and the whisper must land there —
+		// while an explicit CharRef always picks exactly that character.
+		first := makeChar(t, context.Background(), f.store, "u-twin1", "char-twin1", "Twin", 1)
+		second := makeChar(t, context.Background(), f.store, "u-twin2", "char-twin2", "Twin", 1)
+		f.bind(first.CharRef, "sock-twin1")
+		f.bind(second.CharRef, "sock-twin2")
+
+		_, code, msg := f.send(t, map[string]any{
+			"request_id": "name-1", "actor_ref": f.ana.CharRef,
+			"channel": chatChannelWhisper, "text": "hola twin",
+			"target": "Twin",
+		})
+		if code != 0 {
+			t.Fatalf("whisper by name: code=%d msg=%s", code, msg)
+		}
+		got := map[string]bool{}
+		for _, p := range f.stream.sent[0] {
+			got[p.GetSessionId()] = true
+		}
+		if !got["sock-twin2"] || got["sock-twin1"] {
+			t.Fatalf("by name: delivered %v, want ONLY the indexed (second) character", got)
+		}
+		// The explicit reference is unambiguous.
+		f.stream.sent = nil
+		advance(2 * time.Second)
+		_, code, msg = f.send(t, map[string]any{
+			"request_id": "name-2", "actor_ref": f.ana.CharRef,
+			"channel": chatChannelWhisper, "text": "hola twin exact",
+			"target": first.CharRef,
+		})
+		if code != 0 {
+			t.Fatalf("whisper by ref: code=%d msg=%s", code, msg)
+		}
+		got = map[string]bool{}
+		for _, p := range f.stream.sent[0] {
+			got[p.GetSessionId()] = true
+		}
+		if !got["sock-twin1"] || got["sock-twin2"] {
+			t.Fatalf("by ref: delivered %v, want ONLY the referenced character", got)
+		}
+	})
+}
