@@ -42,6 +42,9 @@ func (f *fakeSocialStore) ReadSocial(_ context.Context, key string) (string, str
 func (f *fakeSocialStore) WriteSocial(_ context.Context, key, value, version string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := requireJSONObject(value); err != nil {
+		return err
+	}
 	rec, ok := f.social[key]
 	switch {
 	case version == "*":

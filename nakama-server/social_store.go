@@ -69,16 +69,28 @@ func (s *nkStorage) DeleteSocial(ctx context.Context, key, version string) error
 	}})
 }
 
+// nameIndexRecord is what the charname index stores. Nakama REQUIRES
+// every storage value to be a JSON-encoded object (core_storage.go:
+// valid JSON whose first byte is '{') — a bare ref string is rejected —
+// so the index wraps the ref (the unit fakes validate the same rule).
+type nameIndexRecord struct {
+	Ref string `json:"ref"`
+}
+
 // WriteNameIndex upserts the global charname:<lower> → ref find index.
 // Last writer wins on same-name collisions (SOC-13 not migrated: names
 // are not globally registered-unique — SOCIAL_MIGRATION.md §7).
 func (s *nkStorage) WriteNameIndex(ctx context.Context, lowerName, ref string) error {
-	_, err := s.nk.StorageWrite(ctx, []*runtime.StorageWrite{{
+	value, err := json.Marshal(nameIndexRecord{Ref: ref})
+	if err != nil {
+		return errMarshal
+	}
+	_, err = s.nk.StorageWrite(ctx, []*runtime.StorageWrite{{
 		Collection:      collectionCharacters,
 		Key:             "charname:" + lowerName,
 		PermissionRead:  0,
 		PermissionWrite: 0,
-		Value:           ref,
+		Value:           string(value),
 		UserID:          "",
 	}})
 	return err
@@ -97,7 +109,11 @@ func (s *nkStorage) ReadNameIndex(ctx context.Context, lowerName string) (string
 	if len(objects) == 0 {
 		return "", false, nil
 	}
-	return objects[0].GetValue(), true, nil
+	var rec nameIndexRecord
+	if err := json.Unmarshal([]byte(objects[0].GetValue()), &rec); err != nil {
+		return "", false, errUnmarshal
+	}
+	return rec.Ref, true, nil
 }
 
 // mutateSocial runs one read-modify-write loop over a social record. apply

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -34,6 +35,22 @@ type fakeStore struct {
 	names map[string]string
 }
 
+// requireJSONObject mirrors Nakama's storage write validation
+// (core_storage.go: valid JSON whose first non-space byte is '{'): the
+// fakes reject anything else, so a bare-string value fails HERE instead
+// of against the real container.
+func requireJSONObject(value string) error {
+	b := []byte(value)
+	if len(b) == 0 || !json.Valid(b) {
+		return errors.New("storage write failed: value must be a JSON-encoded object")
+	}
+	trimmed := bytes.TrimSpace(b)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return errors.New("storage write failed: value must be a JSON-encoded object")
+	}
+	return nil
+}
+
 func newFakeStore() *fakeStore {
 	return &fakeStore{chars: map[string]*fakeRecord{}, refs: map[string]string{},
 		names: map[string]string{}}
@@ -54,6 +71,9 @@ func (f *fakeStore) WriteCharacter(_ context.Context, userID, characterID, value
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.writes++
+	if err := requireJSONObject(value); err != nil {
+		return err
+	}
 	if f.writeConflicts > 0 {
 		f.writeConflicts--
 		return errors.New("storage write failed: version mismatch")
@@ -82,6 +102,9 @@ func (f *fakeStore) WriteCharacter(_ context.Context, userID, characterID, value
 func (f *fakeStore) WriteRefIndex(_ context.Context, ref, value string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := requireJSONObject(value); err != nil {
+		return err
+	}
 	f.refs[ref] = value
 	return nil
 }
@@ -98,7 +121,16 @@ func (f *fakeStore) ReadRefIndex(_ context.Context, ref string) (string, bool, e
 func (f *fakeStore) WriteNameIndex(_ context.Context, lowerName, ref string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.names[lowerName] = ref
+	// The production encoding wraps the ref in a JSON object; store the
+	// same bytes so reads round-trip like the real backend.
+	value, err := json.Marshal(map[string]string{"ref": ref})
+	if err != nil {
+		return err
+	}
+	if err := requireJSONObject(string(value)); err != nil {
+		return err
+	}
+	f.names[lowerName] = string(value)
 	return nil
 }
 
@@ -107,7 +139,16 @@ func (f *fakeStore) ReadNameIndex(_ context.Context, lowerName string) (string, 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	v, ok := f.names[lowerName]
-	return v, ok, nil
+	if !ok {
+		return "", false, nil
+	}
+	var rec struct {
+		Ref string `json:"ref"`
+	}
+	if err := json.Unmarshal([]byte(v), &rec); err != nil {
+		return "", false, err
+	}
+	return rec.Ref, true, nil
 }
 
 // --- curve ----------------------------------------------------------------
