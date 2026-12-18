@@ -620,12 +620,16 @@ func _finish_zone_switch() -> void:
 		_ui_root.end_session()
 	# LEAVE the old zone NOW (requirement4: only after the new spawn).
 	var oc := _old_client
-	# The release callbacks are bound to THIS old session: a rapid follow-up
-	# switch replaces _old_client, and a stale timer or a late disconnect
-	# from the previous one must not free the next switch's old session
-	# (M6-1A: rapid A→B→A and delayed-callback races).
+	# The release callbacks are bound to THIS old session by INSTANCE ID:
+	# the lambdas must not capture the object itself — once either callback
+	# frees it, invoking the other lambda raises "Lambda capture at index0
+	# was freed" (M6-1A §4.3, seen in the m6 success log). An int capture
+	# cannot be freed, and the id check makes a stale callback from an
+	# earlier switch a no-op even when a newer session is stashed
+	# (rapid A→B→A).
+	var oc_id: int = oc.get_instance_id()
 	oc.disconnected.connect(
-			func(_text: String) -> void: _free_old_session_if(oc),
+			func(_text: String) -> void: _free_old_session_if(oc_id),
 			CONNECT_ONE_SHOT)
 	if oc.get_state() == NetClient.State.IN_WORLD \
 			or oc.get_state() == NetClient.State.WELCOMED \
@@ -633,21 +637,26 @@ func _finish_zone_switch() -> void:
 		oc.leave()
 	# Fallback if the flush never completes.
 	get_tree().create_timer(2.0).timeout.connect(
-			func() -> void: _free_old_session_if(oc))
+			func() -> void: _free_old_session_if(oc_id))
 
 
-## Frees the stashed old session only if it is still [param expected]: the
-## idempotent release of a previous switch must never touch a newer one.
-## Deferred: this runs from the old client's own disconnected emission, where
-## freeing it would hit the object lock (the node stays alive until the
-## emission unwinds).
-func _free_old_session_if(expected: NetClient) -> void:
-	if _old_client == expected:
-		call_deferred("_free_old_session_if_now", expected)
+## Frees the stashed old session only when it is STILL the session identified
+## by [param expected_id] (M6-1A §4.3): a stale timer from a previous switch,
+## a double release (disconnect first then timeout, or the reverse) or a late
+## callback after a rapid A→B→A must never touch a newer stash. The argument
+## is an instance id — an int can never be a freed capture. Deferred: this
+## runs from the old client's own disconnected emission, where freeing it
+## would hit the object lock (the node stays alive until the emission
+## unwinds).
+func _free_old_session_if(expected_id: int) -> void:
+	if is_instance_valid(_old_client) \
+			and _old_client.get_instance_id() == expected_id:
+		call_deferred("_free_old_session_if_now", expected_id)
 
 
-func _free_old_session_if_now(expected: NetClient) -> void:
-	if _old_client == expected:
+func _free_old_session_if_now(expected_id: int) -> void:
+	if is_instance_valid(_old_client) \
+			and _old_client.get_instance_id() == expected_id:
 		_free_old_session()
 
 
