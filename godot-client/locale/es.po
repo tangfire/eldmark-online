@@ -1348,6 +1348,165 @@ msgctxt "realm_count"
 msgid "{players} · recommended"
 msgstr "{players} · recomendado"
 
+#: scripts/client/social/friends_window.gd
+msgid "Friends"
+msgstr "Amigos"
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "Accept"
+msgstr "Aceptar"
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "Add friend"
+msgstr "Añadir amigo"
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "Blocked"
+msgstr "Bloqueados"
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "Cancel"
+msgstr "Cancelar"
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "Decline"
+msgstr "Rechazar"
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "Find"
+msgstr "Buscar"
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "Friends"
+msgstr "Amigos"
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "No friends yet"
+msgstr "Aún no hay amigos"
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "No pending requests"
+msgstr "Sin solicitudes pendientes"
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "No requests sent"
+msgstr "Sin solicitudes enviadas"
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "Nobody blocked"
+msgstr "Nadie bloqueado"
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "Not available without a session"
+msgstr "No disponible sin sesión"
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "Player name or reference"
+msgstr "Nombre o referencia del jugador"
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "Player not found"
+msgstr "Jugador no encontrado"
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "Remove"
+msgstr "Eliminar"
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "Requests received"
+msgstr "Solicitudes recibidas"
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "Requests sent"
+msgstr "Solicitudes enviadas"
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "Unblock"
+msgstr "Desbloquear"
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "Your character: {name} — {realm} · {ref}"
+msgstr "Tu personaje: {name} — {realm} · {ref}"
+
+#: scripts/client/social/localize_social.gd
+msgctxt "friends"
+msgid "block limit reached"
+msgstr "límite de bloqueos alcanzado"
+
+#: scripts/client/social/localize_social.gd
+msgctxt "friends"
+msgid "cannot use this action on yourself"
+msgstr "no puedes usar esta acción sobre ti mismo"
+
+#: scripts/client/social/localize_social.gd
+msgctxt "friends"
+msgid "character identity is incomplete"
+msgstr "la identidad del personaje está incompleta"
+
+#: scripts/client/social/localize_social.gd
+msgctxt "friends"
+msgid "friend limit reached"
+msgstr "límite de amigos alcanzado"
+
+#: scripts/client/social/localize_social.gd
+msgctxt "friends"
+msgid "friend request rate limited; try again shortly"
+msgstr "solicitud de amistad limitada; inténtalo de nuevo en un momento"
+
+#: scripts/client/social/localize_social.gd
+msgctxt "friends"
+msgid "no pending friend request"
+msgstr "no hay solicitudes de amistad pendientes"
+
+#: scripts/client/social/localize_social.gd
+msgctxt "friends"
+msgid "player is blocked; unblock them first"
+msgstr "el jugador está bloqueado; desbloquéalo primero"
+
+#: scripts/client/social/localize_social.gd
+msgctxt "friends"
+msgid "player is not blocked"
+msgstr "el jugador no está bloqueado"
+
+#: scripts/client/social/localize_social.gd
+msgctxt "friends"
+msgid "player not found"
+msgstr "jugador no encontrado"
+
+#: scripts/client/social/localize_social.gd
+msgctxt "friends"
+msgid "players on opposing realms cannot become friends"
+msgstr "los jugadores de reinos opuestos no pueden ser amigos"
+
+#: scripts/client/social/localize_social.gd
+msgctxt "friends"
+msgid "too many pending friend requests"
+msgstr "demasiadas solicitudes de amistad pendientes"
+
+#: scripts/client/social/localize_social.gd
+msgctxt "friends"
+msgid "user mismatch"
+msgstr "usuario no coincide"
+
 #: scripts/client/ui/client_settings.gd
 msgid "Antialiasing"
 msgstr "Suavizado de bordes"
@@ -1651,6 +1810,11 @@ msgstr "Continuar"
 msgctxt "menu"
 msgid "Disconnect"
 msgstr "Desconectar"
+
+#: scripts/client/ui/game_menu.gd
+msgctxt "menu"
+msgid "Friends"
+msgstr "Amigos"
 
 #: scripts/client/ui/game_menu.gd
 msgctxt "menu"

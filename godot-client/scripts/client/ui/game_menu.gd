@@ -15,6 +15,7 @@ extends UIWindow
 
 signal settings_requested
 signal zones_requested
+signal friends_requested
 signal unstuck_requested
 signal disconnect_requested
 signal quit_requested
@@ -27,6 +28,7 @@ var _unstuck: UnstuckChannel = null
 var _continue_button: Button = null
 var _settings_button: Button = null
 var _zones_button: Button = null
+var _friends_button: Button = null
 var _stuck_button: Button = null
 var _stuck_note: Label = null
 var _disconnect_button: Button = null
@@ -49,6 +51,9 @@ func _init() -> void:
 	# flow behind it.
 	_zones_button = _add_button(zones_requested.emit)
 	L10n.bind(_zones_button, "Zone switch", &"menu")
+	# Friends & blocks entry (M6-2A §6): online only, like the zone switch.
+	_friends_button = _add_button(friends_requested.emit)
+	L10n.bind(_friends_button, "Friends", &"menu")
 	_stuck_button = _add_button(unstuck_requested.emit)
 	# TRANSLATORS: game menu button that takes a stuck character to a safe point.
 	L10n.bind(_stuck_button, "Stuck", &"menu")
@@ -64,7 +69,7 @@ func _init() -> void:
 	_ping_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	get_content().add_child(_ping_label)
 	var chain: Array[Control] = [_continue_button, _settings_button, _zones_button,
-			_stuck_button, _disconnect_button, _quit_button]
+			_friends_button, _stuck_button, _disconnect_button, _quit_button]
 	UIFocus.chain_vertical(chain)
 	_refresh_texts()
 
@@ -99,10 +104,10 @@ func open() -> void:
 	super()
 
 
-## The buttons, in order: Continue, Settings, Zone switch, Stuck, Disconnect, Quit.
+## The buttons, in order: Continue, Settings, Zone switch, Friends, Stuck, Disconnect, Quit.
 func get_buttons() -> Array[Button]:
-	return [_continue_button, _settings_button, _zones_button, _stuck_button,
-			_disconnect_button, _quit_button]
+	return [_continue_button, _settings_button, _zones_button, _friends_button,
+			_stuck_button, _disconnect_button, _quit_button]
 
 
 func get_continue_button() -> Button:
@@ -115,6 +120,10 @@ func get_settings_button() -> Button:
 
 func get_zones_button() -> Button:
 	return _zones_button
+
+
+func get_friends_button() -> Button:
+	return _friends_button
 
 
 func get_stuck_button() -> Button:
@@ -198,6 +207,7 @@ func _refresh_texts() -> void:
 	var in_combat: bool = in_world and _client.is_in_combat()
 	_stuck_button.visible = online
 	_zones_button.visible = online
+	_friends_button.visible = online
 	_disconnect_button.visible = online
 	_ping_label.visible = online
 	var stuck_text_now: String = stuck_text(_unstuck, in_combat) if online else ""
@@ -206,6 +216,7 @@ func _refresh_texts() -> void:
 	var channel_busy: bool = is_instance_valid(_unstuck) and _unstuck.get_state() != UnstuckChannel.State.IDLE
 	_stuck_button.disabled = not in_world or in_combat or channel_busy
 	_zones_button.disabled = not in_world
+	_friends_button.disabled = not in_world
 	var leave_text: String = ""
 	if in_combat:
 		leave_text = L10n.tf("In combat: your character stays {seconds} s in the zone after you leave",

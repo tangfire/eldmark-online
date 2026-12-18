@@ -40,6 +40,7 @@ signal leave_requested
 ## "Zone switch" was chosen in the game menu: the session owner opens the
 ## zone list ([ZoneMenu], M6-1A).
 signal zones_requested
+signal friends_requested
 ## "Quit" was confirmed in the game menu.
 signal quit_requested
 
@@ -380,6 +381,7 @@ func _ensure_menu() -> void:
 	get_layer(Layer.MODALS).add_child(_menu)
 	_menu.settings_requested.connect(_on_menu_settings)
 	_menu.zones_requested.connect(zones_requested.emit)
+	_menu.friends_requested.connect(friends_requested.emit)
 	_menu.unstuck_requested.connect(request_unstuck)
 	_menu.disconnect_requested.connect(request_disconnect)
 	_menu.quit_requested.connect(request_quit)

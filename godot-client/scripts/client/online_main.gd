@@ -533,6 +533,8 @@ func _free_session_nodes() -> void:
 ## E2E driver so player and tests run the same code.
 var _zone_flow: ZoneSwitchFlow = null
 var _zone_menu: ZoneMenu = null
+## Friends & blocks window (M6-2A §6), opened from the game menu.
+var _friends_window: FriendsWindow = null
 
 
 func get_zone_switch_flow() -> ZoneSwitchFlow:
@@ -1343,6 +1345,7 @@ func _setup_ui() -> void:
 	_ui_root.leave_requested.connect(_on_leave_requested)
 	_ui_root.quit_requested.connect(_on_ui_quit_requested)
 	_ui_root.zones_requested.connect(_on_zones_requested)
+	_ui_root.friends_requested.connect(_on_friends_requested)
 	var notice: ConnectionNotice = _ui_root.get_connection_notice()
 	notice.retry_requested.connect(_on_notice_retry)
 	notice.back_requested.connect(_on_notice_back)
@@ -1355,12 +1358,24 @@ func _setup_ui() -> void:
 	_zone_menu.bind(get_zone_switch_flow(), self)
 	_zone_menu.relogin_requested.connect(_on_zone_relogin)
 	_zone_menu.reselect_requested.connect(_on_zone_reselect)
+	# Friends & blocks window (M6-2A §6): server lists over HTTP refresh.
+	_friends_window = FriendsWindow.new()
+	_friends_window.name = "FriendsWindow"
+	_ui_root.get_layer(UIRoot.Layer.MODALS).add_child(_friends_window)
+	_ui_root.register_window(_friends_window, UIRoot.POLICY_WINDOW)
+	_friends_window.bind(self)
 
 
 # "Zone switch" in the game menu: open the zone list (M6-1A).
 func _on_zones_requested() -> void:
 	if _zone_menu != null and not _zone_menu.is_open():
 		_zone_menu.open()
+
+
+# "Friends" in the game menu: open the friends & blocks window (M6-2A §6).
+func _on_friends_requested() -> void:
+	if _friends_window != null and not _friends_window.is_open():
+		_friends_window.open()
 
 
 # ZoneMenu recovery: the old zone is gone too, so the way back is a fresh

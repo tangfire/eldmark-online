@@ -190,10 +190,11 @@ func test_the_online_menu_offers_everything_and_shows_the_ping() -> void:
 	var menu: GameMenu = _menu_with(client, channel)
 	for button: Button in menu.get_buttons():
 		assert_true(button.visible, "%s is offered" % button.text)
-	assert_eq(menu.get_buttons().size(), 6)
+	assert_eq(menu.get_buttons().size(), 7)
 	assert_eq(menu.get_continue_button().text, "Continue")
 	assert_eq(menu.get_settings_button().text, "Settings")
 	assert_eq(menu.get_zones_button().text, "Zone switch")
+	assert_eq(menu.get_friends_button().text, "Friends")
 	assert_eq(menu.get_stuck_button().text, "Stuck")
 	assert_eq(menu.get_disconnect_button().text, "Disconnect")
 	assert_true(menu.get_ping_label().visible)

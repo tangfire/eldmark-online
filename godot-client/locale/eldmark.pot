@@ -1345,6 +1345,165 @@ msgctxt "realm_count"
 msgid "{players} · recommended"
 msgstr ""
 
+#: scripts/client/social/friends_window.gd
+msgid "Friends"
+msgstr ""
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "Accept"
+msgstr ""
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "Add friend"
+msgstr ""
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "Blocked"
+msgstr ""
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "Cancel"
+msgstr ""
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "Decline"
+msgstr ""
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "Find"
+msgstr ""
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "Friends"
+msgstr ""
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "No friends yet"
+msgstr ""
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "No pending requests"
+msgstr ""
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "No requests sent"
+msgstr ""
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "Nobody blocked"
+msgstr ""
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "Not available without a session"
+msgstr ""
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "Player name or reference"
+msgstr ""
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "Player not found"
+msgstr ""
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "Remove"
+msgstr ""
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "Requests received"
+msgstr ""
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "Requests sent"
+msgstr ""
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "Unblock"
+msgstr ""
+
+#: scripts/client/social/friends_window.gd
+msgctxt "friends"
+msgid "Your character: {name} — {realm} · {ref}"
+msgstr ""
+
+#: scripts/client/social/localize_social.gd
+msgctxt "friends"
+msgid "block limit reached"
+msgstr ""
+
+#: scripts/client/social/localize_social.gd
+msgctxt "friends"
+msgid "cannot use this action on yourself"
+msgstr ""
+
+#: scripts/client/social/localize_social.gd
+msgctxt "friends"
+msgid "character identity is incomplete"
+msgstr ""
+
+#: scripts/client/social/localize_social.gd
+msgctxt "friends"
+msgid "friend limit reached"
+msgstr ""
+
+#: scripts/client/social/localize_social.gd
+msgctxt "friends"
+msgid "friend request rate limited; try again shortly"
+msgstr ""
+
+#: scripts/client/social/localize_social.gd
+msgctxt "friends"
+msgid "no pending friend request"
+msgstr ""
+
+#: scripts/client/social/localize_social.gd
+msgctxt "friends"
+msgid "player is blocked; unblock them first"
+msgstr ""
+
+#: scripts/client/social/localize_social.gd
+msgctxt "friends"
+msgid "player is not blocked"
+msgstr ""
+
+#: scripts/client/social/localize_social.gd
+msgctxt "friends"
+msgid "player not found"
+msgstr ""
+
+#: scripts/client/social/localize_social.gd
+msgctxt "friends"
+msgid "players on opposing realms cannot become friends"
+msgstr ""
+
+#: scripts/client/social/localize_social.gd
+msgctxt "friends"
+msgid "too many pending friend requests"
+msgstr ""
+
+#: scripts/client/social/localize_social.gd
+msgctxt "friends"
+msgid "user mismatch"
+msgstr ""
+
 #: scripts/client/ui/client_settings.gd
 msgid "Antialiasing"
 msgstr ""
@@ -1647,6 +1806,11 @@ msgstr ""
 #: scripts/client/ui/game_menu.gd
 msgctxt "menu"
 msgid "Disconnect"
+msgstr ""
+
+#: scripts/client/ui/game_menu.gd
+msgctxt "menu"
+msgid "Friends"
 msgstr ""
 
 #: scripts/client/ui/game_menu.gd

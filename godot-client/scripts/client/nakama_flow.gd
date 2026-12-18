@@ -139,7 +139,10 @@ static func rpc(id: String, payload: Dictionary, host_node: Node) -> Dictionary:
 		return {"data": null, "code": -1, "error": id + " sin respuesta"}
 	if resp.is_exception():
 		var exc = resp.get_exception()
-		return {"data": null, "code": int(exc.grpc_status_code), "error": ""}
+		# server_error carries the RPC's own message (the server-side
+		# contract, M6-2A): additive, existing callers keep reading "error".
+		return {"data": null, "code": int(exc.grpc_status_code), "error": "",
+				"server_error": str(exc.message)}
 	var inner: Variant = JSON.parse_string(str(resp.payload))
 	if typeof(inner) != TYPE_DICTIONARY:
 		return {"data": null, "code": -1,
