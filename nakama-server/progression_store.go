@@ -38,6 +38,11 @@ type storageIO interface {
 	WriteRefIndex(ctx context.Context, ref, value string) error
 	// ReadRefIndex resolves charref:<ref> ("" when absent).
 	ReadRefIndex(ctx context.Context, ref string) (string, bool, error)
+	// WriteNameIndex upserts charname:<lower> → ref (M6-2A §6 find-by-name;
+	// written at name fill, before the character commit, same orphan rules).
+	WriteNameIndex(ctx context.Context, lowerName, ref string) error
+	// ReadNameIndex resolves a normalized name to a ref ("" when absent).
+	ReadNameIndex(ctx context.Context, lowerName string) (string, bool, error)
 }
 
 // refIndexKey is the storage key of the global character reference index.
@@ -152,6 +157,7 @@ func mutateCharacter(ctx context.Context, io storageIO, userID, characterID stri
 			st = NewCharacterState(userID, characterID, "", 0)
 		}
 		prevRef := st.CharRef
+		prevName := st.Name
 		if err := fn(st); err != nil {
 			return nil, err // domain errors are never retried
 		}
@@ -166,6 +172,14 @@ func mutateCharacter(ctx context.Context, io storageIO, userID, characterID stri
 		if prevRef == "" && st.CharRef != "" {
 			if err := io.WriteRefIndex(ctx, st.CharRef,
 				refIndexValue(userID, characterID)); err != nil {
+				return nil, err
+			}
+		}
+		// Find-by-name index (M6-2A §6): bound once when the name first
+		// lands, before the character commit — same orphan rules as the
+		// charref index (a failed write aborts the commit and retries).
+		if prevName == "" && st.Name != "" {
+			if err := io.WriteNameIndex(ctx, lowerName(st.Name), st.CharRef); err != nil {
 				return nil, err
 			}
 		}

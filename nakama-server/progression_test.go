@@ -30,10 +30,13 @@ type fakeStore struct {
 	// refs is the charref:<ref> index (M6-2A); system-owned like the real
 	// storage object.
 	refs map[string]string
+	// names is the charname:<lower> find index (M6-2A §6).
+	names map[string]string
 }
 
 func newFakeStore() *fakeStore {
-	return &fakeStore{chars: map[string]*fakeRecord{}, refs: map[string]string{}}
+	return &fakeStore{chars: map[string]*fakeRecord{}, refs: map[string]string{},
+		names: map[string]string{}}
 }
 
 func (f *fakeStore) ReadCharacter(_ context.Context, userID, characterID string) (string, string, bool, error) {
@@ -88,6 +91,22 @@ func (f *fakeStore) ReadRefIndex(_ context.Context, ref string) (string, bool, e
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	v, ok := f.refs[ref]
+	return v, ok, nil
+}
+
+// WriteNameIndex upserts charname:<lower> → ref (M6-2A §6).
+func (f *fakeStore) WriteNameIndex(_ context.Context, lowerName, ref string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.names[lowerName] = ref
+	return nil
+}
+
+// ReadNameIndex resolves a normalized name to a ref.
+func (f *fakeStore) ReadNameIndex(_ context.Context, lowerName string) (string, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	v, ok := f.names[lowerName]
 	return v, ok, nil
 }
 

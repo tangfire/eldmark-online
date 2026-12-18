@@ -110,6 +110,34 @@ func InitModule(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runti
 		return err
 	}
 
+	// M6-2A §6 friends & blocks: one server-side truth layer, client →
+	// Nakama only (the zone tick loop never touches social storage).
+	socialGate := newInviteGate()
+	if err := initializer.RegisterRpc(rpcIdSocialFind, rpcSocialFind(progIO)); err != nil {
+		return err
+	}
+	if err := initializer.RegisterRpc(rpcIdSocialRequest, rpcSocialRequest(progIO, socialGate)); err != nil {
+		return err
+	}
+	if err := initializer.RegisterRpc(rpcIdSocialAccept, socialRPC(progIO, socialAccept)); err != nil {
+		return err
+	}
+	if err := initializer.RegisterRpc(rpcIdSocialDecline, socialRPC(progIO, socialDecline)); err != nil {
+		return err
+	}
+	if err := initializer.RegisterRpc(rpcIdSocialRemove, socialRPC(progIO, socialRemove)); err != nil {
+		return err
+	}
+	if err := initializer.RegisterRpc(rpcIdSocialList, rpcSocialList(progIO)); err != nil {
+		return err
+	}
+	if err := initializer.RegisterRpc(rpcIdSocialBlock, socialRPC(progIO, socialBlock)); err != nil {
+		return err
+	}
+	if err := initializer.RegisterRpc(rpcIdSocialUnblock, socialRPC(progIO, socialUnblock)); err != nil {
+		return err
+	}
+
 	if err := initializer.RegisterRpc(rpcIdFindMatch, rpcFindMatch(marshaler, unmarshaler)); err != nil {
 		return err
 	}

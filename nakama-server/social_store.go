@@ -1,0 +1,323 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+
+	"github.com/heroiclabs/nakama-common/runtime"
+)
+
+// M6-2A §6 storage: all social records live in the SAME "eldmark"
+// collection as characters (keys prefixed `social:`), system-owned and
+// client-invisible. The pair record is truth; the per-ref friend indexes
+// and the account block list are read models maintained beside it.
+//
+// Writes follow read-modify-write CAS (mutateSocial): the version from
+// the read when the record exists, "*" (Nakama's if-not-exists sentinel)
+// when it does not — so a concurrent create is REJECTED and retried,
+// never silently overwritten (which would lose a racing request).
+
+// socialIO is the storage surface the social layer needs: characters and
+// the charref/name indexes (for identity resolution) plus the social
+// records themselves.
+type socialIO interface {
+	storageIO
+	ReadSocial(ctx context.Context, key string) (value string, version string, found bool, err error)
+	// WriteSocial passes version through: "*" is a conditional create
+	// (fails when the record exists), a non-empty version is a
+	// compare-and-swap update, "" is last-write-wins (unused here).
+	WriteSocial(ctx context.Context, key, value, version string) error
+	// DeleteSocial with version "" deletes unconditionally; non-empty is
+	// a compare-and-swap delete.
+	DeleteSocial(ctx context.Context, key, version string) error
+}
+
+// ReadSocial loads one social record (owner-less system object).
+func (s *nkStorage) ReadSocial(ctx context.Context, key string) (string, string, bool, error) {
+	objects, err := s.nk.StorageRead(ctx, []*runtime.StorageRead{{
+		Collection: collectionCharacters,
+		Key:        key,
+	}})
+	if err != nil {
+		return "", "", false, err
+	}
+	if len(objects) == 0 {
+		return "", "", false, nil
+	}
+	return objects[0].GetValue(), objects[0].GetVersion(), true, nil
+}
+
+func (s *nkStorage) WriteSocial(ctx context.Context, key, value, version string) error {
+	_, err := s.nk.StorageWrite(ctx, []*runtime.StorageWrite{{
+		Collection:      collectionCharacters,
+		Key:             key,
+		PermissionRead:  0,
+		PermissionWrite: 0,
+		Value:           value,
+		Version:         version,
+		UserID:          "", // system-owned
+	}})
+	return err
+}
+
+func (s *nkStorage) DeleteSocial(ctx context.Context, key, version string) error {
+	return s.nk.StorageDelete(ctx, []*runtime.StorageDelete{{
+		Collection: collectionCharacters,
+		Key:        key,
+		Version:    version,
+		UserID:     "",
+	}})
+}
+
+// WriteNameIndex upserts the global charname:<lower> → ref find index.
+// Last writer wins on same-name collisions (SOC-13 not migrated: names
+// are not globally registered-unique — SOCIAL_MIGRATION.md §7).
+func (s *nkStorage) WriteNameIndex(ctx context.Context, lowerName, ref string) error {
+	_, err := s.nk.StorageWrite(ctx, []*runtime.StorageWrite{{
+		Collection:      collectionCharacters,
+		Key:             "charname:" + lowerName,
+		PermissionRead:  0,
+		PermissionWrite: 0,
+		Value:           ref,
+		UserID:          "",
+	}})
+	return err
+}
+
+// ReadNameIndex resolves a normalized display name to a charref ("" when
+// absent).
+func (s *nkStorage) ReadNameIndex(ctx context.Context, lowerName string) (string, bool, error) {
+	objects, err := s.nk.StorageRead(ctx, []*runtime.StorageRead{{
+		Collection: collectionCharacters,
+		Key:        "charname:" + lowerName,
+	}})
+	if err != nil {
+		return "", false, err
+	}
+	if len(objects) == 0 {
+		return "", false, nil
+	}
+	return objects[0].GetValue(), true, nil
+}
+
+// mutateSocial runs one read-modify-write loop over a social record. apply
+// receives the raw JSON ("" when absent) and returns the new value,
+// whether the record must be deleted, whether anything changed, and a
+// domain error. changed=false ends successfully (the state already
+// satisfies the intent). Writes are atomic compare-and-swap: the version
+// from the read when the record exists, "*" (Nakama's if-not-exists
+// sentinel — a concurrent create is rejected, not overwritten) when it
+// does not. A rejected write retries with a fresh read; socialAttempts
+// bounds the loop.
+func mutateSocial(ctx context.Context, io socialIO, key string,
+	apply func(raw string, found bool) (out string, del bool, changed bool, err error)) error {
+	var lastErr error
+	for attempt := 0; attempt < socialAttempts; attempt++ {
+		raw, version, found, err := io.ReadSocial(ctx, key)
+		if err != nil {
+			return err
+		}
+		out, del, changed, err := apply(raw, found)
+		if err != nil {
+			return err // domain errors are never retried
+		}
+		if !changed {
+			return nil
+		}
+		if del {
+			if !found {
+				return nil // already gone
+			}
+			if err := io.DeleteSocial(ctx, key, version); err != nil {
+				if isVersionConflict(err) {
+					lastErr = ErrVersionConflict
+					continue
+				}
+				return err
+			}
+			return nil
+		}
+		wv := version
+		if !found {
+			wv = "*" // conditional create: a racer's create is rejected
+		}
+		if err := io.WriteSocial(ctx, key, out, wv); err != nil {
+			if isVersionConflict(err) {
+				lastErr = ErrVersionConflict
+				continue
+			}
+			return err
+		}
+		return nil // CAS success = the transition is committed
+	}
+	return lastErr
+}
+
+// mutatePair applies a state transition to the canonical pair record of
+// (refA, refB) and then re-projects BOTH character indexes from the
+// committed (or racing) state, healing any lost projection.
+func mutatePair(ctx context.Context, io socialIO, refA, refB string,
+	transition func(*pairRecord) (del bool, changed bool, err error),
+	sumA, sumB friendEntry) error {
+	key := pairKey(refA, refB)
+	err := mutateSocial(ctx, io, key, func(raw string, found bool) (string, bool, bool, error) {
+		rec := &pairRecord{}
+		if found {
+			if err := json.Unmarshal([]byte(raw), rec); err != nil {
+				return "", false, false, errUnmarshal
+			}
+		}
+		del, changed, err := transition(rec)
+		if err != nil || !changed {
+			return "", del, changed, err
+		}
+		if del {
+			return "", true, true, nil
+		}
+		out, mErr := jsonBytes(rec)
+		return out, false, true, mErr
+	})
+	if err != nil {
+		return err
+	}
+	return projectPairIndexes(ctx, io, refA, refB, sumA, sumB)
+}
+
+// projectPairIndexes recomputes both characters' entries for this pair
+// from the CURRENT pair record (reads truth again, so a racing transition
+// is projected, not ours alone).
+func projectPairIndexes(ctx context.Context, io socialIO, refA, refB string, sumA, sumB friendEntry) error {
+	raw, _, found, err := io.ReadSocial(ctx, pairKey(refA, refB))
+	if err != nil {
+		return err
+	}
+	rec := &pairRecord{}
+	if found {
+		if err := json.Unmarshal([]byte(raw), rec); err != nil {
+			return errUnmarshal
+		}
+	}
+	for _, side := range []struct{ me, other friendEntry }{
+		{sumA, sumB}, {sumB, sumA},
+	} {
+		side := side
+		key := friendIndexKey(side.me.Ref)
+		if err := mutateSocial(ctx, io, key, func(raw string, found bool) (string, bool, bool, error) {
+			idx := &friendIndex{}
+			if found {
+				if err := json.Unmarshal([]byte(raw), idx); err != nil {
+					return "", false, false, errUnmarshal
+				}
+			}
+			changed, err := idx.projectPair(rec, side.me, side.other)
+			if err != nil || !changed {
+				return "", false, changed, err
+			}
+			out, mErr := jsonBytes(idx)
+			return out, false, true, mErr
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// --- identity resolution ------------------------------------------------------
+
+// resolveOwnRef validates that a payload charref belongs to the SESSION
+// user and loads the acting character (name + realm for checks and
+// projections). Ownership never comes from the payload alone.
+func resolveOwnRef(ctx context.Context, io socialIO, sessionUID, ref string) (*CharacterState, error) {
+	if ref == "" {
+		return nil, errSocialNoIdentity
+	}
+	uid, cid, ok, err := ResolveCharRef(ctx, io, ref)
+	if err != nil {
+		return nil, err
+	}
+	if !ok || uid != sessionUID {
+		return nil, ErrForbiddenUser
+	}
+	st, found, err := peekCharacter(ctx, io, uid, cid)
+	if err != nil {
+		return nil, err
+	}
+	if !found || st.CharRef != ref {
+		return nil, errSocialNoIdentity
+	}
+	return st, nil
+}
+
+// resolveTargetRef loads ANOTHER character for a social action. The
+// caller must have already applied the direction-specific block rules —
+// this function leaks nothing on its own.
+func resolveTargetRef(ctx context.Context, io socialIO, ref string) (string, *CharacterState, error) {
+	uid, cid, ok, err := ResolveCharRef(ctx, io, ref)
+	if err != nil || !ok {
+		return "", nil, errSocialNotFound
+	}
+	st, found, err := peekCharacter(ctx, io, uid, cid)
+	if err != nil {
+		return "", nil, err
+	}
+	if !found || st.CharRef != ref {
+		return "", nil, errSocialNotFound
+	}
+	return uid, st, nil
+}
+
+// isBlocked reports whether EITHER account has blocked the other
+// (platform.md §9.3: ignore is account-dimension and silent, so both
+// directions stop invitations).
+func isBlocked(ctx context.Context, io socialIO, uidA, uidB string) (bool, error) {
+	if uidA == uidB {
+		return false, nil
+	}
+	for _, pair := range [][2]string{{uidA, uidB}, {uidB, uidA}} {
+		raw, _, found, err := io.ReadSocial(ctx, blockIndexKey(pair[0]))
+		if err != nil {
+			return false, err
+		}
+		if !found {
+			continue
+		}
+		idx := &blockIndex{}
+		if err := json.Unmarshal([]byte(raw), idx); err != nil {
+			return false, errUnmarshal
+		}
+		if idx.has(pair[1]) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// readBlocks loads an account's block list (missing = empty).
+func readBlocks(ctx context.Context, io socialIO, uid string) (*blockIndex, error) {
+	raw, _, found, err := io.ReadSocial(ctx, blockIndexKey(uid))
+	if err != nil {
+		return nil, err
+	}
+	idx := &blockIndex{}
+	if found {
+		if err := json.Unmarshal([]byte(raw), idx); err != nil {
+			return nil, errUnmarshal
+		}
+	}
+	return idx, nil
+}
+
+// readFriendIndex loads a character's friend index (missing = empty).
+func readFriendIndex(ctx context.Context, io socialIO, ref string) (*friendIndex, error) {
+	raw, _, found, err := io.ReadSocial(ctx, friendIndexKey(ref))
+	if err != nil {
+		return nil, err
+	}
+	idx := &friendIndex{}
+	if found {
+		if err := json.Unmarshal([]byte(raw), idx); err != nil {
+			return nil, errUnmarshal
+		}
+	}
+	return idx, nil
+}
