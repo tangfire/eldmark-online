@@ -218,6 +218,15 @@ func _rebind_packet_observation() -> void:
 	if _observed_transport != null and is_instance_valid(_observed_transport) \
 			and not _observed_transport.packet_received.is_connected(_on_packet):
 		_observed_transport.packet_received.connect(_on_packet)
+	# The zone switch may REPLACE the client object: re-attach the chat
+	# signals (idempotent) or every later echo is unheard (the send path
+	# uses the ChatBox's current client, so the send still works — only
+	# the receipt goes missing).
+	if is_instance_valid(_client):
+		if not _client.chat_received.is_connected(_on_chat_accept_message):
+			_client.chat_received.connect(_on_chat_accept_message)
+		if not _client.chat_send_rejected.is_connected(_on_chat_accept_rejected):
+			_client.chat_send_rejected.connect(_on_chat_accept_rejected)
 
 func _on_input_batch(batch) -> void:
 	if not _wire_on:
@@ -949,7 +958,7 @@ func _run_reconnect_phase() -> bool:
 ## Two doomed switches (rejected ticket, unreachable endpoint) run first and
 ## must roll back to this exact session. do_combat adds the post-switch
 ## movement/attack proof (attacker role only).
-func _run_zone_switch_phase(do_combat: bool) -> bool:
+func _run_zone_switch_phase(do_combat: bool, expect_peer: bool = true) -> bool:
 	# The whole sequence runs through ZoneSwitchFlow — the same business
 	# path the player's zone menu uses (M6-1A). Fault injection (the
 	# rollback probes) stays here, on the test side.
@@ -1083,17 +1092,18 @@ func _run_zone_switch_phase(do_combat: bool) -> bool:
 			if float(sample.get("y", -999.0)) >= 13.4:
 				return true
 		return false
-	if not await _wait_until(peer_ready, SWITCH_PEER_TIMEOUT_S):
-		if do_combat:
-			_errors.append("el compañero nunca llegó a la zona destino")
-		else:
-			_errors.append("el compañero nunca llegó a la pasarela")
-		return false
-	_zone_switch_peer = true
-	for sample: Dictionary in _peer_positions:
-		if float(sample.get("y", -999.0)) >= 13.4:
-			_zone_switch_ramp_seen = true
-			break
+	if expect_peer:
+		if not await _wait_until(peer_ready, SWITCH_PEER_TIMEOUT_S):
+			if do_combat:
+				_errors.append("el compañero nunca llegó a la zona destino")
+			else:
+				_errors.append("el compañero nunca llegó a la pasarela")
+			return false
+		_zone_switch_peer = true
+		for sample: Dictionary in _peer_positions:
+			if float(sample.get("y", -999.0)) >= 13.4:
+				_zone_switch_ramp_seen = true
+				break
 	_zone_switched = true
 	_zone_switch_target = target
 	print("[E2E] conmutación a %s completada (peer=%d)" % [target, _peer_net_id])
@@ -2095,7 +2105,12 @@ func _write_report(report: Dictionary) -> void:
 
 func _on_chat_accept_message(message) -> void:
 	_chat_log.append({"text": str(message.text), "sender": str(message.sender),
-			"channel": int(message.channel), "ms": Time.get_ticks_msec()})
+			"charref": str(message.sender_charref),
+			# Delivery latency inputs: the server's send epoch (tick, from
+			# the deliver JSON) against our receipt epoch — same host clock.
+			"ts": int(message.tick),
+			"ms": int(Time.get_unix_time_from_system() * 1000.0),
+			"channel": int(message.channel)})
 
 
 func _on_chat_accept_rejected(text: String) -> void:
@@ -2256,12 +2271,19 @@ func _is_chat_role() -> bool:
 func _approach_distance(target: float, timeout: float) -> float:
 	var deadline := Time.get_ticks_msec() / 1000.0 + timeout
 	var last := -1.0
+	var probed := false
 	while Time.get_ticks_msec() / 1000.0 < deadline:
 		var me: Node = _local_character()
 		var peer = _peer_latest_pos()
 		if me == null or peer == null:
 			break
 		last = me.global_position.distance_to(peer)
+		if not probed:
+			probed = true
+			_chat_legs["probe-%s" % str(target)] = {
+				"me_z": me.global_position.z, "peer_z": peer.z, "last": last}
+			print("[E2E] approach probe target=%.2f me_z=%.2f peer_z=%.2f last=%.2f" % [
+					target, me.global_position.z, peer.z, last])
 		var remaining: float = target - last
 		if remaining >= 0.0 and remaining <= 0.04:
 			return last
@@ -2438,6 +2460,28 @@ func _run_chat_attacker() -> void:
 		return
 	# ChatC's end control (its own allowed probes bracket the filter).
 	_touch_file("chat-filtered-done")
+	# §3 row5: the chat route follows the COMMITTED zone — the phase
+	# runs two doomed switches (rejected ticket, unreachable endpoint)
+	# that must roll back with chat intact, then the real A→B switch
+	# moves the zone say to ChatD; the return moves it back. The phase's
+	# peer wait is the M6-1 observer's ramp climb — no observer here.
+	if not await _run_zone_switch_phase(false, false):
+		_finish(1)
+		return
+	# The presence record re-lands in the new zone on the next beat
+	# (the old zone's report may briefly delete it): give it a moment
+	# before the route is exercised.
+	await get_tree().create_timer(3.0).timeout
+	if not await _chat_send_line_and_echo("/z chat-b-1", "chat-b-1"):
+		_finish(1)
+		return
+	if not await _run_zone_switch_return(false):
+		_finish(1)
+		return
+	await get_tree().create_timer(3.0).timeout
+	if not await _chat_send_line_and_echo("/z chat-a-back", "chat-a-back"):
+		_finish(1)
+		return
 	# Chat disconnect must NOT drop the battle session (UDP keeps going).
 	_online._chat_link.reset()
 	await get_tree().create_timer(0.5).timeout
@@ -2508,6 +2552,16 @@ func _typing_discipline_leg() -> bool:
 			return not (get_viewport().gui_get_focus_owner() is LineEdit), 2.0):
 		_errors.append("la línea no cerró (disciplina)")
 		return false
+	# Aim AWAY from the keep before the control attack: a landed swing
+	# lunges the character (LungeSpeed) and the pocket between the solid
+	# dummy and the keep's one-sided north face traps anything that
+	# wanders ~1 m north of the z=-4 spawn.
+	var me_aim: Node = _local_character()
+	if me_aim != null:
+		var rig_aim = _combat_rig()
+		if rig_aim != null:
+			rig_aim.set_look(_aim(me_aim.global_position,
+					me_aim.global_position + Vector3(0, 0, 5)), 0.0)
 	_wire_batches = 0
 	_wire_buttons = 0
 	_wire_on = true
@@ -2519,16 +2573,16 @@ func _typing_discipline_leg() -> bool:
 	if not on_wire:
 		_errors.append("el ataque no se recuperó tras cerrar el chat")
 		return false
-	# The move proof is on the WIRE too: one frame of held input must
-	# reach the batches (a single frame nudges a few centimetres — from
-	# no spawn does that cross the keep's one-sided face).
+	# The move proof is on the WIRE too — but capped at40 ms (two
+	# physics ticks): that is ≤0.2 m of drift, safe from every spawn
+	# (the z=-4 pocket between the solid dummy and the keep's one-sided
+	# face traps anything that wanders ~1 m north).
 	_wire_batches = 0
 	_wire_move_x = 0.0
 	_wire_move_y = 0.0
 	_wire_on = true
 	Input.action_press("move_forward")
-	await get_tree().process_frame
-	await get_tree().process_frame
+	await get_tree().create_timer(0.04).timeout
 	Input.action_release("move_forward")
 	_wire_on = false
 	if _wire_batches == 0 or (_wire_move_x == 0.0 and _wire_move_y == 0.0):
@@ -2543,12 +2597,22 @@ func _typing_discipline_leg() -> bool:
 ## (with a positive control after the refill) and an over-long line
 ## arrives capped at the server's255 characters.
 func _chat_limits_leg() -> bool:
-	var log_before: int = _chat_log.size()
+	var own_ref: String = OnlineMain.char_ref_from_ticket(_config.ticket)
+	var own_before: int = 0
+	for entry: Dictionary in _chat_log:
+		if str(entry.get("charref", "")) == own_ref:
+			own_before += 1
 	if not await _chat_type_line(""):
 		return false
 	await get_tree().create_timer(1.0).timeout
-	if _chat_log.size() != log_before:
-		_errors.append("la línea vacía produjo un mensaje")
+	var own_after: int = 0
+	for entry: Dictionary in _chat_log:
+		if str(entry.get("charref", "")) == own_ref:
+			own_after += 1
+	if own_after != own_before:
+		# Only OUR messages count: the other clients legitimately talk
+		# (the same-name account probes with the same display name).
+		_errors.append("la línea vacía produjo un mensaje propio")
 		return false
 	_chat_sends.append({"text": "xy-unknown", "ms": Time.get_ticks_msec()})
 	if not await _chat_type_line("/s NadiePorAqui xy-unknown"):
@@ -2744,7 +2808,7 @@ func _run_chat_listener() -> void:
 	if not await _chat_send_line_and_echo("chat-c-ctl-2", "chat-c-ctl-2"):
 		_finish(1)
 		return
-	if not await _wait_file("chat-done", 60.0):
+	if not await _wait_file("chat-done", 150.0):
 		_errors.append("nunca llegó chat-done")
 		_finish(1)
 		return

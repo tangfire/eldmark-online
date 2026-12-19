@@ -91,6 +91,13 @@ done
 sleep 3 # heartbeats + presence rosters into Nakama
 
 echo "== phase 2: four-account matrix through the real chat input box =="
+# Sample the zone's tick/queue metrics across the whole client phase
+# (bounded:60×3s — the M6-2B performance record for TEST_RESULTS).
+( for _i in $(seq 1 60); do
+    curl -sf http://127.0.0.1:24701/metrics >> "$RES/metrics_zone_a.log" 2>/dev/null
+    echo "--- $(date +%s)" >> "$RES/metrics_zone_a.log"
+    sleep 3
+  done ) >/dev/null 2>&1 &
 # ChatA/ChatB/ChatC/ChatA2 in zone A, ChatD in zone B. ChatA2 shares
 # ChatA's DEVICE (same account, second character). All five go through
 # the real input box; coordination files live next to the reports.
@@ -259,7 +266,22 @@ check(not has(D, "chat-r2"), "D's refused reply was echoed")
 check(any("no está conectado" in e.get("text", "") for e in D.get("chat_rejected", [])),
       "D got no unified refusal for the offline character")
 
-#9. Reconnect + battle survival are asserted inside A's report (errors
+#9. Zone-switch routing (§3 row5): the chat follows the committed
+#    zone — A→B moves the zone say to ChatD (and only there), the
+#    return moves it back to ChatB; the switch itself and the rollback
+#    probes are asserted through the report keys.
+check(A.get("zone_switched") is True, "the A->B switch did not complete")
+check(A.get("zone_switch_return") is True, "the B->A return did not complete")
+check(has(D, "chat-b-1"), "D did not receive the zone say after the switch")
+check(not has(B, "chat-b-1"), "B still received the zone say from the other zone")
+check(not has(C, "chat-b-1"), "C received the cross-zone say")
+check(not has(S, "chat-b-1"), "the same-name account received the cross-zone say")
+check(not has(A2, "chat-b-1"), "A2 received the cross-zone say")
+check(has(B, "chat-a-back"), "B did not receive the zone say after the return")
+check(not has(D, "chat-a-back"), "D still received the zone say after the return")
+check(not has(C, "chat-a-back"), "C received the zone say after the return")
+
+#10. Reconnect + battle survival are asserted inside A's report (errors
 #    empty covers the exactly-once delivery and the ack advance).
 check("battle_swing_landed" in A.get("chat_legs", {}), "battle leg not recorded")
 
