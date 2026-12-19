@@ -33,7 +33,8 @@ type partyRPCFixture struct {
 	alice    *CharacterState
 	bob      *CharacterState
 	rcv      *partywire.Receiver
-	drained  int // cursor into stream.sentData
+	drained  int     // cursor into stream.sentData
+	clk      *jClock // the Service's injectable clock (expiry tests)
 }
 
 func newPartyRPCFixture(t *testing.T) *partyRPCFixture {
@@ -58,14 +59,17 @@ func newPartyRPCFixture(t *testing.T) *partyRPCFixture {
 	sessions.Bind("u-bob", party.CharRef(bob.CharRef), "sock-bob")
 
 	push := newStreamPush(stream)
-	// the PRODUCTION dependency assembly over the fake store
+	// the PRODUCTION dependency assembly over the fake store; the clock is
+	// injectable so expiry paths can be driven without real time
+	clk := &jClock{t: time.Unix(1700000000, 0)}
 	deps := storeDeps(store, store)
 	deps.Presence = chatPresenceDeps()
-	svc := partyapp.NewService(party.NewManager(party.RealClock{}),
-		newLiveDirectory(sessions, deps), push, party.RealClock{})
+	svc := partyapp.NewService(party.NewManager(clk),
+		newLiveDirectory(sessions, deps), push, clk)
 	f := &partyRPCFixture{
 		store: store, stream: stream, sessions: sessions, push: push,
 		svc: svc, alice: alice, bob: bob, rcv: partywire.NewReceiver(),
+		clk: clk,
 	}
 	f.handlers = partyRPCHandlers(&partyRPCDeps{
 		svc: svc, sessions: sessions, store: store, push: push,

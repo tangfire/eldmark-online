@@ -1043,6 +1043,28 @@ func (m *Manager) Party(pid PartyID) (PartySnapshot, bool) {
 	return ps, true
 }
 
+// PartyOf returns the party a character currently belongs to (the
+// heartbeat's roster sync and the share-offer membership check read it
+// without an actor; M6-2C-NIGHT-02 N).
+func (m *Manager) PartyOf(ref CharRef) (PartySnapshot, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p := m.partyByMember[ref]
+	if p == nil {
+		return PartySnapshot{}, false
+	}
+	ps := PartySnapshot{
+		ID: p.id, Revision: p.revision, Leader: p.leader,
+		Members: make([]MemberSnapshot, 0, len(p.members)),
+	}
+	for _, mem := range p.members {
+		ps.Members = append(ps.Members, MemberSnapshot{
+			CharRef: mem.charRef, Online: mem.state == Active,
+		})
+	}
+	return ps, true
+}
+
 // PartyIDs lists the live parties (ascending, deterministic) for the
 // status scheduler's dynamic membership.
 func (m *Manager) PartyIDs() []PartyID {

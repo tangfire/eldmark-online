@@ -19,6 +19,7 @@ package partyapp
 
 import (
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/heroiclabs/nakama-project-template/internal/party"
@@ -96,6 +97,9 @@ type Service struct {
 	dir  Directory
 	push PushSink
 	clk  party.Clock
+
+	sweepMu    sync.Mutex
+	sweepHooks []func(now time.Time) // periodic work on the ONE lifecycle
 }
 
 // NewService builds the adapter (clock nil = the manager's real clock
@@ -115,6 +119,12 @@ func (s *Service) PartyIDs() []party.PartyID { return s.mgr.PartyIDs() }
 // Party returns one party's snapshot by id (false = no such party).
 func (s *Service) Party(pid party.PartyID) (party.PartySnapshot, bool) {
 	return s.mgr.Party(pid)
+}
+
+// PartyOf returns the party of one character (the heartbeat roster sync
+// and the share-offer membership check; false = partyless).
+func (s *Service) PartyOf(ref party.CharRef) (party.PartySnapshot, bool) {
+	return s.mgr.PartyOf(ref)
 }
 
 func (s *Service) owned(a Actor) error {
@@ -491,7 +501,23 @@ func (s *Service) Sweep() []party.Event {
 	if len(evs) > 0 {
 		s.deliver(Actor{}, party.Result{Code: party.OK, Events: evs})
 	}
+	// hooks share this single lifecycle (e.g. quest share offer expiry):
+	// registered once at wiring, run after the core's own expiry.
+	s.sweepMu.Lock()
+	hooks := append([]func(now time.Time){}, s.sweepHooks...)
+	s.sweepMu.Unlock()
+	for _, fn := range hooks {
+		fn(s.clk.Now())
+	}
 	return evs
+}
+
+// AddSweepHook registers periodic work onto the ONE sweep driver (call
+// once at wiring, before the ticker starts).
+func (s *Service) AddSweepHook(fn func(now time.Time)) {
+	s.sweepMu.Lock()
+	s.sweepHooks = append(s.sweepHooks, fn)
+	s.sweepMu.Unlock()
 }
 
 // Now exposes the adapter clock (tests and TTL math).

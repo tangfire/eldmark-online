@@ -18,6 +18,7 @@ package main
 import (
 	"errors"
 	"strconv"
+	"sync"
 )
 
 // Share errors (mapped to RPC codes by the integration layer).
@@ -61,13 +62,18 @@ func progressOf(m ShareMember) *QuestProgress {
 // QuestShareOffer is one pending offer. Responded records who already
 // accepted it (duplicate responses are refused with zero side effects).
 type QuestShareOffer struct {
-	OfferID   string   `json:"offer_id"`
-	From      string   `json:"from"`
-	QuestID   string   `json:"quest_id"`
-	Zone      string   `json:"zone"`
-	CreatedAt int64    `json:"created_at"`
-	ExpiresAt int64    `json:"expires_at"`
+	OfferID   string `json:"offer_id"`
+	From      string `json:"from"`
+	QuestID   string `json:"quest_id"`
+	Zone      string `json:"zone"`
+	CreatedAt int64  `json:"created_at"`
+	ExpiresAt int64  `json:"expires_at"`
+	// Responded records who ANSWERED (accept or decline) — one response
+	// per member, either way (M6-2C-NIGHT-02 N).
 	Responded []string `json:"responded"`
+	// Recipients are the members the offer was pushed to (expiry
+	// cancellations go back to them plus the sender).
+	Recipients []string `json:"recipients"`
 }
 
 // QuestShareBoard holds the live offers plus the per-sender cooldowns.
@@ -76,6 +82,10 @@ type QuestShareOffer struct {
 // it). No goroutine: Expire() is the periodic backstop, Respond also
 // drops an expired offer lazily (same discipline as the party core).
 type QuestShareBoard struct {
+	// mu serializes every board operation: concurrent accepts of ONE
+	// offer race here, never inside the caller's storage transaction
+	// (M6-2C-NIGHT-02 N).
+	mu        sync.Mutex
 	offers    map[string]*QuestShareOffer
 	bySender  map[string]string // sender ref → their live offer id
 	lastOffer map[string]int64  // sender ref → last accepted offer time
@@ -112,6 +122,8 @@ func shareMember(party []ShareMember, ref string) (ShareMember, bool) {
 // a new offer supersedes the sender's previous one.
 func (b *QuestShareBoard) Offer(from, questID, zone string, party []ShareMember,
 	now int64) (QuestShareOffer, []string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	def, ok := questDef(questID)
 	if !ok {
 		return QuestShareOffer{}, nil, ErrQuestNotFound
@@ -142,7 +154,6 @@ func (b *QuestShareBoard) Offer(from, questID, zone string, party []ShareMember,
 		CreatedAt: now,
 		ExpiresAt: now + questShareTTLSeconds,
 	}
-	b.offers[offer.OfferID] = offer
 	b.bySender[from] = offer.OfferID
 	b.lastOffer[from] = now
 
@@ -157,6 +168,8 @@ func (b *QuestShareBoard) Offer(from, questID, zone string, party []ShareMember,
 			recipients = append(recipients, m.Ref)
 		}
 	}
+	offer.Recipients = recipients
+	b.offers[offer.OfferID] = offer
 	return *offer, recipients, nil
 }
 
@@ -169,6 +182,8 @@ func (b *QuestShareBoard) Offer(from, questID, zone string, party []ShareMember,
 // the response so a duplicate can never double-accept.
 func (b *QuestShareBoard) Respond(offerID, responder string, party []ShareMember,
 	now int64) (QuestShareOffer, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	offer, ok := b.offers[offerID]
 	if !ok {
 		return QuestShareOffer{}, ErrShareOfferNotFound
@@ -202,22 +217,49 @@ func (b *QuestShareBoard) Respond(offerID, responder string, party []ShareMember
 	return *offer, nil
 }
 
-// Expire drops every offer past its deadline and returns how many died
-// (the caller delivers nothing — offers are addressed notices the RPC
-// layer already pushed). Bounded, no per-offer goroutine.
-func (b *QuestShareBoard) Expire(now int64) int {
-	removed := 0
+// Expire drops every offer past its deadline and RETURNS them so the
+// caller can push the cancellation to their recipients (the notices are
+// addressed; nothing here sends). Bounded, no per-offer goroutine.
+func (b *QuestShareBoard) Expire(now int64) []QuestShareOffer {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var expired []QuestShareOffer
 	for id, o := range b.offers {
 		if now > o.ExpiresAt {
+			expired = append(expired, *o)
 			b.removeOffer(id)
-			removed++
 		}
 	}
-	return removed
+	return expired
+}
+
+// Decline is the target's refusal: it records the answer (one response
+// per member either way) without touching any quest state — and without
+// consuming the responder's eligibility for anything else.
+func (b *QuestShareBoard) Decline(offerID, responder string, now int64) (QuestShareOffer, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	offer, ok := b.offers[offerID]
+	if !ok {
+		return QuestShareOffer{}, ErrShareOfferNotFound
+	}
+	if now > offer.ExpiresAt {
+		b.removeOffer(offerID)
+		return QuestShareOffer{}, ErrShareOfferExpired
+	}
+	for _, ref := range offer.Responded {
+		if ref == responder {
+			return QuestShareOffer{}, ErrShareAlreadyResponded
+		}
+	}
+	offer.Responded = append(offer.Responded, responder)
+	return *offer, nil
 }
 
 // Live returns the offer of its id for reads/tests (nil when absent).
 func (b *QuestShareBoard) Live(offerID string) (QuestShareOffer, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	o, ok := b.offers[offerID]
 	if !ok {
 		return QuestShareOffer{}, false

@@ -77,6 +77,9 @@ type Receiver struct {
 	// can never resurrect them (M6-2C-NIGHT-02 H3). Bounded FIFO.
 	retired      map[uint64]bool
 	retiredOrder []uint64
+	// offers are transient share prompts keyed by offer id (a missed one
+	// is simply re-offered by the sender; no snapshot carries them).
+	offers map[string]QuestShareOfferMsg
 }
 
 // NewReceiver builds an empty receiver.
@@ -87,6 +90,7 @@ func NewReceiver() *Receiver {
 		pendingResync: map[string]bool{},
 		eventKeys:     map[string]bool{},
 		retired:       map[uint64]bool{},
+		offers:        map[string]QuestShareOfferMsg{},
 	}
 }
 
@@ -166,6 +170,26 @@ func (r *Receiver) Apply(data []byte) (Outcome, string) {
 		}
 		delete(r.invites, id)
 		r.retireInvite(id)
+		return Applied, ""
+	case TypeShareOffer:
+		var m QuestShareOfferMsg
+		if err := unmarshal(env.Raw, &m); err != nil {
+			return Malformed, ""
+		}
+		if m.OfferID == "" || m.QuestID == "" || m.From == "" {
+			return Dropped, ""
+		}
+		r.offers[m.OfferID] = m
+		return Applied, ""
+	case TypeShareOfferCancelled:
+		var m QuestShareOfferCancelledMsg
+		if err := unmarshal(env.Raw, &m); err != nil {
+			return Malformed, ""
+		}
+		if _, live := r.offers[m.OfferID]; !live {
+			return Dropped, ""
+		}
+		delete(r.offers, m.OfferID)
 		return Applied, ""
 	case TypeSnapshot:
 		var m PartySnapshot
@@ -428,6 +452,16 @@ func (r *Receiver) Invites() []PartyInvitation {
 		out = append(out, inv)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].InviteID < out[j].InviteID })
+	return out
+}
+
+// Offers returns the live share offers (sorted by id).
+func (r *Receiver) Offers() []QuestShareOfferMsg {
+	out := make([]QuestShareOfferMsg, 0, len(r.offers))
+	for _, o := range r.offers {
+		out = append(out, o)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].OfferID < out[j].OfferID })
 	return out
 }
 

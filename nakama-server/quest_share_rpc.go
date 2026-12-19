@@ -1,0 +1,306 @@
+package main
+
+// Quest share RPCs (M6-2C-NIGHT-02 N — social.md §3.3): an active
+// member offers a quest to the eligible members of their party in the
+// same zone; each recipient actively accepts (starting at stage0 on
+// THEIR OWN progress, via the existing OCC character mutation) or
+// declines. Requests carry only refs and the offer id — the session
+// proves WHO (sessionUser + resolveOwnRef), the generation comes from
+// the session registry, and no account id or internal state leaves the
+// server.
+//
+// Independence from kill progress (proven in the tests): sharing a
+// quest touches only the accept path — the kill/progress_event pipeline
+// never sees an offer, and an offer never advances a kill counter.
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"time"
+
+	"github.com/heroiclabs/nakama-common/runtime"
+	"github.com/heroiclabs/nakama-project-template/internal/party"
+	"github.com/heroiclabs/nakama-project-template/internal/partyapp"
+	"github.com/heroiclabs/nakama-project-template/internal/partywire"
+)
+
+// RPC ids.
+const (
+	rpcIDQuestShareOffer   = "quest_share_offer"
+	rpcIDQuestShareRespond = "quest_share_respond"
+)
+
+// Wire error codes (share range:90-99).
+const (
+	shareCodeNotFound    = 90
+	shareCodeExpired     = 91
+	shareCodeResponded   = 92
+	shareCodeWrongZone   = 93
+	shareCodeNotInParty  = 94
+	shareCodeRateLimited = 95
+	shareCodeFailed      = 99
+)
+
+// questShareDeps is what the two handlers share.
+type questShareDeps struct {
+	svc      *partyapp.Service
+	sessions *sessionRegistry
+	store    socialIO
+	push     *streamPush
+	board    *QuestShareBoard
+}
+
+type questShareOfferReq struct {
+	ActorRef string `json:"actor_ref"`
+	QuestID  string `json:"quest_id"`
+}
+
+type questShareRespondReq struct {
+	ActorRef string `json:"actor_ref"`
+	OfferID  string `json:"offer_id"`
+	Accept   bool   `json:"accept"`
+}
+
+type questShareResp struct {
+	OK      bool   `json:"ok"`
+	OfferID string `json:"offer_id,omitempty"`
+}
+
+func questShareErr(err error) error {
+	switch err {
+	case ErrQuestNotFound:
+		return runtime.NewError("quest: not found", 5)
+	case ErrQuestActive:
+		return runtime.NewError("quest: already active", 9)
+	case ErrQuestCompleted:
+		return runtime.NewError("quest: already completed", 9)
+	case ErrQuestPrereq:
+		return runtime.NewError("quest: prerequisite missing", 9)
+	case ErrShareOfferNotFound:
+		return runtime.NewError("quest share: offer not found", shareCodeNotFound)
+	case ErrShareOfferExpired:
+		return runtime.NewError("quest share: offer expired", shareCodeExpired)
+	case ErrShareAlreadyResponded:
+		return runtime.NewError("quest share: already answered", shareCodeResponded)
+	case ErrShareWrongZone:
+		return runtime.NewError("quest share: not in the offer's zone", shareCodeWrongZone)
+	case ErrShareNotInParty:
+		return runtime.NewError("No estás en un grupo.", shareCodeNotInParty)
+	case ErrShareRateLimited:
+		return runtime.NewError("quest share: wait before offering again", shareCodeRateLimited)
+	default:
+		return runtime.NewError("quest share: failed, retry", shareCodeFailed)
+	}
+}
+
+// shareActor resolves the session's character with its issued generation
+// and returns the legacy character id (the OCC storage key).
+func (d *questShareDeps) shareActor(ctx context.Context, uid, actorRef string) (partyapp.Actor, string, error) {
+	st, err := resolveOwnRef(ctx, d.store, uid, actorRef)
+	if err != nil {
+		return partyapp.Actor{}, "", err
+	}
+	sessionID, _ := ctx.Value(runtime.RUNTIME_CTX_SESSION_ID).(string)
+	ref := party.CharRef(st.CharRef)
+	return partyapp.Actor{
+		User: uid, Ref: ref,
+		Gen: d.sessions.ActorGen(ref, sessionID),
+	}, st.CharacterID, nil
+}
+
+// sharePartyMembers loads the roster with each member's zone and quest
+// state: the RESPONDER's state is the live OCC object (passed in as
+// responderState, only non-nil for the responder); other members' states
+// are read-only copies (the board only reads the responder's).
+func (d *questShareDeps) sharePartyMembers(ctx context.Context, ps party.PartySnapshot,
+	responderRef party.CharRef, responderState *QuestProgress) ([]ShareMember, error) {
+	members := make([]ShareMember, 0, len(ps.Members))
+	for _, m := range ps.Members {
+		rec := chatPresenceOf(string(m.CharRef))
+		zone := ""
+		if rec != nil {
+			zone = rec.ZoneID
+		}
+		sm := ShareMember{Ref: string(m.CharRef), Zone: zone}
+		if m.CharRef == responderRef && responderState != nil {
+			sm.Quests = responderState
+		} else {
+			// read-only view for everyone else (Offer's CanAccept reads
+			// each member's state; Respond only ever reads the responder's)
+			user, char, ok, err := ResolveCharRef(ctx, d.store, string(m.CharRef))
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				st, found, err := peekCharacter(ctx, d.store, user, char)
+				if err != nil {
+					return nil, err
+				}
+				if found {
+					sm.Quests = &st.Quests
+				}
+			}
+		}
+		members = append(members, sm)
+	}
+	return members, nil
+}
+
+// shareExpiryHook is the sweep callback that expires offers and pushes
+// the cancellation to their recipients plus the sender (wired once onto
+// Service.AddSweepHook — the ONE lifecycle driver).
+func shareExpiryHook(push *streamPush, board *QuestShareBoard) func(now time.Time) {
+	return func(now time.Time) {
+		for _, o := range board.Expire(now.Unix()) {
+			recips := make([]party.CharRef, 0, len(o.Recipients)+1)
+			seen := map[party.CharRef]bool{}
+			for _, r := range o.Recipients {
+				ref := party.CharRef(r)
+				if !seen[ref] {
+					seen[ref] = true
+					recips = append(recips, ref)
+				}
+			}
+			if !seen[party.CharRef(o.From)] {
+				recips = append(recips, party.CharRef(o.From))
+			}
+			wire, err := partywire.Marshal(partywire.QuestShareOfferCancelledMsg{
+				Type:    partywire.TypeShareOfferCancelled,
+				OfferID: o.OfferID, Reason: "expired",
+			})
+			if err == nil {
+				push.Send(recips, wire)
+			}
+		}
+	}
+}
+
+// questShareRPCHandlers builds the two handlers over the shared deps.
+func questShareRPCHandlers(d *questShareDeps) map[string]nakamaRpcFunc {
+	return map[string]nakamaRpcFunc{
+		rpcIDQuestShareOffer:   d.rpcOffer,
+		rpcIDQuestShareRespond: d.rpcRespond,
+	}
+}
+
+func (d *questShareDeps) rpcOffer(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runtime.NakamaModule, payload string) (string, error) {
+	uid, err := sessionUser(ctx)
+	if err != nil {
+		return "", err
+	}
+	req := questShareOfferReq{}
+	if payload == "" {
+		return "", errUnmarshal
+	}
+	if err := json.Unmarshal([]byte(payload), &req); err != nil {
+		return "", errUnmarshal
+	}
+	actor, _, err := d.shareActor(ctx, uid, req.ActorRef)
+	if err != nil {
+		return "", mapSocialErr(err)
+	}
+	ps, ok := d.svc.PartyOf(actor.Ref)
+	if !ok {
+		return "", runtime.NewError("No estás en un grupo.", shareCodeNotInParty)
+	}
+	rec := chatPresenceOf(string(actor.Ref))
+	if rec == nil {
+		return "", runtime.NewError("quest share: not in the world", 9)
+	}
+	members, err := d.sharePartyMembers(ctx, ps, actor.Ref, nil)
+	if err != nil {
+		return "", runtime.NewError("quest share: lookup failed, retry", shareCodeFailed)
+	}
+	offer, recipients, err := d.board.Offer(string(actor.Ref), req.QuestID,
+		rec.ZoneID, members, nowTick())
+	if err != nil {
+		return "", questShareErr(err)
+	}
+	// push the offer prompt to the eligible members (explicit list —
+	// never a broadcast; an empty list simply pushes nothing)
+	if len(recipients) > 0 {
+		msg := partywire.QuestShareOfferMsg{
+			Type: partywire.TypeShareOffer, OfferID: offer.OfferID,
+			QuestID: req.QuestID, From: string(actor.Ref),
+			FromName: string(actor.Ref), // resolved by the wire layer later
+			TTL:      int(offer.ExpiresAt - nowTick()),
+		}
+		if wire, err := partywire.Marshal(msg); err == nil {
+			refs := make([]party.CharRef, 0, len(recipients))
+			for _, r := range recipients {
+				refs = append(refs, party.CharRef(r))
+			}
+			d.push.Send(refs, wire)
+		}
+	}
+	out, err := json.Marshal(questShareResp{OK: true, OfferID: offer.OfferID})
+	if err != nil {
+		return "", errMarshal
+	}
+	return string(out), nil
+}
+
+func (d *questShareDeps) rpcRespond(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runtime.NakamaModule, payload string) (string, error) {
+	uid, err := sessionUser(ctx)
+	if err != nil {
+		return "", err
+	}
+	req := questShareRespondReq{}
+	if payload == "" {
+		return "", errUnmarshal
+	}
+	if err := json.Unmarshal([]byte(payload), &req); err != nil {
+		return "", errUnmarshal
+	}
+	actor, charID, err := d.shareActor(ctx, uid, req.ActorRef)
+	if err != nil {
+		return "", mapSocialErr(err)
+	}
+	rec := chatPresenceOf(string(actor.Ref))
+	if rec == nil {
+		return "", runtime.NewError("quest share: not in the world", 9)
+	}
+	ps, ok := d.svc.PartyOf(actor.Ref)
+	if !ok {
+		// the responder left their party: the membership check inside
+		// Respond would fail anyway — answer with the original copy
+		return "", runtime.NewError("No estás en un grupo.", shareCodeNotInParty)
+	}
+	// ONE OCC mutation: the board check and the accept (or decline) land
+	// in the same character write — a failure never half-applies and a
+	// retry re-runs against the same offer.
+	var resultErr error
+	_, err = mutateCharacter(ctx, d.store, uid, charID, false,
+		func(s *CharacterState) error {
+			members, merr := d.sharePartyMembers(ctx, ps, actor.Ref, &s.Quests)
+			if merr != nil {
+				resultErr = merr
+				return merr
+			}
+			now := nowTick()
+			if req.Accept {
+				if _, rerr := d.board.Respond(req.OfferID, string(actor.Ref), members, now); rerr != nil {
+					resultErr = rerr
+					return rerr
+				}
+				return nil
+			}
+			if _, rerr := d.board.Decline(req.OfferID, string(actor.Ref), now); rerr != nil {
+				resultErr = rerr
+				return rerr
+			}
+			return nil
+		})
+	if err != nil {
+		if resultErr != nil {
+			return "", questShareErr(resultErr)
+		}
+		return "", err
+	}
+	out, err := json.Marshal(questShareResp{OK: true, OfferID: req.OfferID})
+	if err != nil {
+		return "", errMarshal
+	}
+	return string(out), nil
+}

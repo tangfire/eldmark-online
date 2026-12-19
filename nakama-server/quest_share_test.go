@@ -261,8 +261,8 @@ func TestQuestShareExpired(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := board.Expire(shareNow + 10 + questShareTTLSeconds + 1); n != 1 {
-		t.Fatalf("swept %d offers, want1", n)
+	if expired := board.Expire(shareNow + 10 + questShareTTLSeconds + 1); len(expired) != 1 {
+		t.Fatalf("swept %d offers, want1", len(expired))
 	}
 	if _, ok := board.Live(o2.OfferID); ok {
 		t.Fatal("the sweep left a dead offer behind")

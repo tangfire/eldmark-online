@@ -21,6 +21,11 @@ import (
 	"time"
 
 	"github.com/heroiclabs/nakama-common/runtime"
+	"sort"
+
+	"github.com/heroiclabs/nakama-project-template/internal/party"
+	"github.com/heroiclabs/nakama-project-template/internal/partyapp"
+	"github.com/heroiclabs/nakama-project-template/internal/partywire"
 )
 
 const (
@@ -102,7 +107,72 @@ func SignHeartbeat(h heartbeatRequest, key []byte) string {
 		h.MaxPlayers, h.Sessions, h.Tick, h.State, h.TS), key)
 }
 
-func rpcZoneHeartbeat(reg *zoneRegistry, ticketKey []byte) nakamaRpcFunc {
+// partyRosterOut is one party in the heartbeat RESPONSE: the authoritative
+// roster for the zone's characters (M6-2C-NIGHT-02 N — the zone freezes
+// this at kill time, so membership/extension checks run against one
+// consistent version). Cross-zone members are included in full: the
+// extension rule reaches them.
+type partyRosterOut struct {
+	PartyID string   `json:"party_id"`
+	Leader  string   `json:"leader"`
+	Members []string `json:"members"`
+}
+
+// partyRostersForZone collects the parties of every character currently
+// in the given zone (presence table = the zone's live roster). A nil svc
+// (party switch off) returns nil: the response keeps its old shape.
+func partyRostersForZone(svc *partyapp.Service, zoneID string) []partyRosterOut {
+	if svc == nil || zoneID == "" {
+		return nil
+	}
+	refs := zonePresenceRefs(zoneID)
+	if len(refs) == 0 {
+		return nil
+	}
+	seen := map[uint64]bool{}
+	out := make([]partyRosterOut, 0, 4)
+	for _, ref := range refs {
+		ps, ok := svc.PartyOf(party.CharRef(ref))
+		if !ok || seen[uint64(ps.ID)] {
+			continue
+		}
+		seen[uint64(ps.ID)] = true
+		members := make([]string, 0, len(ps.Members))
+		for _, m := range ps.Members {
+			members = append(members, string(m.CharRef))
+		}
+		out = append(out, partyRosterOut{
+			PartyID: partywire.U64(uint64(ps.ID)),
+			Leader:  string(ps.Leader),
+			Members: members,
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// zonePresenceRefs lists the characters present in one zone (sorted;
+// the presence table's own lock only — never held across the party or
+// push locks).
+func zonePresenceRefs(zoneID string) []string {
+	chatPresenceMu.RLock()
+	defer chatPresenceMu.RUnlock()
+	var out []string
+	for ref, rec := range chatPresence {
+		if rec.ZoneID == zoneID {
+			out = append(out, ref)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// rpcZoneHeartbeat: rosters may be nil (party feature off) — the
+// response then matches the pre-party shape exactly.
+func rpcZoneHeartbeat(reg *zoneRegistry, ticketKey []byte,
+	rosters func(zoneID string) []partyRosterOut) nakamaRpcFunc {
 	return func(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runtime.NakamaModule, payload string) (string, error) {
 		req := heartbeatRequest{}
 		if err := json.Unmarshal([]byte(payload), &req); err != nil {
@@ -120,7 +190,18 @@ func rpcZoneHeartbeat(reg *zoneRegistry, ticketKey []byte) nakamaRpcFunc {
 		})
 		logger.Debug("zone_heartbeat zone=%s sessions=%d tick=%d state=%s",
 			req.ZoneID, req.Sessions, req.Tick, req.State)
-		return `{"ok":true}`, nil
+		if rosters == nil {
+			return `{"ok":true}`, nil
+		}
+		out := map[string]any{"ok": true}
+		if r := rosters(req.ZoneID); len(r) > 0 {
+			out["party_rosters"] = r
+		}
+		body, err := json.Marshal(out)
+		if err != nil {
+			return "", errMarshal
+		}
+		return string(body), nil
 	}
 }
 

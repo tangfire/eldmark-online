@@ -71,7 +71,12 @@ func InitModule(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runti
 	if err := initializer.RegisterRpc(rpcIdJoinZone, rpcJoinZone(zoneCfg, zoneReg, progIO)); err != nil {
 		return err
 	}
-	if err := initializer.RegisterRpc(rpcIdZoneHeartbeat, rpcZoneHeartbeat(zoneReg, zoneCfg.TicketKey)); err != nil {
+	if err := initializer.RegisterRpc(rpcIdZoneHeartbeat, rpcZoneHeartbeat(zoneReg, zoneCfg.TicketKey,
+		// late-bound: by the time a beat arrives the party Service exists
+		// (nil while ELDMARK_PARTY_RPC=off → the pre-party response shape)
+		func(zoneID string) []partyRosterOut {
+			return partyRostersForZone(partyChatService, zoneID)
+		})); err != nil {
 		return err
 	}
 	if err := initializer.RegisterRpc(rpcIdGetZones, rpcGetZones(zoneReg)); err != nil {
@@ -186,6 +191,20 @@ func InitModule(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runti
 		// the2 Hz cross-zone status loop: pulls the live zones' published
 		// samples, merges latest-wins, pushes the staggered frames
 		// (M6-2C-NIGHT-02 M)
+		// quest share (M6-2C-NIGHT-02 N): one board, offers expire on
+		// the SAME sweep lifecycle (cancellations pushed to recipients),
+		// accepts land in one OCC character mutation.
+		shareBoard := NewQuestShareBoard()
+		shareDeps := &questShareDeps{
+			svc: partySvc, sessions: partySessions, store: progIO,
+			push: push, board: shareBoard,
+		}
+		for id, fn := range questShareRPCHandlers(shareDeps) {
+			if err := initializer.RegisterRpc(id, fn); err != nil {
+				return err
+			}
+		}
+		partySvc.AddSweepHook(shareExpiryHook(push, shareBoard))
 		if _, started := startPartyStatusTicker(ctx, partyStatusDeps{
 			svc: partySvc, table: newZoneStatusTable(), push: push,
 			key: []byte(zoneCfg.TicketKey), every: partywire.StatusInterval,

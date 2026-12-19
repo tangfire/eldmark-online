@@ -197,6 +197,33 @@ type PartySnapshot struct {
 	Status    []StatusMember    `json:"status"`
 }
 
+// Quest share offers (M6-2C-NIGHT-02 N — social.md §3.3): a member
+// offers an ACTIVE quest to the eligible members of their party; each
+// recipient chooses (accept starts at stage0 on THEIR progress) or the
+// offer expires. The offer id is the round-trip token (duplicate
+// responses are refused server-side).
+const (
+	TypeShareOffer          = "quest_share_offer"
+	TypeShareOfferCancelled = "quest_share_offer_cancelled"
+)
+
+// QuestShareOfferMsg is the pushed offer prompt.
+type QuestShareOfferMsg struct {
+	Type     string `json:"type"`
+	OfferID  string `json:"offer_id"`
+	QuestID  string `json:"quest_id"`
+	From     string `json:"from"` // CharRef of the offering member
+	FromName string `json:"from_name"`
+	TTL      int    `json:"ttl_seconds"`
+}
+
+// QuestShareOfferCancelledMsg retires an offer (expired or superseded).
+type QuestShareOfferCancelledMsg struct {
+	Type    string `json:"type"`
+	OfferID string `json:"offer_id"`
+	Reason  string `json:"reason"` // "expired"
+}
+
 // Envelope is what the receiver unmarshals before switching on Type:
 // only the type field is read here, everything else stays raw so unknown
 // fields survive (forward compatibility).
