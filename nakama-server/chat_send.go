@@ -366,6 +366,14 @@ func rpcChatSend(io socialIO, stream chatStreamIO, ticketKey []byte) nakamaRpcFu
 			logger.Error("chat_send delivery: %v", err)
 			return "", runtime.NewError("chat_send: delivery failed, retry", 13)
 		}
+		{
+			sessions := make([]string, 0, len(target))
+			for _, p := range target {
+				sessions = append(sessions, p.GetSessionId())
+			}
+			logger.Debug("chat_send delivered msg=%s ch=%d sessions=%v",
+				deliver.MessageID, req.Channel, sessions)
+		}
 		// Accept the message into the conversation state.
 		rates.rememberAccepted(cleaned, scope, now)
 		if isWhisper && deliver.Target != nil {
