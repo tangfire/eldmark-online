@@ -618,10 +618,28 @@ func attach_chat_link(link: ChatLink) -> void:
 			and chat_link.message_received.is_connected(_on_chat_link_message):
 		chat_link.message_received.disconnect(_on_chat_link_message)
 		chat_link.send_rejected.disconnect(_on_chat_send_rejected)
+		if chat_link.party_message_received.is_connected(_on_party_link_data):
+			chat_link.party_message_received.disconnect(_on_party_link_data)
 	chat_link = link
 	if chat_link != null:
 		chat_link.message_received.connect(_on_chat_link_message)
 		chat_link.send_rejected.connect(_on_chat_send_rejected)
+		chat_link.party_state = _party # the link dispatches into OUR state
+		chat_link.party_message_received.connect(_on_party_link_data)
+
+
+## The Go-mode party link sharing the chat socket (null before the link
+## opens or when the server has the feature switched off).
+func get_party_link() -> PartyLink:
+	if chat_link != null and is_instance_valid(chat_link):
+		return chat_link.party_link
+	return null
+
+
+func _on_party_link_data(data: Dictionary) -> void:
+	var link := get_party_link()
+	if link != null:
+		link.dispatch(data)
 
 
 func _on_chat_link_message(message: NetMessages.ChatMessage) -> void:

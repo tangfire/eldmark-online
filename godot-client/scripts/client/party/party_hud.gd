@@ -18,6 +18,7 @@ const WIDTH: float = PartyFrame.SIZE.x
 var _client: NetClient = null
 var _prompt: PartyInvitePrompt = null
 var _frames: PartyFrames = null
+var _req_seq: int = 0
 
 
 func _init() -> void:
@@ -62,6 +63,33 @@ func get_frames() -> PartyFrames:
 func handle_command(command: ChatCommandParser.Command) -> bool:
 	if not is_instance_valid(_client):
 		return false
+	# Go mode: the JSON link owns the commands when it is armed; the
+	# original binary path stays for the non-Go servers (compatibility).
+	var link: PartyLink = _client.get_party_link()
+	if link != null and link.active:
+		var req := "hud-%d-%d" % [Time.get_ticks_msec(), _req_seq]
+		_req_seq += 1
+		match command.kind:
+			ChatCommandParser.Kind.INVITE:
+				# the chat box gives a NAME: the server resolves it
+				# uniquely (the same rule as the whisper target)
+				return link.send_invitation("", command.target, req)
+			ChatCommandParser.Kind.LEAVE:
+				var party: PartyState = _client.get_party()
+				if party == null or party.party_id.is_empty():
+					return false
+				return link.send_leave(party.party_id, req)
+			ChatCommandParser.Kind.KICK, ChatCommandParser.Kind.LEADER:
+				var ref := _member_ref_by_name(command.target)
+				if ref.is_empty():
+					return false
+				var party2: PartyState = _client.get_party()
+				if party2 == null or party2.party_id.is_empty():
+					return false
+				if command.kind == ChatCommandParser.Kind.KICK:
+					return link.send_kick(ref, party2.party_id, req)
+				return link.send_transfer(ref, party2.party_id, req)
+		return false
 	match command.kind:
 		ChatCommandParser.Kind.INVITE:
 			return _client.send_party_invite(command.target)
@@ -72,3 +100,19 @@ func handle_command(command: ChatCommandParser.Command) -> bool:
 		ChatCommandParser.Kind.LEADER:
 			return _client.send_party_leader(command.target)
 	return false
+
+
+## The CharRef of a CURRENT member whose display name matches
+## [param target_name] (case/accent-insensitive): kick and transfer only
+## accept members, so the party itself is the resolution universe.
+func _member_ref_by_name(target_name: String) -> String:
+	var party: PartyState = _client.get_party() if is_instance_valid(_client) else null
+	if party == null:
+		return ""
+	var wanted := NameRules.normalize_key(target_name)
+	for member: PartyState.Member in party.get_members():
+		if not member.char_ref.is_empty() \
+				and NameRules.normalize_key(member.display_name) == wanted:
+			return member.char_ref
+	return ""
+

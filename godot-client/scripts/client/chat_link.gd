@@ -11,12 +11,23 @@ extends Node
 ## touch the new session (M6-2B §0.1).
 
 signal message_received(message: NetMessages.ChatMessage)
+## A party/share JSON message arrived on THIS socket (Go mode): the
+## NetClient routes it into PartyLink.dispatch (M6-2C-NIGHT-02 O).
+signal party_message_received(data: Dictionary)
 ## The server refused an ASYNC send (rate/limit/not-bound/zone retry) —
 ## the HUD renders it as a system line.
 signal send_rejected(text: String)
 
 ## Bumped on every (re)open; callbacks carrying an older value are dropped.
 var generation: int = 0
+
+## The Go-mode party link sharing THIS socket (created on open, armed on
+## bind, invalidated on reset — one socket, one login, M6-2C-NIGHT-02 O).
+var party_link: PartyLink = null
+
+## The PartyState the link dispatches into (set once by the NetClient
+## when it attaches this chat link).
+var party_state: PartyState = null
 
 var _socket: NakamaSocket = null
 var _nakama_node: Node = null
@@ -105,6 +116,10 @@ func open(session: NakamaSession, client: NakamaClient, nakama_node) -> void:
 		_schedule_reconnect()
 		return
 	print("[ChatLink] connected gen=%d" % generation)
+	if party_link == null:
+		party_link = PartyLink.new()
+	# no actor yet: chat_bind() arms the commands with the confirmed ref
+	party_link.bind(_socket, generation, "", party_state)
 	# Subscribe to the chat stream's topic: server-side presence alone
 	# does not route the pushes to this socket (proven by phase0).
 	var join = await socket.join_chat_async(TOPIC_JOIN_TARGET,
@@ -128,6 +143,8 @@ func reset() -> void:
 	_closing = true
 	generation += 1
 	_bound = false
+	if party_link != null:
+		party_link.reset()
 	if _socket != null and is_instance_valid(_socket):
 		_socket.close()
 	_socket = null
@@ -147,6 +164,11 @@ func bind(actor_ref: String, zone_id: String, attempt: int = 0) -> void:
 		return
 	_actor_ref = actor_ref
 	_zone_id = zone_id
+	if party_link != null:
+		# the party commands are only valid once chat_bind confirmed the
+		# character on THIS socket (the same activation choke point the
+		# server uses for the session generation)
+		party_link.bind(_socket, generation, actor_ref, party_state)
 	var my_generation: int = generation
 	var payload: String = JSON.stringify({"char_ref": actor_ref, "zone_id": zone_id})
 	var res = await _socket.rpc_async("chat_bind", payload)
@@ -219,6 +241,12 @@ func _on_stream_data(msg, my_generation: int) -> void:
 	if typeof(parsed) != TYPE_DICTIONARY:
 		return
 	var data: Dictionary = parsed
+	# Go-mode party/share messages carry "type" and no message_id: route
+	# them before the chat filter (M6-2C-NIGHT-02 O).
+	var ptype := str(data.get("type", ""))
+	if ptype.begins_with("party_") or ptype.begins_with("quest_share_"):
+		party_message_received.emit(data)
+		return
 	if not data.has("message_id") or not data.has("sender"):
 		return # not ours (or a malformed one): never crash the socket
 	var mid := str(data.get("message_id", ""))

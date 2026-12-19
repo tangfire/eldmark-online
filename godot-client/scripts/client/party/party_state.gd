@@ -31,6 +31,9 @@ class Member:
 	extends RefCounted
 
 	var net_id: int = 0
+	## Cross-zone stable identity (Go mode / partywire). Empty on the
+	## original binary path, where net_id is the display key.
+	var char_ref: String = ""
 	var display_name: String = ""
 	## Quantized health from the record (0 dead, 1 to 255 alive).
 	var health_q: int = 255
@@ -40,6 +43,17 @@ class Member:
 	var position: Vector3 = Vector3.ZERO
 	## false until the first PARTY_STATUS with this member arrives.
 	var has_status: bool = false
+	## Zone instance the last status came from (a cross-zone party
+	## mixes instances; the UI must not assume one).
+	var zone: String = ""
+	## false when the server marked the frame stale (offline or zone
+	## switching): the position must not be drawn as live.
+	var stale: bool = false
+	## Server session state of the member (the roster's online flag).
+	var online: bool = true
+	## false when the server sent stamina as null (explicit unknown):
+	## the bar shows "no data" instead of a fabricated full bar.
+	var stamina_known: bool = true
 	# Smoothing of the 2 Hz positions (SOC-09): the position shown a moment ago, the last one that arrived and when.
 	var _from: Vector3 = Vector3.ZERO
 	var _stamp_msec: int = 0
@@ -72,13 +86,29 @@ class Invitation:
 
 	## Canonical name of the inviter.
 	var inviter: String = ""
-	## Server tick at which it expires.
+	## Server tick at which it expires (binary path).
 	var expire_tick: int = 0
+	## The server's invitation id — echoed back verbatim on accept or
+	## decline (Go mode; the server refuses a stale id, so a delayed
+	## click can never consume a replacement invitation).
+	var invite_id: String = ""
+	## CharRef of the inviter (Go mode).
+	var from_ref: String = ""
+	## Wall-clock expiry in msec (Go mode, from ttl_seconds);0 = unset.
+	var expire_at_msec: int = 0
 
 
 var _members: Array[Member] = []
 var _leader_id: int = 0
 var _invitations: Array[Invitation] = []
+## The leader's CharRef (Go mode; "" when there is none).
+var leader_ref: String = ""
+## The server's party id (Go mode): echoed on leave/kick/transfer so a
+## late click from a dead membership is refused server-side.
+var party_id: String = ""
+## The status sequence of the current party (Go mode: latest wins, an
+## older frame is dropped — the same rule as the Go receiver).
+var _status_seq: int = -1
 
 
 # --- Queries ----------------------------------------------------------------------------------
@@ -214,6 +244,9 @@ func clear() -> void:
 	var had_invitations: bool = not _invitations.is_empty()
 	_members.clear()
 	_leader_id = 0
+	leader_ref = ""
+	party_id = ""
+	_status_seq = -1
 	_invitations.clear()
 	if had_party:
 		roster_changed.emit()
@@ -226,3 +259,175 @@ func _index_of(key: String) -> int:
 		if NameRules.normalize_key(_invitations[i].inviter) == key:
 			return i
 	return -1
+
+
+# --- Go-mode JSON layer (partywire, M6-2C-NIGHT-02 O) -------------------------------
+# The CharRef-keyed path for the Go servers: the messages carry no net_id
+# (the cross-zone identity is char_ref), invitations round-trip their
+# invite_id, and unknown attributes are explicit (stamina null, stale
+# flags). The binary methods above stay untouched for the original
+# non-Go mode — both paths feed the SAME members and signals.
+
+## The member with that CharRef, or null.
+func get_member_by_ref(ref: String) -> Member:
+	for member: Member in _members:
+		if not member.char_ref.is_empty() and member.char_ref == ref:
+			return member
+	return null
+
+
+## true when [param ref] leads (Go mode).
+func is_leader_ref(ref: String) -> bool:
+	return not ref.is_empty() and ref == leader_ref
+
+
+## The invitation with that server id, or null.
+func get_invitation_by_id(invite_id: String) -> Invitation:
+	for invitation: Invitation in _invitations:
+		if not invitation.invite_id.is_empty() and invitation.invite_id == invite_id:
+			return invitation
+	return null
+
+
+## Applies a partywire roster: members keyed by CharRef, the authoritative
+## empty list means "you are no longer in a party". The status of whoever
+## stays is preserved (same contract as the binary path).
+func apply_roster_json(msg: Dictionary) -> void:
+	var previous: Dictionary = {}
+	for member: Member in _members:
+		if not member.char_ref.is_empty():
+			previous[member.char_ref] = member
+	var fresh: Array[Member] = []
+	for entry: Dictionary in msg.get("members", []):
+		var ref := str(entry.get("ref", ""))
+		if ref.is_empty():
+			continue
+		var member: Member = previous.get(ref)
+		if member == null:
+			member = Member.new()
+			member.char_ref = ref
+		member.display_name = str(entry.get("name", ref))
+		member.online = bool(entry.get("online", true))
+		fresh.append(member)
+	_members = fresh
+	leader_ref = str(msg.get("leader", ""))
+	party_id = str(msg.get("party_id", ""))
+	_leader_id = 0 # net ids are display-only in Go mode
+	_status_seq = -1 # a new roster invalidates the old status stream
+	roster_changed.emit()
+
+
+## Applies a partywire party event. The ROSTER message that follows is the
+## state authority (the server sends both): joined/left only nudge the
+## UI, leader/disbanded apply directly.
+func apply_party_event_json(msg: Dictionary) -> void:
+	match str(msg.get("type", "")):
+		"party_leader_changed":
+			leader_ref = str(msg.get("leader", ""))
+			roster_changed.emit()
+		"party_disbanded":
+			clear()
+		_:
+			# member_joined / member_left: the roster right after carries
+			# the authoritative list — just wake the UI.
+			roster_changed.emit()
+
+
+## Applies a partywire status frame: per-party seq (older or duplicated
+## frames are dropped), members keyed by CharRef, explicit unknown
+## stamina, zone and stale flags.
+func apply_status_json(msg: Dictionary) -> void:
+	var seq := int(str(msg.get("seq", "-1")))
+	if seq < 0:
+		return
+	if _status_seq >= 0 and seq <= _status_seq:
+		return # old or duplicated frame (latest wins)
+	_status_seq = seq
+	var changed: bool = false
+	for entry: Dictionary in msg.get("members", []):
+		var ref := str(entry.get("ref", ""))
+		if ref.is_empty():
+			continue
+		var member: Member = get_member_by_ref(ref)
+		if member == null:
+			continue # not in the roster: a late frame never adds members
+		var now_msec := Time.get_ticks_msec()
+		var pos := Vector3(float(entry.get("x", 0.0)), float(entry.get("y", 0.0)),
+				float(entry.get("z", 0.0)))
+		member._from = member.get_smoothed_position(now_msec) if member.has_status else pos
+		member._stamp_msec = now_msec
+		member.health_q = int(entry.get("health_q", 255))
+		var stamina: Variant = entry.get("stamina", null)
+		if stamina == null:
+			member.stamina_known = false
+			member.stamina_q = 0
+		else:
+			member.stamina_known = true
+			member.stamina_q = int(stamina)
+		member.status = int(entry.get("status", 0))
+		member.position = pos
+		member.zone = str(entry.get("zone", ""))
+		member.online = bool(entry.get("online", true))
+		member.stale = bool(entry.get("stale", false))
+		member.has_status = true
+		changed = true
+	if changed:
+		status_changed.emit()
+
+
+## Applies a partywire invitation (keyed by invite_id: a redelivery of
+## the same id is a no-op; the countdown comes from ttl_seconds at RECEIPT
+## time, so a delayed push never hands out a fresh60 s).
+func apply_invitation_json(msg: Dictionary) -> void:
+	var invite_id := str(msg.get("invite_id", ""))
+	if invite_id.is_empty():
+		return
+	for existing: Invitation in _invitations:
+		if existing.invite_id == invite_id:
+			return # redelivered: nothing changes
+	var invitation := Invitation.new()
+	invitation.invite_id = invite_id
+	invitation.from_ref = str(msg.get("from", ""))
+	var from_name := str(msg.get("from_name", ""))
+	invitation.inviter = from_name if not from_name.is_empty() else invitation.from_ref
+	invitation.expire_at_msec = Time.get_ticks_msec() \
+			+ int(msg.get("ttl_seconds", 0)) *1000
+	_invitations.append(invitation)
+	invitation_changed.emit()
+
+
+## Cancels a partywire invitation by id (expired / superseded / answered).
+func cancel_invitation_json(msg: Dictionary) -> void:
+	var invite_id := str(msg.get("invite_id", ""))
+	for i: int in _invitations.size():
+		if _invitations[i].invite_id == invite_id:
+			_invitations.remove_at(i)
+			invitation_changed.emit()
+			return
+
+
+## Applies the authoritative reconnect snapshot: roster, invitations (the
+## server's list replaces ours) and the freshest status.
+func apply_snapshot_json(msg: Dictionary) -> void:
+	apply_roster_json(msg)
+	_invitations.clear()
+	for entry: Dictionary in msg.get("invites", []):
+		apply_invitation_json(entry)
+	var status: Variant = msg.get("status", [])
+	if status is Array and not status.is_empty():
+		apply_status_json({"type": "party_status",
+				"seq": str(msg.get("status_seq", "-1")), "members": status})
+
+
+## Removes the JSON-layer invitations whose wall-clock expiry passed (the
+## notice may be lost; the prompt must not outlive the server's
+## invitation). Returns how many it removed.
+func prune_expired_wall(now_msec: int) -> int:
+	var removed: int = 0
+	for invitation: Invitation in _invitations.duplicate():
+		if invitation.expire_at_msec > 0 and invitation.expire_at_msec <= now_msec:
+			_invitations.erase(invitation)
+			removed += 1
+	if removed > 0:
+		invitation_changed.emit()
+	return removed

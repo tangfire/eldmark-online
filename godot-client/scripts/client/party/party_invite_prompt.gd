@@ -115,6 +115,13 @@ func respond(accept: bool) -> bool:
 	var invitation: PartyState.Invitation = _party.get_current_invitation() if _party != null else null
 	if invitation == null or not is_instance_valid(_client):
 		return false
+	# Go mode: echo the invitation's SERVER id (a delayed click can never
+	# consume a replacement invitation); the binary path stays as-is.
+	if not invitation.invite_id.is_empty():
+		var link: PartyLink = _client.get_party_link()
+		if link != null and link.active:
+			return link.send_response(invitation.invite_id, accept,
+					"prompt-%d-%d" % [Time.get_ticks_msec(), randi()])
 	return _client.send_party_response(invitation.inviter, accept)
 
 
