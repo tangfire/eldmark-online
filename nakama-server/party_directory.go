@@ -1,0 +1,273 @@
+package main
+
+// Production party directory and session lifecycle (M6-2C-NIGHT-02 J):
+// the live implementation of partyapp.Directory over the three real
+// sources — the session registry (the ONLY trusted Actor.Gen), the chat
+// presence table (in-world + zone instance) and the character/social
+// stores (ownership, realm, account-level blocks) — plus the bridge that
+// turns a presence-TTL expiry into a real party offline.
+//
+// Lock discipline (J): chatPresenceMu, the party Manager's mutex and any
+// push happen in separate scopes. The presence sweeper collects expired
+// refs UNDER chatPresenceMu and invokes the expiry hook AFTER releasing
+// it; the hook re-reads presence (RLock again, briefly) and only then
+// calls into the party Service, which takes the Manager lock, and the
+// Service pushes only after that lock is released. No path holds two of
+// these locks at once.
+//
+// Single-node note: this registry lives in this process (like the party
+// Manager itself); a restart clears it together with every party
+// (PARTY_MIGRATION §6/§12.3).
+
+import (
+	"context"
+	"sync"
+
+	"github.com/heroiclabs/nakama-project-template/internal/party"
+	"github.com/heroiclabs/nakama-project-template/internal/partyapp"
+)
+
+// sessionBind is one character's current session binding.
+type sessionBind struct {
+	user string
+	gen  uint64
+}
+
+// sessionRegistry is THE trusted source of Actor.Gen: one generation per
+// character, advanced whenever a (new) WS session binds it. A login, a
+// takeover (same character, new connection) and a character switch on the
+// same account all advance generations, so every earlier Actor carrying
+// an older generation becomes stale (guard refuses it). The generation is
+// NEVER taken from a client payload and is NOT the zone process
+// generation nor the chat presence seq (PARTY_MIGRATION §15).
+type sessionRegistry struct {
+	mu    sync.Mutex
+	binds map[party.CharRef]*sessionBind
+}
+
+func newSessionRegistry() *sessionRegistry {
+	return &sessionRegistry{binds: map[party.CharRef]*sessionBind{}}
+}
+
+// Bind activates (or takes over) a session for the character and returns
+// the NEW generation. Binding a character of an account that already has
+// other bound characters invalidates them too: one account plays one
+// character at a time, so the previous character's actors go stale.
+func (r *sessionRegistry) Bind(user string, ref party.CharRef) uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.binds == nil {
+		r.binds = map[party.CharRef]*sessionBind{}
+	}
+	for other, b := range r.binds {
+		if other != ref && user != "" && b.user == user {
+			b.gen++ // the account switched characters: the old one is stale
+		}
+	}
+	b := r.binds[ref]
+	if b == nil {
+		b = &sessionBind{}
+		r.binds[ref] = b
+	}
+	b.user = user
+	b.gen++
+	return b.gen
+}
+
+// Gen is the current generation of the character (0 = never bound).
+func (r *sessionRegistry) Gen(ref party.CharRef) uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if b := r.binds[ref]; b != nil {
+		return b.gen
+	}
+	return 0
+}
+
+// User is the account that last bound the character ("" = none) — the
+// expiry hook's Actor identity.
+func (r *sessionRegistry) User(ref party.CharRef) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if b := r.binds[ref]; b != nil {
+		return b.user
+	}
+	return ""
+}
+
+// DirectoryDeps are the world queries behind the live directory, injected
+// so tests script them and the wiring (K) supplies the real stores.
+type DirectoryDeps struct {
+	// Presence reports the zone instance a character is currently in
+	// ("" = not in the world). Production: the freshness-checked chat
+	// presence read (chatPresenceOf).
+	Presence func(ref party.CharRef) (zone string, ok bool)
+	// Owner resolves the persistent account binding of a character (the
+	// charref index). An error is a query failure: Owned fails CLOSED.
+	Owner func(user string, ref party.CharRef) (ok bool, err error)
+	// Realm resolves existence and faction from the character record.
+	Realm func(ref party.CharRef) (realm int, ok bool, err error)
+	// Blocks is the ACCOUNT-level, DIRECTIONAL check ("a ignores b").
+	// An error must surface — never read as "not blocked".
+	Blocks func(a, b party.CharRef) (bool, error)
+	// Name resolves the display name for wire messages.
+	Name func(ref party.CharRef) string
+}
+
+// liveDirectory adapts the deps to partyapp.Directory.
+type liveDirectory struct {
+	sessions *sessionRegistry
+	deps     DirectoryDeps
+}
+
+func newLiveDirectory(sessions *sessionRegistry, deps DirectoryDeps) *liveDirectory {
+	return &liveDirectory{sessions: sessions, deps: deps}
+}
+
+func (d *liveDirectory) Owned(user string, ref party.CharRef) bool {
+	ok, err := d.deps.Owner(user, ref)
+	return err == nil && ok // fail closed: a failed lookup refuses
+}
+
+func (d *liveDirectory) InWorld(ref party.CharRef) (bool, error) {
+	_, ok := d.deps.Presence(ref)
+	return ok, nil // the presence table is in-memory: it cannot fail
+}
+
+func (d *liveDirectory) SessionGen(ref party.CharRef) uint64 {
+	return d.sessions.Gen(ref)
+}
+
+func (d *liveDirectory) Zone(ref party.CharRef) string {
+	zone, _ := d.deps.Presence(ref)
+	return zone
+}
+
+func (d *liveDirectory) Realm(ref party.CharRef) (int, bool, error) {
+	return d.deps.Realm(ref)
+}
+
+func (d *liveDirectory) Blocks(a, b party.CharRef) (bool, error) {
+	return d.deps.Blocks(a, b)
+}
+
+func (d *liveDirectory) Name(ref party.CharRef) string {
+	return d.deps.Name(ref)
+}
+
+// --- presence expiry → party offline ------------------------------------------
+
+// newPresenceExpiryHook turns a presence-TTL expiry into a REAL offline of
+// the party seat (their zone session is gone). The sweeper calls it with
+// the refs it just dropped, OUTSIDE chatPresenceMu; here every ref is
+// re-checked against the presence table right before the Offline call, so
+// a record that was renewed — or a session that re-bound — between
+// collection and delivery is never offlined (the previous instance's
+// late report must not win the race). Uses the CURRENT session generation
+// from the registry; characters we never bound are ignored.
+func newPresenceExpiryHook(svc *partyapp.Service, sessions *sessionRegistry) func(refs []string) {
+	return func(refs []string) {
+		for _, ref := range refs {
+			charRef := party.CharRef(ref)
+			if chatPresenceOf(ref) != nil {
+				continue // renewed meanwhile: not offline after all
+			}
+			user := sessions.User(charRef)
+			if user == "" {
+				continue // never bound through this registry
+			}
+			// Offline is a LIFECYCLE command: it accepts the current
+			// generation and refuses only older ones (partyapp). A
+			// non-party character answers ErrNotInParty in the Result —
+			// expected and ignored.
+			_, _ = svc.Offline(partyapp.Actor{User: user, Ref: charRef,
+				Gen: sessions.Gen(charRef)}, "presence-expiry")
+		}
+	}
+}
+
+// --- production wiring helpers -------------------------------------------------
+
+// chatPresenceDeps builds the presence half of DirectoryDeps on the real
+// chat presence table (freshness included: an expired record reads as
+// "not in the world").
+func chatPresenceDeps() func(party.CharRef) (string, bool) {
+	return func(ref party.CharRef) (string, bool) {
+		rec := chatPresenceOf(string(ref))
+		if rec == nil {
+			return "", false
+		}
+		return rec.ZoneID, true
+	}
+}
+
+// storeDeps builds the store half of DirectoryDeps over the Nakama
+// storage/social handles: ownership through the charref index, realm
+// through the character record, directional account blocks through the
+// social block index. ctx is the request context the RPC layer should
+// refresh per call (M6-2C.2 threading); this default keeps the calls
+// bounded to the local runtime.
+func storeDeps(io storageIO, social socialIO) DirectoryDeps {
+	ctx := context.Background()
+	owner := func(user string, ref party.CharRef) (bool, error) {
+		if user == "" || ref == "" {
+			return false, nil
+		}
+		got, _, ok, err := ResolveCharRef(ctx, io, string(ref))
+		if err != nil {
+			return false, err
+		}
+		return ok && got == user, nil
+	}
+	realm := func(ref party.CharRef) (int, bool, error) {
+		user, char, ok, err := ResolveCharRef(ctx, io, string(ref))
+		if err != nil {
+			return 0, false, err
+		}
+		if !ok {
+			return 0, false, nil
+		}
+		// peekCharacter: a directory READ must never write/re-stamp
+		st, found, err := peekCharacter(ctx, io, user, char)
+		if err != nil {
+			return 0, false, err
+		}
+		if !found || st == nil {
+			return 0, false, nil
+		}
+		return st.Realm, true, nil
+	}
+	blocks := func(a, b party.CharRef) (bool, error) {
+		ua, _, okA, err := ResolveCharRef(ctx, io, string(a))
+		if err != nil {
+			return false, err
+		}
+		ub, _, okB, err := ResolveCharRef(ctx, io, string(b))
+		if err != nil {
+			return false, err
+		}
+		if !okA || !okB {
+			return false, nil // an unknown account cannot have blocked anyone
+		}
+		// directional: "a's account ignores b"
+		return blocksContain(ctx, social, ua, ub)
+	}
+	name := func(ref party.CharRef) string {
+		user, char, ok, err := ResolveCharRef(ctx, io, string(ref))
+		if err != nil || !ok {
+			return string(ref) // the wire falls back to the ref itself
+		}
+		st, found, err := peekCharacter(ctx, io, user, char)
+		if err != nil || !found || st == nil || st.Name == "" {
+			return string(ref)
+		}
+		return st.Name
+	}
+	return DirectoryDeps{
+		Presence: chatPresenceDeps(),
+		Owner:    owner,
+		Realm:    realm,
+		Blocks:   blocks,
+		Name:     name,
+	}
+}

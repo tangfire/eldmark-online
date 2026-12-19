@@ -213,6 +213,21 @@ func chatPresenceOf(ref string) *chatPresenceRecord {
 	return rec
 }
 
+// chatPresenceExpiredHook is notified with the refs whose presence record
+// just expired (their zone session is gone). It is invoked OUTSIDE
+// chatPresenceMu — the callback re-reads presence and drives the party
+// core, so coupling the two locks here would risk deadlock and would hold
+// the directory lock across the Manager lock (M6-2C-NIGHT-02 J). Set once
+// before the sweeper starts; nil = off.
+var chatPresenceExpiredHook func(refs []string)
+
+// SetChatPresenceExpiredHook registers the expiry consumer (party wiring).
+func SetChatPresenceExpiredHook(fn func(refs []string)) {
+	chatPresenceMu.Lock()
+	chatPresenceExpiredHook = fn
+	chatPresenceMu.Unlock()
+}
+
 // startChatPresenceSweeper drops expired records until ctx ends.
 func startChatPresenceSweeper(ctx context.Context) {
 	go func() {
@@ -224,9 +239,11 @@ func startChatPresenceSweeper(ctx context.Context) {
 				return
 			case <-ticker.C:
 				chatPresenceMu.Lock()
+				var expired []string
 				for ref, rec := range chatPresence {
 					if time.Since(rec.Renewed) > chatPresenceTTL {
 						delete(chatPresence, ref)
+						expired = append(expired, ref)
 					}
 				}
 				// An authorization with no live record and no recent
@@ -237,7 +254,12 @@ func startChatPresenceSweeper(ctx context.Context) {
 						delete(chatCharAuth, ref)
 					}
 				}
+				hook := chatPresenceExpiredHook
 				chatPresenceMu.Unlock()
+				// delivered AFTER the lock is released (see above)
+				if hook != nil && len(expired) > 0 {
+					hook(expired)
+				}
 			}
 		}
 	}()
