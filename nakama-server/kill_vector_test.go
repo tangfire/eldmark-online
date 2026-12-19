@@ -94,8 +94,10 @@ func TestGoldenVectorSignaturesAndSettlement(t *testing.T) {
 	//1. every signature verifies with the EXISTING helpers, and the keys
 	//    are exactly the documented ones.
 	for i, g := range v.Grants {
-		if g.GrantID != v.EventID+":"+g.CharacterID {
-			t.Fatalf("grant %d id = %q, want %q", i, g.GrantID, v.EventID+":"+g.CharacterID)
+		// the idempotency key is the global CharRef (H6): two accounts
+		// sharing a legacy CharacterID still get distinct keys
+		if g.GrantID != v.EventID+":"+v.Members[i].CharRef {
+			t.Fatalf("grant %d id = %q, want %q", i, g.GrantID, v.EventID+":"+v.Members[i].CharRef)
 		}
 		if !VerifySettle(g, key) {
 			t.Fatalf("grant %d signature failed: %+v", i, g)
@@ -305,3 +307,60 @@ func TestGoldenVectorQuestProgress(t *testing.T) {
 //     newer grants/events an OLD id could fall out of the bounded lists
 //     and re-apply. The window is bounded and documented; the production
 //     fix (if ever needed) is a durable dedup store, not these tests.
+
+// TestTwinLegacyKeysSettleSeparately is the H6 consumption half: two
+// accounts sharing ONE legacy CharacterID are two storage records — the
+// owner-scoped keying must keep them apart, both grants settle, and a
+// replay of either never touches the other. The grants mirror exactly
+// what the zone's reward.BuildKillIntents produces for this case (id =
+// event:charRef, one per payee — pinned by the zone-side review test).
+func TestTwinLegacyKeysSettleSeparately(t *testing.T) {
+	ctx := context.Background()
+	key := []byte(goldenZoneKey)
+	const eventID = "kill:inst-twin#9#1:77"
+	grants := []SettleGrant{
+		{GrantID: eventID + ":cr_A", CharacterID: "char-Twin", UserID: "u1", XP: 40, Gold: 2},
+		{GrantID: eventID + ":cr_B", CharacterID: "char-Twin", UserID: "u2", XP: 40, Gold: 2},
+	}
+	if grants[0].GrantID == grants[1].GrantID {
+		t.Fatal("twin payees share the idempotency key")
+	}
+	for i := range grants {
+		grants[i].Sig = SignSettle(grants[i], key)
+		if !VerifySettle(grants[i], key) {
+			t.Fatalf("grant %d signature failed", i)
+		}
+	}
+
+	store := newFakeStore()
+	for _, g := range grants {
+		if _, err := readCharacter(ctx, store, g.UserID, g.CharacterID, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, g := range grants {
+		if ok, err := settleOne(ctx, store, g); err != nil || !ok {
+			t.Fatalf("settle %s: ok=%v err=%v", g.GrantID, ok, err)
+		}
+	}
+	// both records exist independently with their own totals
+	for _, g := range grants {
+		st, err := readCharacter(ctx, store, g.UserID, g.CharacterID, false)
+		if err != nil || st.XP != g.XP || st.Gold != g.Gold {
+			t.Fatalf("%s/%s: xp=%d gold=%d err=%v, want %d/%d",
+				g.UserID, g.CharacterID, st.XP, st.Gold, err, g.XP, g.Gold)
+		}
+	}
+	// replaying one grant must not disturb the twin's record
+	writes := store.writes
+	if ok, err := settleOne(ctx, store, grants[0]); err != nil || ok {
+		t.Fatalf("replay applied=%v err=%v", ok, err)
+	}
+	if store.writes != writes {
+		t.Fatal("replay wrote to the store")
+	}
+	st, _ := readCharacter(ctx, store, "u2", "char-Twin", false)
+	if st.XP != 40 {
+		t.Fatalf("twin record changed: xp=%d", st.XP)
+	}
+}

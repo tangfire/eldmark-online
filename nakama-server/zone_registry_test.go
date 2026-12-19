@@ -427,7 +427,7 @@ func TestHandoffSaveReceiptSurvivesRestart(t *testing.T) {
 	// Simulated server restart against the same storage volume: a fresh
 	// process only sees the persisted bytes.
 	restarted := newFakeStore()
-	restarted.chars["c1"] = &fakeRecord{value: raw, version: "999", owner: "u1"}
+	restarted.chars[recordKey("u1", "c1")] = &fakeRecord{value: raw, version: "999", owner: "u1"}
 	rep, err := handoffSaveOn(restarted, "u1", "c1", "save-R", "vado_gris_a")
 	if err != nil || !rep.Duplicate {
 		t.Fatalf("restart replay: %+v err=%v", rep, err)
@@ -455,7 +455,7 @@ func TestHandoffSaveWindowAndLegacyIDs(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := newFakeStore()
-	store.chars["c1"] = &fakeRecord{value: string(body), version: "1", owner: "u1"}
+	store.chars[recordKey("u1", "c1")] = &fakeRecord{value: string(body), version: "1", owner: "u1"}
 	if _, err := handoffSaveOn(store, "u1", "c1", "legacy-1", "vado_gris_a"); !errors.Is(err, errHandoffNoReceipt) {
 		t.Fatalf("legacy save_id must be an explicit error, got %v", err)
 	}

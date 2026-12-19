@@ -56,11 +56,17 @@ func newFakeStore() *fakeStore {
 		names: map[string]string{}}
 }
 
+// recordKey scopes a record by OWNER plus character (M6-2C-NIGHT-02 H6):
+// two accounts may share one legacy CharacterID; the fake must model the
+// real Nakama storage identity (collection, key, owner) and never merge
+// them under a bare character key.
+func recordKey(userID, characterID string) string { return userID + "\x00" + characterID }
+
 func (f *fakeStore) ReadCharacter(_ context.Context, userID, characterID string) (string, string, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.reads++
-	rec, ok := f.chars[characterID]
+	rec, ok := f.chars[recordKey(userID, characterID)]
 	if !ok || rec.owner != userID {
 		return "", "", false, nil // owner filter: foreign data is invisible
 	}
@@ -78,7 +84,7 @@ func (f *fakeStore) WriteCharacter(_ context.Context, userID, characterID, value
 		f.writeConflicts--
 		return errors.New("storage write failed: version mismatch")
 	}
-	rec, ok := f.chars[characterID]
+	rec, ok := f.chars[recordKey(userID, characterID)]
 	if version != "" {
 		if !ok || rec.version != version {
 			return errors.New("storage write failed: version mismatch")
@@ -86,7 +92,7 @@ func (f *fakeStore) WriteCharacter(_ context.Context, userID, characterID, value
 	}
 	if !ok {
 		f.versionSeq++
-		f.chars[characterID] = &fakeRecord{value: value, version: strconv.Itoa(f.versionSeq), owner: userID}
+		f.chars[recordKey(userID, characterID)] = &fakeRecord{value: value, version: strconv.Itoa(f.versionSeq), owner: userID}
 		f.committed++
 		return nil
 	}
