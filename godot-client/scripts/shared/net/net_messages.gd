@@ -1801,6 +1801,10 @@ class ChatMessage:
 	var channel: int = ChatChannel.Id.SAY
 	## Realm of the sender ([enum NetProtocol.Realm]); 0 in system messages.
 	var sender_realm: int = NetProtocol.Realm.NONE
+	## Server message id (the delivery JSON; M6-2B.1 client-side dedup
+	## and the acceptance's unique-id counts). Empty on the original
+	## UDP path.
+	var message_id: String = ""
 	## Server tick when distributing it.
 	var tick: int = 0
 	## Name of the sender (empty on the system channel).

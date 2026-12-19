@@ -109,6 +109,14 @@ func clear() -> void:
 	cleared.emit()
 
 
+## Adds the lines of a previous log (the HUD is rebuilt on a zone switch
+## or respawn, but the chat history must survive it — M6-2B.1 §3.2
+## three-way count: callbacks / message ids / UI displays).
+func adopt(lines: Array) -> void:
+	for line: Line in lines:
+		_append(line)
+
+
 func _append(line: Line) -> Line:
 	_lines.append(line)
 	if _lines.size() > MAX_LINES:

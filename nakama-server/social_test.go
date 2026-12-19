@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +28,10 @@ type fakeSocialStore struct {
 	// failNextBatch injects a mid-transaction fault: the next batch
 	// validates then applies NOTHING (rollback semantics).
 	failNextBatch bool
+
+	// socialReads counts block/social READ calls (M6-2B.1 §2.3
+	// measurement: one batch call must cover every recipient).
+	socialReads int32
 }
 
 func newFakeSocialStore() *fakeSocialStore {
@@ -34,6 +39,7 @@ func newFakeSocialStore() *fakeSocialStore {
 }
 
 func (f *fakeSocialStore) ReadSocial(_ context.Context, key string) (string, string, bool, error) {
+	atomic.AddInt32(&f.socialReads, 1)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	rec, ok := f.social[key]
@@ -41,6 +47,23 @@ func (f *fakeSocialStore) ReadSocial(_ context.Context, key string) (string, str
 		return "", "", false, nil
 	}
 	return rec.value, rec.version, true, nil
+}
+
+// ReadSocialBatch serves every key under ONE lock — the batch
+// semantics of the real nk.StorageRead (missing key → Found).
+func (f *fakeSocialStore) ReadSocialBatch(_ context.Context, keys []string) (map[string]socialRead, error) {
+	atomic.AddInt32(&f.socialReads, 1)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make(map[string]socialRead, len(keys))
+	for _, k := range keys {
+		if rec, ok := f.social[k]; ok {
+			out[k] = socialRead{Raw: rec.value, Version: rec.version, Found: true}
+		} else {
+			out[k] = socialRead{}
+		}
+	}
+	return out, nil
 }
 
 // WriteSocialBatch mirrors the REAL transactional semantics (§2): ALL

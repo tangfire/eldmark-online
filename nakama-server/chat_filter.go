@@ -27,6 +27,7 @@ import (
 
 // chatBucket is a token bucket (rate tokens/second, burst capacity).
 type chatBucket struct {
+	mu    sync.Mutex // M6-2B.1 §2.1: buckets are mutated by concurrent sends
 	rate  float64
 	burst float64
 	tok   float64
@@ -38,7 +39,11 @@ func newChatBucket(rate float64, burst float64, now time.Time) *chatBucket {
 }
 
 // allow takes one token, refilling by elapsed time first.
+// allow takes one token. tokensRefill must be called with b.mu held
+// (it is only ever called from here).
 func (b *chatBucket) allow(now time.Time) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if b.last.IsZero() {
 		b.last = now
 	}
@@ -64,6 +69,7 @@ func (b *chatBucket) tokensRefill(now time.Time) {
 
 // chatTalkState is one bound character's conversation state.
 type chatTalkState struct {
+	mu         sync.Mutex  // M6-2B.1 §2.1: recent/lastText/lastWarn under contention
 	talk       *chatBucket // say/zone/unsupported:1/s burst5
 	whisper    *chatBucket //1/s burst3
 	recipients *chatBucket // new whisper recipients:5/min burst5
@@ -121,20 +127,59 @@ func resetChatRates() {
 
 // chatPruneRates drops characters idle for10 minutes (bound on reconnect
 // anyway) so the map cannot grow without bound.
+// chatPruneRates drops characters idle for10 minutes. M6-2B.1 §2.1:
+// the registry lock guards the MAP, each state' own lock guards its
+// fields, and the lock order is always registry → state (no state
+// method ever takes the registry lock), so pruning never races a
+// concurrent send and never holds a lock across IO.
 func chatPruneRates() {
 	chatRates.mu.Lock()
-	defer chatRates.mu.Unlock()
+	refs := make([]string, 0, len(chatRates.states))
+	for ref := range chatRates.states {
+		refs = append(refs, ref)
+	}
+	chatRates.mu.Unlock()
 	cutoff := chatRates.now().Add(-10 * time.Minute)
-	for ref, st := range chatRates.states {
-		if st.lastWarn.Before(cutoff) && st.lastTextAt.Before(cutoff) {
+	for _, ref := range refs {
+		chatRates.mu.Lock()
+		if st := chatRates.states[ref]; st != nil && st.isIdle(cutoff) {
 			delete(chatRates.states, ref)
 		}
+		chatRates.mu.Unlock()
 	}
+}
+
+// startChatRatePruner drops idle rate states until ctx ends (the map
+// stays bounded; sends racing the prune are safe by the lock order).
+func startChatRatePruner(ctx context.Context) {
+	go func() {
+		ticker := time.NewTicker(chatPresenceTick)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				chatPruneRates()
+			}
+		}
+	}()
+}
+
+// isIdle reports whether nothing happened since the cutoff (called
+// with the state lock; also used under the registry lock — the
+// documented registry → state order).
+func (st *chatTalkState) isIdle(cutoff time.Time) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.lastWarn.Before(cutoff) && st.lastTextAt.Before(cutoff)
 }
 
 // chatRecentInterlocutor reports a whisper target counted as RECENT
 // (exempt from the new-recipient bucket) — and refreshes the window.
 func (st *chatTalkState) touchInterlocutor(other string, now time.Time) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
 	st.recent[other] = now
 	for k, t := range st.recent {
 		if now.Sub(t) > 5*time.Minute {
@@ -144,6 +189,8 @@ func (st *chatTalkState) touchInterlocutor(other string, now time.Time) {
 }
 
 func (st *chatTalkState) isRecentInterlocutor(other string, now time.Time) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
 	t, ok := st.recent[other]
 	return ok && now.Sub(t) <= 5*time.Minute
 }
@@ -151,6 +198,8 @@ func (st *chatTalkState) isRecentInterlocutor(other string, now time.Time) bool 
 // chatShouldWarn reports whether a drop may show its system line right
 // now (at most one warning per second, §5).
 func (st *chatTalkState) shouldWarn(now time.Time) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
 	if now.Sub(st.lastWarn) < time.Second {
 		return false
 	}
@@ -161,11 +210,15 @@ func (st *chatTalkState) shouldWarn(now time.Time) bool {
 // chatIsRepeat reports the repetition drop: the same cleaned text as the
 // last ACCEPTED one within10 s in the same scope.
 func (st *chatTalkState) isRepeat(text, scope string, now time.Time) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
 	return st.lastText != "" && st.lastText == text && st.lastScope == scope &&
 		now.Sub(st.lastTextAt) <= 10*time.Second
 }
 
 func (st *chatTalkState) rememberAccepted(text, scope string, now time.Time) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
 	st.lastText = text
 	st.lastScope = scope
 	st.lastTextAt = now
@@ -229,35 +282,51 @@ func chatFilterRecipients(ctx context.Context, io socialIO, callerUID string, ca
 	if len(candidates) == 0 {
 		return candidates, nil
 	}
-	callerBlocks, err := readBlocks(ctx, io, callerUID)
-	if err != nil {
-		return nil, err
-	}
+	// Resolve the candidates' accounts first (cached charref→uid), then
+	// read EVERY block list — the caller's and all candidates' — in ONE
+	// storage round trip (M6-2B.1 §2.3: N recipients used to cost N+1
+	// reads; one batch keeps the "committed block applies to THIS
+	// message" semantics with fresh reads).
+	uids := make([]string, 0, len(candidates)+1)
 	uidOf := make(map[string]string, len(candidates))
-	blocksOf := map[string]*blockIndex{}
-	out := make([]string, 0, len(candidates))
+	seen := map[string]bool{callerUID: true}
+	uids = append(uids, callerUID)
 	for _, ref := range candidates {
 		uid, err := chatUIDFor(ctx, io, ref)
 		if err != nil {
 			continue // unresolvable candidate: drop, never deliver blind
 		}
 		uidOf[ref] = uid
+		if !seen[uid] {
+			seen[uid] = true
+			uids = append(uids, uid)
+		}
+	}
+	blocksOf, err := readBlocksBatch(ctx, io, uids)
+	if err != nil {
+		return nil, err
+	}
+	callerBlocks := blocksOf[callerUID]
+	if callerBlocks == nil {
+		callerBlocks = &blockIndex{}
+	}
+	out := make([]string, 0, len(candidates))
+	for _, ref := range candidates {
+		uid, ok := uidOf[ref]
+		if !ok {
+			continue // dropped above: unresolvable
+		}
 		if callerBlocks.has(uid) {
 			continue // caller blocked this account
 		}
-		list, ok := blocksOf[uid]
-		if !ok {
-			list, err = readBlocks(ctx, io, uid)
-			if err != nil {
-				return nil, err
-			}
-			blocksOf[uid] = list
+		list := blocksOf[uid]
+		if list == nil {
+			list = &blockIndex{}
 		}
 		if list.has(callerUID) {
 			continue // this account blocked the caller (covers char switches)
 		}
 		out = append(out, ref)
 	}
-	_ = uidOf
 	return out, nil
 }
