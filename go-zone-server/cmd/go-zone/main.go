@@ -49,7 +49,9 @@ func main() {
 		impairLoss   = flag.Float64("impair-loss", 0, "drop probability per packet per direction [0,1)")
 		impairDup    = flag.Float64("impair-dup", 0, "duplicate probability per packet per direction [0,1)")
 		impairSeed   = flag.Int64("impair-seed", 1, "impairment RNG seed")
-		debugInputs  = flag.Bool("debug-inputs", false,
+		partyRewards = flag.Bool("party-rewards", false,
+			"settle NPC kills through the party contribution chain (single settlement entry; off keeps the original single-killer path)")
+		debugInputs = flag.Bool("debug-inputs", false,
 			"log per-tick input/combat state for pressing players (E2E trace, M6-1A §4.2)")
 		npc        = flag.Bool("npc", false, "spawn the M5 courtyard bandit (NPC AI slice)")
 		npcRespawn = flag.Duration("npc-respawn", 120*time.Second,
@@ -104,6 +106,10 @@ func main() {
 		os.Exit(1)
 	}
 	world := game.NewWorld(arena)
+	// Boot-unique instance identity (M6-2C-NIGHT-02 N): kill event ids
+	// embed it, so a restarted process can never collide with its own
+	// past kills (zone id + process-start milliseconds).
+	world.InstanceID = fmt.Sprintf("%s#%d", *zoneID, time.Now().UnixMilli())
 	world.InputDebug = *debugInputs
 	if *dummy {
 		world.SpawnDummy(game.VadoDummyPos(), 0, 0)
@@ -141,30 +147,59 @@ func main() {
 	// M5-3 combat rewards: an NPC kill by a player enqueues an HMAC-signed
 	// grant; the settler worker posts it to Nakama's settle_combat (never
 	// on the tick goroutine).
+	// Declared before the sink closure: the party path reads the roster
+	// snapshot the heartbeat response syncs (assigned further down).
+	var reporter *control.Reporter
 	if *nakamaAddr != "" {
 		settler := reward.NewSettler("http://"+*nakamaAddr, *nakamaServerKey,
 			[]byte(*ticketKey), *zoneID, log)
 		settler.Start()
+		// Exactly ONE settlement entry (M6-2C-NIGHT-02 N): the original
+		// single-killer path (default, unchanged) or the party
+		// contribution chain — never both, so nothing is ever paid twice.
 		world.SetNPCKillSink(func(killer, victim *game.Entity, tick uint32) {
-			// Combat reward (when the victim pays) + the generic gameplay
-			// event Nakama maps to quest objectives (every NPC kill).
-			if xp, gold, ok := reward.ForVictim(victim.Name); ok {
-				settler.Submit(reward.Grant{
-					GrantID:     fmt.Sprintf("kill:%s:%d:%d", *zoneID, tick, victim.NetID),
-					CharacterID: killer.CharacterID,
-					UserID:      killer.UserID,
-					XP:          int64(xp),
-					Gold:        int64(gold),
+			xp, gold, pays := reward.ForVictim(victim.Name)
+			if !*partyRewards {
+				// the ORIGINAL path, byte-for-byte (default = safe)
+				if pays {
+					settler.Submit(reward.Grant{
+						GrantID:     fmt.Sprintf("kill:%s:%d:%d", *zoneID, tick, victim.NetID),
+						CharacterID: killer.CharacterID,
+						UserID:      killer.UserID,
+						XP:          int64(xp),
+						Gold:        int64(gold),
+					})
+				}
+				settler.SubmitGameplay(reward.GameplayEvent{
+					EventID: fmt.Sprintf("kill:%s:%d:%d", *zoneID, tick, victim.NetID),
+					Type:    "kill_npc",
+					Target:  victim.Name,
+					Participants: []reward.EventSubject{
+						{UserID: killer.UserID, CharacterID: killer.CharacterID},
+					},
 				})
+				return
 			}
-			settler.SubmitGameplay(reward.GameplayEvent{
-				EventID: fmt.Sprintf("kill:%s:%d:%d", *zoneID, tick, victim.NetID),
-				Type:    "kill_npc",
-				Target:  victim.Name,
-				Participants: []reward.EventSubject{
-					{UserID: killer.UserID, CharacterID: killer.CharacterID},
-				},
-			})
+			var rosters [][]string
+			if reporter != nil {
+				rosters = control.RosterParties(reporter.Rosters())
+			}
+			set, err := world.KillRewardIntents(victim, tick, rosters, xp, gold, []byte(*ticketKey))
+			if err != nil {
+				// explicit, total abort: unknown identity or an
+				// unevaluable kill — no partial payment, nothing
+				// fabricated (the retry story is documented in
+				// PARTY_MIGRATION; there is no persistent redelivery).
+				log.Error("party kill intents aborted", "err", err,
+					"victim", victim.Name, "tick", tick)
+				return
+			}
+			if pays {
+				for _, g := range set.Grants {
+					settler.Submit(g)
+				}
+			}
+			settler.SubmitGameplay(set.Event)
 		})
 		world.SetFortCaptureSink(func(fortID string, capturerIDs []uint16, tick uint32) {
 			subjects := make([]reward.EventSubject, 0, len(capturerIDs))
@@ -206,7 +241,6 @@ func main() {
 	}
 	_, advertisePort, _ := net.SplitHostPort(*addr)
 	advPort, _ := strconv.Atoi(advertisePort)
-	var reporter *control.Reporter
 	if *nakamaAddr != "" && *heartbeat > 0 {
 		reporter = control.New(*nakamaAddr, *nakamaServerKey, []byte(*ticketKey),
 			*zoneID, advertiseHost, advPort, auth.ProtocolVersion, *maxPlayers,

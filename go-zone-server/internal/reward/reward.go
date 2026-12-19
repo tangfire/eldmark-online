@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -121,10 +122,11 @@ type Settler struct {
 	ZoneID    string // grant id prefix context
 	Log       *slog.Logger
 
-	client *http.Client
-	queue  chan postItem
-	done   chan struct{}
-	once   sync.Once
+	client  *http.Client
+	queue   chan postItem
+	done    chan struct{}
+	once    sync.Once
+	dropped atomic.Int64
 
 	mu    sync.Mutex
 	token string
@@ -149,6 +151,12 @@ func (s *Settler) Start() {
 func (s *Settler) Stop() {
 	s.once.Do(func() { close(s.done) })
 }
+
+// dropped counts grants/events lost to a full queue (observable bounded
+// durability: there is NO persistent redelivery — a crash or a full
+// queue can lose an item, and this counter is how tests and operators
+// see it; M6-2C-NIGHT-02 N).
+func (s *Settler) Dropped() int64 { return s.dropped.Load() }
 
 // postItem is one queued HTTP RPC call.
 type postItem struct {
@@ -185,6 +193,7 @@ func (s *Settler) enqueue(item postItem) {
 	select {
 	case s.queue <- item:
 	default:
+		s.dropped.Add(1)
 		s.Log.Warn("reward queue full, dropping", "item", item.note)
 	}
 }

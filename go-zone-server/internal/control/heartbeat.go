@@ -92,6 +92,12 @@ type Reporter struct {
 	// trusting wall-clock seconds.
 	presenceGen uint64
 	presenceSeq uint64
+
+	// Party rosters (M6-2C-NIGHT-02 N): the authoritative membership as
+	// Nakama's heartbeat RESPONSE reports it for this zone's characters.
+	// Stored wholesale (a beat replaces the slice, never mutates it), so
+	// the kill path's single load is one consistent version.
+	rosters []PartyRosterSync
 }
 
 // New creates a reporter. interval <=0 defaults to2 s (the registry's
@@ -165,6 +171,53 @@ func (r *Reporter) loop(stop chan struct{}) {
 	}
 }
 
+// PartyRosterSync is one party in the heartbeat response (field names
+// are the contract with nakama-server's partyRosterOut — both sides
+// pin them in their tests).
+type PartyRosterSync struct {
+	PartyID string   `json:"party_id"`
+	Leader  string   `json:"leader"`
+	Members []string `json:"members"`
+}
+
+// RosterParties converts the sync entries into the [][]string party
+// snapshots the kill evaluation takes (every roster, full cross-zone
+// membership included).
+func RosterParties(rs []PartyRosterSync) [][]string {
+	if len(rs) == 0 {
+		return nil
+	}
+	out := make([][]string, 0, len(rs))
+	for _, e := range rs {
+		out = append(out, append([]string(nil), e.Members...))
+	}
+	return out
+}
+
+// absorbHeartbeatResponse parses a zone_heartbeat response body and
+// stores its party rosters (testable without HTTP). Malformed or empty
+// responses leave the previous snapshot untouched — a failed beat never
+// clears the roster.
+func (r *Reporter) absorbHeartbeatResponse(raw []byte) {
+	var resp struct {
+		PartyRosters []PartyRosterSync `json:"party_rosters"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil || len(resp.PartyRosters) == 0 {
+		return
+	}
+	r.mu.Lock()
+	r.rosters = resp.PartyRosters
+	r.mu.Unlock()
+}
+
+// Rosters returns the latest roster snapshot (the backing array is
+// immutable after store: a concurrent beat installs a NEW one).
+func (r *Reporter) Rosters() []PartyRosterSync {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.rosters
+}
+
 func (r *Reporter) beat() {
 	h := r.hb
 	if r.status != nil {
@@ -208,6 +261,7 @@ func (r *Reporter) beat() {
 		r.log.Debug("zone_heartbeat rejected", "status", status, "body", truncate(raw, 200))
 		return
 	}
+	r.absorbHeartbeatResponse(raw) // party rosters ride the response (N)
 	r.log.Debug("zone_heartbeat ok", "zone", h.ZoneID, "sessions", h.Sessions, "tick", h.Tick)
 }
 
