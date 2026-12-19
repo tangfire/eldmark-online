@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "event_id": "kill:inst-golden#3#0:1430",
+  "npc_name": "Bandit Swordsman",
+  "members": [
+    {
+      "char_ref": "cr_alice",
+      "user_id": "u_gold_alice",
+      "character_id": "c_gold_alice",
+      "xp": 40,
+      "gold": 2,
+      "gray": false
+    },
+    {
+      "char_ref": "cr_bob",
+      "user_id": "u_gold_bob",
+      "character_id": "c_gold_bob",
+      "xp": 40,
+      "gold": 2,
+      "gray": false
+    }
+  ],
+  "grants": [
+    {
+      "grant_id": "kill:inst-golden#3#0:1430:c_gold_alice",
+      "character_id": "c_gold_alice",
+      "user_id": "u_gold_alice",
+      "xp": 40,
+      "gold": 2,
+      "sig": "HE_QKq7LriBtF2KjzC6AUR5Bb3ToTYkalEFwYnz__gI"
+    },
+    {
+      "grant_id": "kill:inst-golden#3#0:1430:c_gold_bob",
+      "character_id": "c_gold_bob",
+      "user_id": "u_gold_bob",
+      "xp": 40,
+      "gold": 2,
+      "sig": "vx8uGEiqCo1wc-agelNekHgMaDkCfs_CfboxObz9mIE"
+    }
+  ],
+  "quest_event": {
+    "event_id": "kill:inst-golden#3#0:1430",
+    "type": "kill_npc",
+    "target": "Bandit Swordsman",
+    "participants": [
+      {
+        "user_id": "u_gold_alice",
+        "character_id": "c_gold_alice"
+      },
+      {
+        "user_id": "u_gold_bob",
+        "character_id": "c_gold_bob"
+      }
+    ],
+    "sig": "O1roj7q7QF_GpSlptC8dLpa4LoNX70RvPjW8IoAwYUo"
+  }
+}
