@@ -176,8 +176,10 @@ func begin(config: ClientConfig, online_main: Node) -> void:
 	if is_instance_valid(_client):
 		_client.batch_hook = _on_input_batch
 	if is_instance_valid(_client):
-		_client.chat_received.connect(_on_chat_accept_message)
-		_client.chat_send_rejected.connect(_on_chat_accept_rejected)
+		if not _client.chat_received.is_connected(_on_chat_accept_message):
+			_client.chat_received.connect(_on_chat_accept_message)
+		if not _client.chat_send_rejected.is_connected(_on_chat_accept_rejected):
+			_client.chat_send_rejected.connect(_on_chat_accept_rejected)
 	match _config.e2e_role:
 		"attacker":
 			_run_attacker()
@@ -2058,6 +2060,9 @@ func _base_report() -> Dictionary:
 		"chat_log": _chat_log,
 		"chat_rejected": _chat_rejected,
 		"chat_legs": _chat_legs,
+		# M6-2B.1 §3.2: the THIRD count — what the ChatBox actually
+		# displayed (callbacks and unique ids come from chat_log).
+		"chat_ui": _chat_ui_texts(),
 		# M6-1C §2 watcher role (zeroes for the other roles).
 		"watch": {
 			"frames": _watch_frames,
@@ -2116,6 +2121,24 @@ func _on_chat_accept_message(message) -> void:
 
 func _on_chat_accept_rejected(text: String) -> void:
 	_chat_rejected.append({"text": str(text), "ms": Time.get_ticks_msec()})
+
+
+## The UI-side display list (the ChatBox's own log): the third leg of
+## the M6-2B.1 §3.2 evidence — receive callbacks (chat_log), unique
+## message ids (chat_log[].id) and UI displays (this) must agree.
+func _chat_ui_texts() -> Array:
+	var out: Array = []
+	if _online == null or not is_instance_valid(_online):
+		return out
+	var hud = _online.get("_hud")
+	if hud == null or not is_instance_valid(hud):
+		return out
+	var chat = hud.get_chat()
+	if chat == null or not is_instance_valid(chat) or chat._log == null:
+		return out
+	for line in chat._log._lines:
+		out.append({"text": str(line.text), "channel": int(line.channel)})
+	return out
 
 
 func _coord_dir() -> String:
@@ -2844,17 +2867,23 @@ func _run_chat_cross() -> void:
 		_errors.append("el susurro al personaje fuera fue entregado")
 	if not _rejected_has("no está conectado"):
 		_errors.append("sin rechazo unificado para el personaje fuera")
-	# Same-name probe, once ChatA is back online: the name index must
-	# resolve to the OTHER account's character — only that one receives
-	# it (§3 row3).
+	# Same-name probe, once ChatA is back online: TWO live ChatA
+	# characters make the name AMBIGUOUS (M6-2B.1 §2.3) — the whisper
+	# must be refused with the prompt and delivered to NOBODY. The
+	# unique-name positive control is A's `/s ChatD chat-x1` (row3).
 	if not await _wait_file("chat-unblock-done", 120.0):
 		_errors.append("nunca llegó chat-unblock-done")
 		_finish(1)
 		return
-	if not await _chat_send_line_and_echo("/s %s name-1" % CHAT_ATTACKER_NAME,
-			"name-1"):
+	_chat_sends.append({"text": "name-1", "ms": Time.get_ticks_msec()})
+	if not await _chat_type_line("/s %s name-1" % CHAT_ATTACKER_NAME):
 		_finish(1)
 		return
+	if not await _wait_until(func() -> bool:
+			return _rejected_has("Hay varios personajes llamados"), 5.0):
+		_errors.append("sin rechazo de nombre ambiguo (name-1)")
+	if _chat_has("name-1"):
+		_errors.append("el susurro ambiguo por nombre fue entregado")
 	if not await _wait_file("chat-done", 120.0):
 		_errors.append("nunca llegó chat-done")
 		_finish(1)
@@ -2863,8 +2892,9 @@ func _run_chat_cross() -> void:
 
 
 ## The same-NAME character on ANOTHER account: it must coexist (no
-## kick), its own controls arrive, the name-index whisper lands ONLY on
-## it, and the CharRef-addressed reply never reaches it (§3 row3).
+## kick), its own controls arrive, the AMBIGUOUS name whisper is refused
+## for everybody (M6-2B.1 §2.3), and the CharRef-addressed reply never
+## reaches it (§3 row3).
 func _run_chat_same() -> void:
 	if not await _chat_enter_world("chat_same"):
 		return

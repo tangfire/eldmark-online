@@ -146,14 +146,27 @@ if [ "$alt_on" != "1" ]; then
   exit 1
 fi
 launch chat_alt     ChatA2 vado_gris_a chat-a-0001
+ALT_PID=${PIDS[${#PIDS[@]}-1]}
+alt_retried=0
 
-# Wait for all five reports (each client quits after its role).
+# Wait for all six reports (each client quits after its role). If the
+# late ChatA2 process dies at boot without a report (transient native
+# allocation failures were observed on the loaded machine — before any
+# game code runs), relaunch it ONCE; the coordination files still gate
+# its role.
 for _i in $(seq 1 160); do
   done_n=0
   for r in chat_attacker chat_peer chat_listener chat_cross chat_alt chat_same; do
     [ -f "$RES/$r.json" ] && done_n=$((done_n+1))
   done
   [ "$done_n" = "6" ] && break
+  if [ "$alt_retried" = "0" ] && [ ! -f "$RES/chat_alt.json" ] \
+      && ! kill -0 "$ALT_PID" 2>/dev/null; then
+    echo "chat_alt died before its report — relaunching once"
+    launch chat_alt ChatA2 vado_gris_a chat-a-0001
+    ALT_PID=${PIDS[${#PIDS[@]}-1]}
+    alt_retried=1
+  fi
   sleep 3
 done
 for pid in "${PIDS[@]}"; do
@@ -252,13 +265,20 @@ check(any("no está conectado" in e.get("text", "") for e in A2.get("chat_reject
       "A2 got no unified refusal for the blocked whisper")
 
 #8. Same-name other account (§3 row3): it coexists (own controls
-#    arrive), the name-index whisper lands ONLY on it, and the
-#    CharRef-addressed reply never reaches it or the wrong person.
+#    arrive); with TWO live ChatA the name whisper is AMBIGUOUS and
+#    must be refused with the prompt, delivered to NOBODY (M6-2B.1
+#    §2.3 — unique-name delivery is proven by chat-x1 to ChatD in #3);
+#    the CharRef-addressed reply never reaches it or the wrong person.
 check(has(S, "chat-e-ctl-1") and has(S, "chat-e-ctl-2"),
       "the same-name account lost its control probes")
-check(has(S, "name-1"), "the name-index whisper did not reach the indexed character")
-check(not has(A, "name-1"), "the name whisper reached the wrong character (A)")
-check(not has(A2, "name-1"), "the name whisper reached the account's other character")
+check("name-1" in sends(D), "D did not attempt the ambiguous name whisper")
+check(not has(S, "name-1"), "the ambiguous name whisper reached a character (S)")
+check(not has(A, "name-1"), "the ambiguous name whisper reached a character (A)")
+check(not has(A2, "name-1"), "the ambiguous name whisper reached a character (A2)")
+check(not has(D, "name-1"), "the refused name whisper was echoed to its sender")
+check(any("Hay varios personajes llamados" in e.get("text", "")
+          for e in D.get("chat_rejected", [])),
+      "D got no ambiguity prompt for the repeated name")
 check(not has(S, "chat-r2"), "the CharRef reply leaked to the same-name account")
 check(not has(A, "chat-r2"), "A received the reply while its link was down")
 check(not has(A2, "chat-r2"), "the account's other character read the private reply")
@@ -281,7 +301,30 @@ check(has(B, "chat-a-back"), "B did not receive the zone say after the return")
 check(not has(D, "chat-a-back"), "D still received the zone say after the return")
 check(not has(C, "chat-a-back"), "C received the zone say after the return")
 
-#10. Reconnect + battle survival are asserted inside A's report (errors
+#10. M6-2B.1 §3.2: for every client the three counts must agree —
+#    receive callbacks (chat_log), unique message ids (chat_log[].id)
+#    and UI displays (chat_ui). A duplicate or a missing id at the
+#    entrance is a server double-send; a body shown twice is a client
+#    double-display.
+for name, rep in [("attacker", A), ("peer", B), ("listener", C),
+                  ("cross", D), ("alt", A2), ("same", S)]:
+    log = rep.get("chat_log", [])
+    ids = [str(e.get("id", "")) for e in log]
+    nonempty = [i for i in ids if i]
+    check(len(nonempty) == len(log),
+          "%s: %d/%d messages arrived without a message id" % (
+              name, len(log) - len(nonempty), len(log)))
+    check(len(nonempty) == len(set(nonempty)),
+          "%s: duplicate message ids at the entrance" % name)
+    body = [e for e in log if int(e.get("channel", -1)) in (0, 1, 2)]
+    ui = [str(e.get("text", "")) for e in rep.get("chat_ui", [])]
+    for t in {str(e.get("text", "")) for e in body}:
+        cin = sum(1 for e in body if str(e.get("text", "")) == t)
+        cu = ui.count(t)
+        check(cu == cin,
+              "%s: body %r displayed %d times, entrance %d" % (name, t, cu, cin))
+
+#11. Reconnect + battle survival are asserted inside A's report (errors
 #    empty covers the exactly-once delivery and the ack advance).
 check("battle_swing_landed" in A.get("chat_legs", {}), "battle leg not recorded")
 
