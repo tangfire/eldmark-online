@@ -1,0 +1,46 @@
+[
+  {
+    "label": "invitation",
+    "wire": "{\"type\":\"party_invitation\",\"invite_id\":\"9\",\"from\":\"cr_carol\",\"from_name\":\"Carol\",\"ttl_seconds\":41}"
+  },
+  {
+    "label": "invitation_cancelled",
+    "wire": "{\"type\":\"party_invitation_cancelled\",\"invite_id\":\"9\",\"reason\":\"expired\"}"
+  },
+  {
+    "label": "roster_2",
+    "wire": "{\"type\":\"party_roster\",\"party_id\":\"3\",\"revision\":\"12\",\"leader\":\"cr_alice\",\"members\":[{\"ref\":\"cr_alice\",\"name\":\"Alice\",\"online\":true},{\"ref\":\"cr_bob\",\"name\":\"Bob\",\"online\":false}]}"
+  },
+  {
+    "label": "roster_5",
+    "wire": "{\"type\":\"party_roster\",\"party_id\":\"7\",\"revision\":\"42\",\"leader\":\"cr_carol\",\"members\":[{\"ref\":\"cr_alice\",\"name\":\"Alice\",\"online\":true},{\"ref\":\"cr_bob\",\"name\":\"Bob\",\"online\":true},{\"ref\":\"cr_carol\",\"name\":\"Carol\",\"online\":true},{\"ref\":\"cr_dan\",\"name\":\"Dan\",\"online\":false},{\"ref\":\"cr_eve\",\"name\":\"Eve\",\"online\":true}]}"
+  },
+  {
+    "label": "member_joined",
+    "wire": "{\"type\":\"party_member_joined\",\"party_id\":\"7\",\"revision\":\"43\",\"subject\":\"cr_eve\",\"subject_name\":\"Eve\"}"
+  },
+  {
+    "label": "member_left",
+    "wire": "{\"type\":\"party_member_left\",\"party_id\":\"7\",\"revision\":\"44\",\"subject\":\"cr_dan\",\"reason\":\"offline_expired\"}"
+  },
+  {
+    "label": "leader_changed",
+    "wire": "{\"type\":\"party_leader_changed\",\"party_id\":\"7\",\"revision\":\"45\",\"leader\":\"cr_eve\"}"
+  },
+  {
+    "label": "disbanded",
+    "wire": "{\"type\":\"party_disbanded\",\"party_id\":\"7\",\"revision\":\"46\"}"
+  },
+  {
+    "label": "status_2",
+    "wire": "{\"type\":\"party_status\",\"party_id\":\"3\",\"seq\":\"41\",\"members\":[{\"ref\":\"cr_alice\",\"health_q\":255,\"stamina\":128,\"status\":1,\"x\":1.5,\"y\":10.2,\"z\":-3.25,\"zone\":\"inst-1\",\"online\":true,\"stale\":false},{\"ref\":\"cr_bob\",\"health_q\":0,\"stamina\":null,\"status\":4,\"x\":2,\"y\":10.2,\"z\":-4,\"zone\":\"inst-1\",\"online\":false,\"stale\":true}]}"
+  },
+  {
+    "label": "status_5",
+    "wire": "{\"type\":\"party_status\",\"party_id\":\"7\",\"seq\":\"97\",\"members\":[{\"ref\":\"cr_alice\",\"health_q\":255,\"stamina\":200,\"status\":3,\"x\":1.5,\"y\":10.2,\"z\":-3.25,\"zone\":\"inst-1\",\"online\":true,\"stale\":false},{\"ref\":\"cr_bob\",\"health_q\":180,\"stamina\":null,\"status\":0,\"x\":4,\"y\":10.2,\"z\":-2,\"zone\":\"inst-2\",\"online\":true,\"stale\":false},{\"ref\":\"cr_carol\",\"health_q\":90,\"stamina\":64,\"status\":8,\"x\":-2.75,\"y\":12,\"z\":8.5,\"zone\":\"inst-1\",\"online\":true,\"stale\":false},{\"ref\":\"cr_dan\",\"health_q\":0,\"stamina\":null,\"status\":4,\"x\":0,\"y\":0,\"z\":0,\"zone\":\"inst-1\",\"online\":false,\"stale\":true},{\"ref\":\"cr_eve\",\"health_q\":210,\"stamina\":33,\"status\":1,\"x\":9.125,\"y\":10.2,\"z\":1.75,\"zone\":\"inst-1\",\"online\":true,\"stale\":false}]}"
+  },
+  {
+    "label": "snapshot_2",
+    "wire": "{\"type\":\"party_snapshot\",\"party_id\":\"3\",\"revision\":\"12\",\"leader\":\"cr_alice\",\"members\":[{\"ref\":\"cr_alice\",\"name\":\"Alice\",\"online\":true},{\"ref\":\"cr_bob\",\"name\":\"Bob\",\"online\":false}],\"invites\":[{\"type\":\"party_invitation\",\"invite_id\":\"11\",\"from\":\"cr_carol\",\"from_name\":\"Carol\",\"ttl_seconds\":55}],\"status_seq\":\"41\",\"status\":[{\"ref\":\"cr_alice\",\"health_q\":255,\"stamina\":128,\"status\":1,\"x\":1.5,\"y\":10.2,\"z\":-3.25,\"zone\":\"inst-1\",\"online\":true,\"stale\":false},{\"ref\":\"cr_bob\",\"health_q\":0,\"stamina\":null,\"status\":4,\"x\":2,\"y\":10.2,\"z\":-4,\"zone\":\"inst-1\",\"online\":false,\"stale\":true}]}"
+  }
+]

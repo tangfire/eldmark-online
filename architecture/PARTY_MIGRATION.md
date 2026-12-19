@@ -528,3 +528,72 @@ progression.md §6.2 旧表述（"900 tick 内 ≥10% 伤害即得全额"）的�
   跨日重接）。
 - 命令：两模块 `go vet ./...`、`go build ./...`、`go test -count=1 ./...`
   全绿（zone e2e 回归见 `test-results/m6-2c-night/run01/zone-e2e.txt`）。
+
+## 11. 队伍同步协议与2 Hz状态（M6-2C.1d，nakama-server/internal/partywire）
+
+### 11.1 设计选择
+
+- **应用层 JSON**（Nakama realtime 流承载，M6-2C.2 接线）：放弃原版
+  net_messages.gd 的二进制 PARTY_ROSTER/PARTY_STATUS。原版按**本区
+  net_id** 键控成员——跨区队伍根本无法表达，且"另一区的相同 net_id"
+  会误认队员；本协议**全线只用 CharRef/PartyID/InviteID**（金向量断言
+  wire 中不存在 net_id 字段），该错误类别被结构性消除。
+- **大整数走字符串**：`party_id`/`invite_id`/`revision`/`seq` 均为
+  uint64 的 JSON 字符串（`U64/ParseID`），不经 JSON 浮点（>2^53 丢
+  精度）；坐标/血量等数值字段无精度要求，保持数值类型。
+- **前向兼容**：未知字段被 encoding/json 忽略、未知 `type` 被跳过
+  （均有测试）——新服务端加字段不破坏旧接收端。
+- **未实现属性显式为未知**：`stamina: null`（服务端尚无权威体力源）
+  而非伪造0；`online`（会话态）与 `stale`（数据未刷新：离线/切区中）
+  分开，客户端不得把 `stale` 位置当实时显示。
+- **隐藏邀请不上线**：核心只对可见邀请发 InviteCreated，wire 层无
+  隐藏概念；消息只含接收者可见字段（无账号 ID、无票据、无内部指针）。
+
+### 11.2 消息一览（9 种，`type` 字段区分）
+
+| 消息 | 关键字段 | 语义 |
+| --- | --- | --- |
+| `party_invitation` | invite_id, from, from_name, ttl_seconds | 一张可见邀请卡；**invite_id 必须原样回传**（M6-2C1A B） |
+| `party_invitation_cancelled` | invite_id, reason | 撤销/过期/拒绝……；未知 id=幂等 no-op |
+| `party_roster` | party_id, revision, leader, members[] | 变更后的全量名册（成员=ref/name/online）；空列表=已离队 |
+| `party_member_joined` | party_id, revision, subject(+name) | 增量通知（名册随后，同 revision） |
+| `party_member_left` | party_id, revision, subject, reason | 同上 |
+| `party_leader_changed` | party_id, revision, leader | 队长变更 |
+| `party_disbanded` | party_id, revision | 解散（接收端转 tombstone） |
+| `party_status` | party_id, seq, members[] | 2 Hz 状态帧：health_q0..255、stamina(可null)、status位、x/y/z、zone、online、stale |
+| `party_snapshot` | 全量 + invites[] + status_seq/status | 重连恢复的完整快照（权威） |
+
+### 11.3 接收端规则（`partywire.Receiver`，参考实现 = Godot 移植蓝本）
+
+- **名册版本**：首帧任意 revision 打底；此后仅接受 `当前+1`（推进）或
+  `==当前`（同变更的幂等回声——顺序为事件先、名册后、同 revision）；
+  更旧→丢弃；**跳跃→不应用、置 pendingResync**，由 `party_snapshot`
+  恢复并清除（旧快照 rev<当前→丢弃）。
+- **事件去重键 = (party, revision, kind, subject, invite, reason)**：
+  **同一 revision 可携带多个不同事件**（入队一次产生撤销×n+joined），
+  仅靠 revision 去重会吞事件；重复投递同键→丢弃（不双通知）。事件
+  可先于名册到达（缺名册→resync）、可与名册同 revision 乱序。
+- **状态帧**：按 party 的 seq **最新胜出**（旧帧/重复帧丢弃、跳号接受
+  ——状态自含）；**无名册的帧不盲应用→请求快照**（先状态后名册场景）。
+- **tombstone**：解散/离队的队伍保留有限墓碑（cap128 最先淘汰）——迟到
+  事件按版本丢弃、迟到状态直接丢弃（**绝不产生 resync 死循环**），
+  只有快照能复活；接收者同时只有一支活队伍（核心不变量）。
+- 事件键集有界（256 FIFO），无 goroutine、无泄漏。
+
+### 11.42 Hz调度与带宽（实测金向量字节）
+
+- `StatusScheduler`（注入时钟、无 ticker）：N 支队伍均分500ms 窗口
+  （第 i 支首帧 `start+i*500ms/N`），`Due(now)` 返回到期者（排序确定）；
+  迟到调用**不补发突发**（推进到 now 之后，相位保持）；每队每 interval
+  恰一次（2s×4断言）、错峰无同刻（断言）。Add/Remove 支持。
+- **金向量实测**（compact JSON，`testdata/party_wire_v1.json`）：
+  invitation98B、cancelled72B、roster2人179B/5人315B、joined101B、
+  left105B、leader80B、disbanded57B、**status2人313B /5人687B**、
+  snapshot2人574B；状态帧线性（每成员+114B，断言 size(5)-size(2)=3×步长）。
+- **每队每秒**：`status(N)×2Hz` →2人626B/s、5人1374B/s（≈1.34KiB/s）；
+  名册/事件按变更摊销（假设1次/10s：≈(179+101)/10≈28B/s）；邀请按需
+  98B/张；重连快照一次性574B。**64 队全量状态扇出 ≈86KiB/s**（服务端
+  状态出口，不含 AOI 实体流）——公式与常数均有测试钉住。
+- 未做（M6-2C.2）：真实 realtime 发送、按接收者扇出、与 Godot
+  PartyState/PartyHUD 的对接（客户端仍是二进制协议，移植=按本包改写
+  encode/decode + 用 Receiver 规则）。
