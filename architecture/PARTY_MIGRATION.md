@@ -391,3 +391,71 @@ go test -race -count=1 ./internal/party      # 本机 CGO_ENABLED=0、无 gcc �
   5. 解散 vs 接受——先接受则终态 {A,X}，先解散则零残留零邀请；
   6. 转让 vs 退出——两种串行化的 leader（C 或 B）与事件、快照一致，
      终态恒为 {B,C}。
+
+## 9. NPC 贡献度与组队奖励资格（M6-2C.1b，go-zone-server/internal/game/contribution.go）
+
+### 9.1 规则来源与选择
+
+原版**只有文档没有实现**：`NpcContribution` 仅出现在 `docs/npcs.md §4.4`、
+`docs/social.md §3.1`（SOC-23）与 `docs/progression.md §6.2`，仓库里搜不到
+任何 GDScript 实现与用例。因此按任务书**采用 npcs.md §4.4 公式**，并记录与
+progression.md §6.2 旧表述（"900 tick 内 ≥10% 伤害即得全额"）的差异：
+
+- §6.2 是 phase5 的**仅伤害、固定10%** 旧口径；§4.4 是现行文档的
+  **伤害+治疗+格挡、按品阶阈值、队伍扩展** 口径。本实现取 §4.4。
+- 公式（原样实现）：
+  `points(p) = damage(p→NPC) + blocked(p) + Σ healing(p→q)（仅当 q 自身已达阈值）`；
+  `direct = { p : points(p) ≥ rank阈值% × max_health }`；
+  `credit = direct ∪ (任一直接贡献者的队伍成员，逐人校验)`。
+
+### 9.2 文档含糊处的解释（均写入代码注释与测试）
+
+| 含糊点 | 本实现的选择 |
+| --- | --- |
+| 直接贡献者是否也要过100m/存活/60s校验 | **统一校验**（social.md §3.1 "who is eligible" 表对所有成员生效，"far or idle gets nothing" 无豁免）——比 §4.4 字面更严，已测 |
+| 治疗资格的循环引用（"q 自身的 points"是否含本治疗） | **两阶段**：先算 base(damage+blocked)，治疗只对 base 已达阈值的目标计入——治疗者互刷永远造不出资格 |
+| 窗口端点 | 照抄 damage_ledger.gd `_first_valid`：`killTick-e.tick <900` 计入（**恰好900 tick 旧 = 出局，899 = 入选**）；60s 动作窗同约定（恰好3600 = 过期） |
+| 等级差经验 | advancement.md §2.3 表（≤-8 灰 ×0、-7..-5 ×0.40、-4..-3 ×0.70、-2..-1 ×0.90、0 ×1、+1..+2 ×1.08、+3..+4 ×1.15、≥+5 ×1.20），乘积 `math.Round` 取整（原版无可抄实现，取整方式为本实现选择） |
+| 未知等级 | 任一侧等级未知（0）→ 等级差中性化（×1.00）——切片尚无玩家等级，M6-2C.2 从 Nakama 接真值；不虚构 |
+| 金币/掉落 | npcs.md §4.4："每个得 credit 的人拿**全额** XP 和金币、各掷个人掉落"——XP/金币**不除**；个人掉落属物品域，切片无掉落系统，**未实现且不虚构**（现有单人结算路径原样保留，未改 main.go） |
+| 灰怪 | 等级差 ≤-8：XP=0、无专精，**仍在 Eligible 里 = 任务击杀进度照给** |
+| 回桩/重生 | `beginReturn`（拴绳或脱战回家）→ `Reset()` 清空本生活贡献；重生 → `Generation+1` 新生活、新账本（同一 net_id 不串）；`RemoveEntity` 同步删除 |
+| 测试身份 | `ParticipantState.Excluded`（隐形 GM/gm_forced/--fake-players/测试身份，progression.md §6.2）——满贡献也过滤，且其队伍不扩展 |
+| 移动/空挥/LastRealInputTick | **不计参战**：动作只来自本 NPC 账本记录（有专门测试钉住） |
+
+### 9.3 数据与接线（本阶段 = 纯计算，未接发奖）
+
+- **账本** `ContributionLedger`：按 `NpcLifeID{Zone, NetID, Generation}`
+  一条生活一本；`RecordDamage/RecordHeal/RecordBlock`（治疗/格挡切片尚无机制，
+  仅测试**明确标注 SIMULATED** 输入）、`Reset()`（回桩）、900 tick 窗口压缩
+  （乱序记录安全，uint64 下溢已防护）；`lastAct` 单独保存每人最近动作
+  （支撑60s 检查，不随15s 窗口剪掉）。
+- **输入**：`KillFacts`（服务端生成：生活 ID/位置/等级/品阶/最大生命/击杀 tick/
+  由调用方查 `reward.ForVictim` 得到的 BaseXP/BaseGold——game 包不 import 奖励表）、
+  `[]ParticipantState`（CharRef/实例/存活/在场/位置/等级/排除标记）、
+  `[][]string` 只读队伍快照（击杀时刻）。
+- **输出** `CreditResult`：冻结值——`Eligible`（排序去重的全额 XP/金币/击杀
+  credit 名单，含灰怪）、`Direct`（达阈值子集）、`XP/Gold` 每人全额、
+  `Gray` 子集、`ThresholdPercent`。**击杀时算一次**：后续入队/退队/断线/发奖
+  重试一律复用，不重算（发奖幂等键按击杀，阶段 C）。
+- **World 接线**：`World.InstanceID`（实例身份）、`applyHit` 记伤害、
+  `beginReturn` 清空、重生升代、`RemoveEntity` 清理；查询入口
+  `World.NPCKillCredit(victim, tick, CreditRequest)` —— 纯读，**不发奖**；
+  现有 `onNPCKill` 单人结算路径**未改动**（回放测试断言 sink 恰好1次，无重复发钱）。
+- `NpcDefinition` 新增 `Level`（bandit 取 .tres 的 level_min=4，切片无营地缩放）与
+  `Rank`（bandit=Normal=10% 阈值；零值 Minion 也是10%，对未设置的定义安全）。
+
+### 9.4 测试（19 个顶层用例，contribution_test.go）
+
+阈值边界（99/100）、窗口端点（900/899 与3600/3599）、99.9/100/100.1m 与垂直
+距离、跨实例同坐标、死亡直接贡献者连坐全队、离线占位、排除身份、灰怪保任务
+进度、§2.3 全档位等级差、治疗三态（有效/打水漂/互刷归零）、格挡（SIMULATED）、
+多路径求和只出现一次、队伍扩展全规则（半径/实例/动作/无直接贡献者的名册不扩展/
+去重/排序）、乱序输入同结果、回桩清空、`ForVictim` 兼容（Hollow Guard 40/2，
+每人全额不除）、**最小世界真实伤害链回放**（applyHit 打死 bandit → sink 恰
+1 次 → 队伍快照扩展出第二人、无快照只结算者、结果值独立）、输入≠参战、
+生活周期（回桩清空/重生升代/无 CharRef 不入账）。
+
+命令：`go test -count=1 ./internal/game/ ./internal/reward/`（ok）、
+`go vet ./...`、`go build ./...` 均绿；e2e 回归见
+`test-results/m6-2c-night/run01/zone-e2e.txt`。
