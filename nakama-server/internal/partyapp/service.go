@@ -219,6 +219,17 @@ func (s *Service) deliver(a Actor, res party.Result) {
 				s.push.Send([]party.CharRef{r}, rw)
 			}
 		}
+		// A leave does not address the leaver themselves (they are gone
+		// from the roster) — but their client still needs the
+		// authoritative empty roster to drop the old one (H2: the
+		// leaver's clear must exist and apply on the receiver).
+		if ev.Kind == party.EventMemberLeft && ev.Subject != "" &&
+			!containsCharRef(ev.Recipients, ev.Subject) {
+			roster := s.rosterMessage(ev.Subject, ev.PartyID)
+			if rw, err := partywire.Marshal(roster); err == nil {
+				s.push.Send([]party.CharRef{ev.Subject}, rw)
+			}
+		}
 	}
 }
 
@@ -232,6 +243,16 @@ func (s *Service) inviteDeadline(id party.InviteID, target party.CharRef) (time.
 		}
 	}
 	return time.Time{}, false
+}
+
+// containsCharRef reports whether ref is in the list.
+func containsCharRef(list []party.CharRef, ref party.CharRef) bool {
+	for _, r := range list {
+		if r == ref {
+			return true
+		}
+	}
+	return false
 }
 
 func rostered(k party.EventKind) bool {
