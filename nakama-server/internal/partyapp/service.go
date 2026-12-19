@@ -1,0 +1,368 @@
+// Package partyapp is the server-side command adapter (M6-2C.1e): the
+// functions the future Nakama RPC handlers will call. It owns the
+// business path — authenticated caller identity → character ownership
+// and current session generation → presence/faction/block facts resolved
+// OUTSIDE the core's critical section → party.Manager atomic operation →
+// per-recipient messages built AFTER the lock is released.
+//
+// Scope honesty: this is a single-node, in-memory party model. A process
+// restart dissolves every party (members get "not in a party" on their
+// next snapshot); multi-instance deployment is unsupported until the
+// state moves out of the process (PARTY_MIGRATION §6). Nothing here is
+// registered in main.go — the RPC wiring is M6-2C.2, and no code from
+// the unaccepted chat branch is used.
+//
+// Network pushes are replaced by PushSink: an in-memory receiver that
+// records (recipients, payload) so tests can assert exactly who would
+// receive what, over the partywire JSON protocol.
+package partyapp
+
+import (
+	"errors"
+	"time"
+
+	"github.com/heroiclabs/nakama-project-template/internal/party"
+	"github.com/heroiclabs/nakama-project-template/internal/partywire"
+)
+
+// Pre-core refusals: the party core never ran, so these are adapter
+// faults, not party.ErrorCodes.
+var (
+	// ErrNotOwned: the session tries to act as a character it does not
+	// own — always refused, before any fact is resolved.
+	ErrNotOwned = errors.New("character not owned by this session")
+	// ErrNotInWorld: a gameplay command from a character that is not
+	// present (offline seats cannot invite or answer).
+	ErrNotInWorld = errors.New("character not in the world")
+	// ErrWrongSession: a session generation older than the directory's
+	// current one (a late offline/reconnect notice from a dead session).
+	ErrWrongSession = errors.New("stale session generation")
+	// ErrNotInParty: a party-only operation (chat) from a character that
+	// holds no membership.
+	ErrNotInParty = errors.New("character is not in a party")
+)
+
+// Directory is the integration-facing dependency: everything the core
+// needs from the outside world, resolved BEFORE the lock. The production
+// implementation reads presence/storage; tests script an in-memory fake.
+// Blocks is ACCOUNT-level (both directions), so it stays effective across
+// a character switch on the same account.
+type Directory interface {
+	// Owned reports whether user's account owns ref.
+	Owned(user string, ref party.CharRef) bool
+	// InWorld reports whether the character is currently present.
+	InWorld(ref party.CharRef) bool
+	// SessionGen is the last-seen session generation (0 = never seen).
+	// Offline notices must not be older than this value.
+	SessionGen(ref party.CharRef) uint64
+	// Zone is the character's current zone instance.
+	Zone(ref party.CharRef) string
+	// Realm resolves existence and faction in one call (ok=false when
+	// the character does not exist).
+	Realm(ref party.CharRef) (realm int, ok bool)
+	// Blocks reports whether a's account ignores b (account-level).
+	Blocks(a, b party.CharRef) bool
+	// Name resolves the display name for wire messages.
+	Name(ref party.CharRef) string
+}
+
+// PushSink is the in-memory stand-in for the realtime stream.
+type PushSink interface {
+	// Send delivers payload to exactly these recipients (the transport
+	// resolves users later; the adapter never fans out on its own).
+	Send(recipients []party.CharRef, payload []byte)
+}
+
+// Actor is the authenticated caller: the session's user, the character
+// it currently plays, and that session's generation.
+type Actor struct {
+	User string
+	Ref  party.CharRef
+	Gen  uint64
+}
+
+// Service wires a real party.Manager to the directory and the push sink.
+type Service struct {
+	mgr  *party.Manager
+	dir  Directory
+	push PushSink
+	clk  party.Clock
+}
+
+// NewService builds the adapter (clock nil = the manager's real clock
+// is not reachable here, so a clock is required for message TTLs).
+func NewService(mgr *party.Manager, dir Directory, push PushSink, clk party.Clock) *Service {
+	return &Service{mgr: mgr, dir: dir, push: push, clk: clk}
+}
+
+// Manager exposes the underlying core for the integration's ticker
+// (Expire) and snapshots — deliberately narrow.
+func (s *Service) Manager() *party.Manager { return s.mgr }
+
+func (s *Service) owned(a Actor) error {
+	if !s.dir.Owned(a.User, a.Ref) {
+		return ErrNotOwned
+	}
+	return nil
+}
+
+// deliver pushes the result's events AFTER the unlock (the core built
+// them inside the critical section; the adapter never sends while the
+// lock is held). Failed commands still carry their lazy-cleanup events
+// (M6-2C1A A) and those are delivered too — but a plain refusal without
+// cleanup reaches nobody. Roster-changing events are followed by the
+// per-recipient roster (each recipient's OWN view: a leaver receives the
+// empty roster, the remaining members the full one).
+func (s *Service) deliver(a Actor, res party.Result) {
+	names := map[party.CharRef]string{}
+	learn := func(refs ...party.CharRef) {
+		for _, ref := range refs {
+			if ref != "" {
+				if _, ok := names[ref]; !ok {
+					names[ref] = s.dir.Name(ref)
+				}
+			}
+		}
+	}
+	for _, ev := range res.Events {
+		learn(ev.Inviter, ev.Target, ev.Subject, ev.NewLeader)
+		msg, ok := partywire.Event(ev, names, party.InviteTTL, s.clk.Now())
+		if !ok {
+			continue
+		}
+		wire, err := partywire.Marshal(msg)
+		if err != nil {
+			continue
+		}
+		s.push.Send(ev.Recipients, wire)
+		if !rostered(ev.Kind) {
+			continue
+		}
+		for _, r := range ev.Recipients {
+			roster := s.rosterMessage(r, ev.PartyID)
+			if rw, err := partywire.Marshal(roster); err == nil {
+				s.push.Send([]party.CharRef{r}, rw)
+			}
+		}
+	}
+}
+
+func rostered(k party.EventKind) bool {
+	switch k {
+	case party.EventMemberJoined, party.EventMemberLeft,
+		party.EventLeaderChanged, party.EventPartyDisbanded:
+		return true
+	}
+	return false
+}
+
+// rosterMessage builds the roster from THIS recipient's view: a member
+// sees the party, a leaver/kicked sees the empty roster (the original's
+// "no party" message).
+func (s *Service) rosterMessage(recipient party.CharRef, pid party.PartyID) partywire.PartyRoster {
+	snap := s.mgr.Snapshot(recipient)
+	if !snap.InParty || snap.Party == nil {
+		return partywire.PartyRoster{
+			Type: partywire.TypeRoster, PartyID: partywire.U64(uint64(pid)),
+			Revision: "0", Leader: "",
+		}
+	}
+	names := make(map[party.CharRef]string, len(snap.Party.Members))
+	for _, m := range snap.Party.Members {
+		names[m.CharRef] = s.dir.Name(m.CharRef)
+	}
+	return partywire.Roster(snap.Party.ID, snap.Party.Revision, snap.Party.Leader,
+		snap.Party.Members, names)
+}
+
+// --- commands ------------------------------------------------------------------
+
+// Invite sends an invitation after resolving every world fact outside
+// the lock (existence, presence, realm, both block directions).
+func (s *Service) Invite(a Actor, target party.CharRef, requestID string) (party.Result, error) {
+	if err := s.owned(a); err != nil {
+		return party.Result{}, err
+	}
+	if !s.dir.InWorld(a.Ref) {
+		return party.Result{}, ErrNotInWorld
+	}
+	tRealm, tExists := s.dir.Realm(target)
+	iRealm, iExists := s.dir.Realm(a.Ref)
+	if !iExists {
+		return party.Result{}, ErrNotInWorld // the actor vanished mid-call
+	}
+	f := party.InviteFacts{
+		TargetExists:        tExists,
+		TargetInWorld:       tExists && s.dir.InWorld(target),
+		TargetRealm:         tRealm,
+		InviterRealm:        iRealm,
+		TargetBlocksInviter: s.dir.Blocks(target, a.Ref),
+		InviterBlocksTarget: s.dir.Blocks(a.Ref, target),
+	}
+	res := s.mgr.Invite(a.Ref, target, f, requestID)
+	s.deliver(a, res)
+	return res, nil
+}
+
+// Respond accepts or declines the invitation named by inviteID.
+func (s *Service) Respond(a Actor, inviter party.CharRef, inviteID party.InviteID,
+	accept bool, requestID string) (party.Result, error) {
+	if err := s.owned(a); err != nil {
+		return party.Result{}, err
+	}
+	if !s.dir.InWorld(a.Ref) {
+		return party.Result{}, ErrNotInWorld
+	}
+	iRealm, iExists := s.dir.Realm(inviter)
+	aRealm, aExists := s.dir.Realm(a.Ref)
+	if !aExists {
+		return party.Result{}, ErrNotOwned
+	}
+	f := party.RespondFacts{
+		InviterExists:      iExists,
+		InviterInWorld:     iExists && s.dir.InWorld(inviter),
+		ActorRealm:         aRealm,
+		InviterRealm:       iRealm,
+		ActorBlocksInviter: s.dir.Blocks(a.Ref, inviter),
+		InviterBlocksActor: s.dir.Blocks(inviter, a.Ref),
+	}
+	res := s.mgr.Respond(a.Ref, inviter, inviteID, accept, f, requestID)
+	s.deliver(a, res)
+	return res, nil
+}
+
+// Leave leaves the actor's party, optionally bound to the party id the
+// client displayed (a late button from a dead membership is refused).
+func (s *Service) Leave(a Actor, expectParty party.PartyID, requestID string) (party.Result, error) {
+	if err := s.owned(a); err != nil {
+		return party.Result{}, err
+	}
+	res := s.mgr.Leave(a.Ref, expectParty, requestID)
+	s.deliver(a, res)
+	return res, nil
+}
+
+// Kick removes target from the actor's party (captain only, in core).
+func (s *Service) Kick(a Actor, target party.CharRef, expectParty party.PartyID,
+	requestID string) (party.Result, error) {
+	if err := s.owned(a); err != nil {
+		return party.Result{}, err
+	}
+	res := s.mgr.Kick(a.Ref, target, expectParty, requestID)
+	s.deliver(a, res)
+	return res, nil
+}
+
+// TransferLeader hands the captaincy over (captain only, in core).
+func (s *Service) TransferLeader(a Actor, target party.CharRef, expectParty party.PartyID,
+	requestID string) (party.Result, error) {
+	if err := s.owned(a); err != nil {
+		return party.Result{}, err
+	}
+	res := s.mgr.TransferLeader(a.Ref, target, expectParty, requestID)
+	s.deliver(a, res)
+	return res, nil
+}
+
+// ZoneSwitch is the explicit no-op: a zone change never leaves the party
+// (SOC-22) and pushes nothing.
+func (s *Service) ZoneSwitch(a Actor) (party.Result, error) {
+	if err := s.owned(a); err != nil {
+		return party.Result{}, err
+	}
+	return s.mgr.OnZoneSwitch(a.Ref), nil
+}
+
+// Offline records a real disconnect. The caller's generation must not be
+// older than the directory's current one: a late notice from a dead
+// session is refused before it can touch the core (defense in depth on
+// top of the core's own stale-generation rule).
+func (s *Service) Offline(a Actor, requestID string) (party.Result, error) {
+	if err := s.owned(a); err != nil {
+		return party.Result{}, err
+	}
+	if a.Gen < s.dir.SessionGen(a.Ref) {
+		return party.Result{}, ErrWrongSession
+	}
+	res := s.mgr.OnOffline(a.Ref, a.Gen, requestID)
+	s.deliver(a, res)
+	return res, nil
+}
+
+// Reconnect restores a member from the grace period (same generation
+// discipline as Offline).
+func (s *Service) Reconnect(a Actor, requestID string) (party.Result, error) {
+	if err := s.owned(a); err != nil {
+		return party.Result{}, err
+	}
+	if a.Gen < s.dir.SessionGen(a.Ref) {
+		return party.Result{}, ErrWrongSession
+	}
+	res := s.mgr.OnReconnect(a.Ref, a.Gen, requestID)
+	s.deliver(a, res)
+	return res, nil
+}
+
+// Snapshot is the reconnect pull: the core's read-only view plus the
+// wire message for the caller (no events — a read pushes nothing).
+func (s *Service) Snapshot(a Actor) (party.Snapshot, partywire.PartySnapshot, error) {
+	if err := s.owned(a); err != nil {
+		return party.Snapshot{}, partywire.PartySnapshot{}, err
+	}
+	snap := s.mgr.Snapshot(a.Ref)
+	var names map[party.CharRef]string
+	if snap.InParty && snap.Party != nil {
+		names = make(map[party.CharRef]string, len(snap.Party.Members))
+		for _, m := range snap.Party.Members {
+			names[m.CharRef] = s.dir.Name(m.CharRef)
+		}
+	} else {
+		names = map[party.CharRef]string{}
+	}
+	wire, _ := partywire.Snapshot(snap, names, nil, 0, s.clk.Now())
+	return snap, wire, nil
+}
+
+// PartyChat routes one chat line to the other members: membership from
+// the core's snapshot, then the account-level block filter in BOTH
+// directions (friend and teammate are independent relations — a block
+// hides the line even between party members). The WebSocket itself is
+// M6-2C.2; this is the routing contract.
+func (s *Service) PartyChat(a Actor, text string) ([]party.CharRef, error) {
+	if err := s.owned(a); err != nil {
+		return nil, err
+	}
+	snap := s.mgr.Snapshot(a.Ref)
+	if !snap.InParty {
+		return nil, ErrNotInParty
+	}
+	var recips []party.CharRef
+	for _, m := range snap.Party.Members {
+		if m.CharRef == a.Ref {
+			continue
+		}
+		if s.dir.Blocks(a.Ref, m.CharRef) || s.dir.Blocks(m.CharRef, a.Ref) {
+			continue // account-level block wins over membership
+		}
+		recips = append(recips, m.CharRef)
+	}
+	if len(recips) > 0 {
+		names := make(map[party.CharRef]string, len(snap.Party.Members))
+		for _, m := range snap.Party.Members {
+			names[m.CharRef] = s.dir.Name(m.CharRef)
+		}
+		wire, err := partywire.Marshal(map[string]any{
+			"type": "party_chat", "from": string(a.Ref),
+			"from_name": names[a.Ref], "text": text,
+			"party_id": partywire.U64(uint64(snap.Party.ID)),
+			"revision": partywire.U64(snap.Party.Revision),
+		})
+		if err == nil {
+			s.push.Send(recips, wire)
+		}
+	}
+	return recips, nil
+}
+
+// Now exposes the adapter clock (tests and TTL math).
+func (s *Service) Now() time.Time { return s.clk.Now() }

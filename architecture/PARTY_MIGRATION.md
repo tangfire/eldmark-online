@@ -597,3 +597,54 @@ progression.md §6.2 旧表述（"900 tick 内 ≥10% 伤害即得全额"）的�
 - 未做（M6-2C.2）：真实 realtime 发送、按接收者扇出、与 Godot
   PartyState/PartyHUD 的对接（客户端仍是二进制协议，移植=按本包改写
   encode/decode + 用 Receiver 规则）。
+
+## 12. 服务端命令适配与离线联调（M6-2C.1e）
+
+### 12.1 partyapp 适配层（nakama-server/internal/partyapp）
+
+未来 Nakama RPC 的直接调用对象（**本阶段未注册进 main.go**，接线属
+M6-2C.2；未引用未验收聊天分支的任何代码）。业务路径固定为：
+
+```
+会话身份(User, CharRef, Gen) → 所属账号校验(ErrNotOwned)
+→ 在场/代次校验(ErrNotInWorld / ErrWrongSession，代次以目录"最后见到的
+  代次"为准，迟到的旧代次离线/重连在进核心前即被拒)
+→ 临界区外解析 Facts（存在/在场/阵营/双向账号屏蔽）
+→ party.Manager 原子命令 → 解锁后按接收者构造 partywire 消息并推送
+```
+
+- **依赖最小化**：两个接口——`Directory`（Owned/InWorld/SessionGen/
+  Zone/Realm/Blocks/Name，屏蔽为**账号级**，换角色仍生效）与
+  `PushSink`（内存接收器，记录 (接收者, 载荷)，不发真网）。
+- **失败也投递**：`Result.Events` 无论成败都推送（阶段 A 的惰性清扫
+  合同过适配层依然成立，有测试）；纯拒绝零收件人（有测试）。
+- **名册跟随变更事件**：member_joined/left、leader_changed、disbanded
+  之后按**每个接收者自己的视图**再推一条 `party_roster`（离队/被踢者
+  收到空名册——原版"已不在队伍"语义）。
+- **队伍聊天契约**：`PartyChat` 只做成员路由（核心快照）+ 双向账号
+  屏蔽过滤（**好友与队友是独立关系**：屏蔽压过组队关系），WebSocket
+  属 M6-2C.2；非成员 `ErrNotInParty`。
+- 测试7项：所有权/在场/旧代次拒收、重复请求只推一次、同名不同
+  CharRef、账号屏蔽跨角色与双向、纯拒绝零收件人+过期清理事件双投递、
+  聊天路由与屏蔽。
+
+### 12.2 离线端到端模拟（party_offline_e2e_test.go，package main）
+
+**固定时钟、零 socket 的整链模拟**（明确标注离线模拟，非真实联机）：
+A 邀请 B → B 接受 → A 邀请 C（C 只持邀请无成员资格，聊天被拒）→
+转让队长 → B 切区（成员保留、其状态帧标 stale）→ 状态帧乱序
+（seq7 应用/seq5 丢弃，接收端先收名册）→ B 真实离线299 秒重连成功
+→ **共同击杀 NPC**（消费共享金向量 `testdata/kill_rewards_v1.json`：
+两人各 XP40/Gold2、任务各推进1、重放零推进、奖励重放全 duplicate、
+Carol 零奖励）→ A 退队 → 解散（B 收名册+解散、C 收邀请撤销）。
+另跑300 秒分支：席位到期清扫恰1 移除+1 解散、双方最终无队。
+按时间排列的完整日志（名册/推送/奖励状态）存
+`test-results/m6-2c-night/run01/stage-e-offline-journey.txt`。
+
+### 12.3 单节点边界（写给接线阶段）
+
+- 队伍状态只在本进程内存：**进程重启=全部解散**（重连者拉到空快照）；
+  多实例部署不支持（同一角色会被两份 Manager 裁决进不同队伍）——
+  扩容前必须外置状态（PARTY_MIGRATION §6 不变）。
+- 适配层不持久化任何东西；`Expire()` ticker、RPC 注册、realtime 扇出、
+  真实 Directory（Nakama presence/storage）全部留待 M6-2C.2。
