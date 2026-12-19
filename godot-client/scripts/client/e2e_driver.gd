@@ -138,6 +138,14 @@ var _chat_log: Array = []
 var _chat_rejected: Array = []
 var _chat_sends: Array = []
 var _chat_legs: Dictionary = {}
+## Wire-level input observation (batch_hook): while the chat line is
+## open the outgoing batches must carry no buttons and no movement —
+## a proof that needs no attack target and works from any spawn.
+var _wire_on: bool = false
+var _wire_batches: int = 0
+var _wire_buttons: int = 0
+var _wire_move_x: float = 0.0
+var _wire_move_y: float = 0.0
 
 ## The five matrix accounts (must match scripts/m6_chat_e2e.sh).
 const CHAT_ATTACKER_NAME := "ChatA"
@@ -166,6 +174,8 @@ func begin(config: ClientConfig, online_main: Node) -> void:
 	_client = online_main._client
 	_rebind_packet_observation()
 	if is_instance_valid(_client):
+		_client.batch_hook = _on_input_batch
+	if is_instance_valid(_client):
 		_client.chat_received.connect(_on_chat_accept_message)
 		_client.chat_send_rejected.connect(_on_chat_accept_rejected)
 	match _config.e2e_role:
@@ -187,6 +197,8 @@ func begin(config: ClientConfig, online_main: Node) -> void:
 			_run_chat_cross()
 		"chat_alt":
 			_run_chat_alt()
+		"chat_same":
+			_run_chat_same()
 		_:
 			_errors.append("rol E2E desconocido '%s'" % _config.e2e_role)
 			_finish(1)
@@ -206,6 +218,16 @@ func _rebind_packet_observation() -> void:
 	if _observed_transport != null and is_instance_valid(_observed_transport) \
 			and not _observed_transport.packet_received.is_connected(_on_packet):
 		_observed_transport.packet_received.connect(_on_packet)
+
+func _on_input_batch(batch) -> void:
+	if not _wire_on:
+		return
+	_wire_batches += 1
+	for inp in batch.inputs:
+		_wire_buttons = maxi(_wire_buttons, int(inp.buttons))
+		_wire_move_x = maxf(_wire_move_x, absf(float(inp.move.x)))
+		_wire_move_y = maxf(_wire_move_y, absf(float(inp.move.y)))
+
 
 func _on_packet(_peer_id: int, bytes: PackedByteArray) -> void:
 	if bytes.is_empty():
@@ -2091,6 +2113,13 @@ func _touch_file(name: String) -> void:
 		file.close()
 
 
+func _write_file(name: String, content: String) -> void:
+	var file := FileAccess.open(_coord_dir().path_join(name), FileAccess.WRITE)
+	if file != null:
+		file.store_string(content)
+		file.close()
+
+
 func _wait_file(name: String, timeout: float) -> bool:
 	return await _wait_until(func() -> bool:
 			return FileAccess.file_exists(_coord_dir().path_join(name)), timeout)
@@ -2272,18 +2301,47 @@ func _chat_enter_world(tag: String) -> bool:
 func _run_chat_attacker() -> void:
 	if not await _chat_enter_world("chat_attacker"):
 		return
+	# Our CharRef for ChatB's block (the global name index can point at
+	# the same-name account — §3 row3) and the release for the sixth
+	# client, which must join AFTER us so the index lands on it.
+	_write_file("chat-attacker-ref",
+			OnlineMain.char_ref_from_ticket(_config.ticket))
+	_touch_file("chat-same-start")
 	if not await _wait_until(func() -> bool: return _peer_latest_pos() != null,
 			PEER_SPAWN_TIMEOUT_S):
 		_errors.append("sin posición del par para las distancias")
 		_finish(1)
 		return
-	# ChatB stages itself near the north palisade (the walkable corridor
-	# is only ~38.7 m long): only from there do the exact29.9/30/30.1
-	# gaps fit between the two walls.
-	if not await _wait_until(func() -> bool:
-			var p = _peer_latest_pos()
-			return p != null and p.z <= -18.6, 30.0):
-		_errors.append("ChatB no se posicionó para las distancias")
+	# The walkable corridor is only ~38.7 m long and the keep's walls
+	# are one-sided: the exact29.9/30/30.1 gaps need ChatB at the
+	# OPPOSITE end from us. Decide from the PRISTINE spawn positions —
+	# ChatB has spawned but not yet walked (it waits for this file) —
+	# and publish the decision.
+	var my_pos: Vector3 = _local_character().global_position
+	var peer_pos = _peer_latest_pos()
+	var stage: String = "north" # ChatB → z≈-19
+	if my_pos.z < -4.55:
+		stage = "south" # we are north of the keep: ChatB → z≈+19
+	elif my_pos.z <= 4.55 and peer_pos != null and peer_pos.z > 4.55:
+		# We are inside and ChatB spawned south of the keep (z=10): it
+		# cannot walk north through the keep, so we take the north end.
+		stage = "south"
+	_write_file("chat-stage-side", stage)
+	# Input discipline: typed input must not reach the wire and closing
+	# must let it through again (recorded, not fatal — the rest of the
+	# matrix must still produce its evidence).
+	await _typing_discipline_leg()
+	var staged_ok: bool
+	if stage == "north":
+		staged_ok = await _wait_until(func() -> bool:
+				var p = _peer_latest_pos()
+				return p != null and p.z <= -18.6, 45.0)
+	else:
+		staged_ok = await _wait_until(func() -> bool:
+				var p = _peer_latest_pos()
+				return p != null and p.z >= 18.7, 45.0)
+	if not staged_ok:
+		_errors.append("ChatB no se posicionó para las distancias (stage=%s)" % stage)
 		_finish(1)
 		return
 	# Distance boundary: the actual distances are recorded (the exact
@@ -2335,6 +2393,10 @@ func _run_chat_attacker() -> void:
 		_errors.append("el mensaje al enemigo fue entregado")
 	if not _rejected_has("no está conectado"):
 		_errors.append("sin respuesta unificada para el enemigo")
+	# Message limits through the real line (§2): empty, unknown-target,
+	# repeated, rate-limited and over-long lines behave. Recorded, not
+	# fatal — the window and its controls must still run.
+	await _chat_limits_leg()
 	# Control2: ChatB blocks the ACCOUNT as soon as it receives this.
 	if not await _chat_send_line_and_echo("chat-ctl-2", "chat-ctl-2"):
 		_finish(1)
@@ -2390,8 +2452,152 @@ func _run_chat_attacker() -> void:
 		_finish(1)
 		return
 	_touch_file("chat-done")
-	await get_tree().create_timer(3.0).timeout
+	# Write the evidence SYNCHRONOUSLY: a settle delay after this point
+	# once froze the process (all UDP stopped, no report for minutes) and
+	# the shell polls the file, not our stdout.
 	_finish(0)
+
+
+## The chat line must swallow typing input (no movement, no attack)
+## and closing it must restore both (M6-2B §2/§3). The dummy is the
+## attack target: standing in melee range makes the positive control
+## (a real hit after closing) observable at the entrance.
+func _typing_discipline_leg() -> bool:
+	# Wire-level proof (batch_hook): with the line open the outgoing
+	# input batches must carry no buttons and no movement; closing must
+	# let both through again. No attack target is needed, so this works
+	# from every spawn — and the walk-free version never strands us on
+	# the keep's one-sided walls (the distance legs need our side).
+	_press_chat_key(KEY_ENTER)
+	if not await _wait_until(func() -> bool:
+			var focus := get_viewport().gui_get_focus_owner()
+			return focus is LineEdit, 2.0):
+		_errors.append("la línea de chat no abrió (disciplina)")
+		return false
+	var me: Node = _local_character()
+	var pos_before: Vector3 = me.global_position if me != null else Vector3.ZERO
+	_wire_batches = 0
+	_wire_buttons = 0
+	_wire_move_x = 0.0
+	_wire_move_y = 0.0
+	_wire_on = true
+	Input.action_press("primary_attack")
+	await get_tree().create_timer(0.4).timeout
+	Input.action_release("primary_attack")
+	Input.action_press("move_forward")
+	await get_tree().create_timer(0.6).timeout
+	Input.action_release("move_forward")
+	await get_tree().create_timer(0.3).timeout
+	_wire_on = false
+	if _wire_batches == 0:
+		_errors.append("sin lotes de entrada observados (disciplina)")
+		return false
+	if _wire_buttons != 0:
+		_errors.append("el chat abierto no bloqueó el ataque (botones=%d)" % _wire_buttons)
+		return false
+	if _wire_move_x != 0.0 or _wire_move_y != 0.0:
+		_errors.append("el chat abierto no bloqueó el movimiento (move=%s)" % str(Vector2(_wire_move_x, _wire_move_y)))
+		return false
+	me = _local_character()
+	if me != null and me.global_position.distance_to(pos_before) > 0.05:
+		_errors.append("el chat abierto no bloqueó el movimiento (posición)")
+		return false
+	# --- closing the line restores both (the empty submit closes it).
+	_press_chat_key(KEY_ENTER)
+	if not await _wait_until(func() -> bool:
+			return not (get_viewport().gui_get_focus_owner() is LineEdit), 2.0):
+		_errors.append("la línea no cerró (disciplina)")
+		return false
+	_wire_batches = 0
+	_wire_buttons = 0
+	_wire_on = true
+	Input.action_press("primary_attack")
+	var on_wire: bool = await _wait_until(func() -> bool:
+			return _wire_buttons != 0, 2.0)
+	Input.action_release("primary_attack")
+	_wire_on = false
+	if not on_wire:
+		_errors.append("el ataque no se recuperó tras cerrar el chat")
+		return false
+	# The move proof is on the WIRE too: one frame of held input must
+	# reach the batches (a single frame nudges a few centimetres — from
+	# no spawn does that cross the keep's one-sided face).
+	_wire_batches = 0
+	_wire_move_x = 0.0
+	_wire_move_y = 0.0
+	_wire_on = true
+	Input.action_press("move_forward")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	Input.action_release("move_forward")
+	_wire_on = false
+	if _wire_batches == 0 or (_wire_move_x == 0.0 and _wire_move_y == 0.0):
+		_errors.append("el movimiento no se recuperó tras cerrar el chat")
+		return false
+	return true
+
+
+## Message limits through the real input box: an empty line sends
+## nothing, an unknown whisper target gets the unified refusal, a
+## repeat inside10 s is dropped once, a burst trips the rate warning
+## (with a positive control after the refill) and an over-long line
+## arrives capped at the server's255 characters.
+func _chat_limits_leg() -> bool:
+	var log_before: int = _chat_log.size()
+	if not await _chat_type_line(""):
+		return false
+	await get_tree().create_timer(1.0).timeout
+	if _chat_log.size() != log_before:
+		_errors.append("la línea vacía produjo un mensaje")
+		return false
+	_chat_sends.append({"text": "xy-unknown", "ms": Time.get_ticks_msec()})
+	if not await _chat_type_line("/s NadiePorAqui xy-unknown"):
+		return false
+	await get_tree().create_timer(1.5).timeout
+	if _chat_has("xy-unknown"):
+		_errors.append("el susurro a destino inexistente fue entregado")
+		return false
+	if not _rejected_has("no está conectado"):
+		_errors.append("sin rechazo unificado para destino inexistente")
+		return false
+	if not await _chat_send_line_and_echo("chat-dup-1", "chat-dup-1"):
+		return false
+	if not await _chat_type_line("chat-dup-1"):
+		return false
+	await get_tree().create_timer(1.5).timeout
+	if _chat_count("chat-dup-1") != 1:
+		_errors.append("eco duplicado: %d" % _chat_count("chat-dup-1"))
+		return false
+	if not _rejected_has("Ya has enviado ese mensaje"):
+		_errors.append("sin rechazo de repetición")
+		return false
+	for i: int in range(1, 9):
+		if not await _chat_type_line("chat-rate-%d" % i):
+			_errors.append("no se pudo tipear chat-rate-%d" % i)
+			return false
+	await get_tree().create_timer(1.5).timeout
+	if not _rejected_has("Hablas demasiado rápido"):
+		_errors.append("sin límite de velocidad en la ráfaga")
+		return false
+	await get_tree().create_timer(2.0).timeout
+	if not await _chat_send_line_and_echo("chat-rate-ok", "chat-rate-ok"):
+		return false
+	# Length: a255-character line passes the client check and arrives
+	# (server cap pinned by the shared ChatText fixtures); a longer one
+	# must NEVER produce an over-long echo — whether the line caps it
+	# or the client's check refuses it first, nothing over255 may be
+	# delivered.
+	if not await _chat_send_line_and_echo("a".repeat(255), "a".repeat(255)):
+		return false
+	if not await _chat_type_line("b".repeat(300)):
+		return false
+	await get_tree().create_timer(2.0).timeout
+	for entry: Dictionary in _chat_log:
+		var t: String = str(entry.get("text", ""))
+		if t.length() > 255:
+			_errors.append("eco largo sin cap (%d)" % t.length())
+			return false
+	return true
 
 
 ## The zone session must keep processing input (and combat swings) with
@@ -2456,28 +2662,41 @@ func _chat_reconnect() -> bool:
 func _run_chat_peer() -> void:
 	if not await _chat_enter_world("chat_peer"):
 		return
-	# Stage the distance boundary: the walkable corridor ends at the
-	# palisades (z≈±19.4), so ChatA can only reach the exact29.9/30/30.1
-	# gaps when we stand near the north end. ChatA waits for this.
-	if not await _walk_to(Vector3(0.0, 10.2, -19.0), 0.3, 25.0):
-		_errors.append("ChatB no alcanzó la posición de distancia")
+	# Stage the distance boundary: ChatA picks our end (the keep's
+	# one-sided walls make the reachable side spawn-dependent) and
+	# publishes it — we walk to the requested end and it waits for us.
+	var stage: String = "north"
+	var stage_path: String = _coord_dir().path_join("chat-stage-side")
+	var stage_deadline: int = Time.get_ticks_msec() + 20000
+	while Time.get_ticks_msec() < stage_deadline:
+		if FileAccess.file_exists(stage_path):
+			var v: String = FileAccess.get_file_as_string(stage_path).strip_edges()
+			if v == "north" or v == "south":
+				stage = v
+				break
+		await get_tree().create_timer(0.2).timeout
+	var stage_z: float = -19.0 if stage == "north" else 19.3
+	if not await _walk_to(Vector3(0.0, 10.2, stage_z), 0.3, 30.0):
+		_errors.append("ChatB no alcanzó la posición de distancia (%s)" % stage)
 		_finish(1)
 		return
 	# Block the moment control2 arrives (the attacker waits for our file).
-	if not await _wait_chat_text("chat-ctl-2", 120.0):
+	if not await _wait_chat_text("chat-ctl-2", 180.0):
 		_errors.append("nunca recibió chat-ctl-2")
 		_finish(1)
 		return
 	var char_ref: String = OnlineMain.char_ref_from_ticket(_config.ticket)
-	# The attacker's ref: resolved by NAME through the social find RPC
-	# (the server's name index — same-name accounts resolve to the
-	# indexed character, documented simplification).
+	# The attacker's ref arrives by coordination file: the global name
+	# index can point at the same-name account (§3 row3), so the block
+	# must target the exact character, never a name lookup.
 	var target_ref: String = ""
-	var found: Dictionary = await NakamaFlow.rpc("social_find",
-			{"name": CHAT_ATTACKER_NAME}, _online)
-	if int(found.get("code", -1)) == 0 and found.get("data") != null \
-			and bool(found["data"].get("found", false)):
-		target_ref = str(found["data"].get("char_ref", ""))
+	var ref_deadline: int = Time.get_ticks_msec() + 15000
+	while target_ref.is_empty() and Time.get_ticks_msec() < ref_deadline:
+		var ref_path: String = _coord_dir().path_join("chat-attacker-ref")
+		if FileAccess.file_exists(ref_path):
+			target_ref = FileAccess.get_file_as_string(ref_path).strip_edges()
+		if target_ref.is_empty():
+			await get_tree().create_timer(0.2).timeout
 	if target_ref.is_empty() or char_ref.is_empty():
 		_errors.append("sin refs para el bloqueo (char=%s)" % char_ref)
 		_finish(1)
@@ -2518,7 +2737,7 @@ func _run_chat_listener() -> void:
 	if not await _chat_send_line_and_echo("chat-c-ctl-1", "chat-c-ctl-1"):
 		_finish(1)
 		return
-	if not await _wait_file("chat-filtered-done", 120.0):
+	if not await _wait_file("chat-filtered-done", 180.0):
 		_errors.append("nunca llegó chat-filtered-done")
 		_finish(1)
 		return
@@ -2544,6 +2763,56 @@ func _run_chat_cross() -> void:
 	if not await _chat_send_line_and_echo("/r chat-r1", "chat-r1"):
 		_finish(1)
 		return
+	# During ChatA's same-account window its link is down: the reply —
+	# addressed by the remembered CharRef — must be refused, never
+	# delivered to the account's other character, never echoed.
+	if not await _wait_file("chat-alt-start", 120.0):
+		_errors.append("nunca llegó chat-alt-start")
+		_finish(1)
+		return
+	_chat_sends.append({"text": "chat-r2", "ms": Time.get_ticks_msec()})
+	if not await _chat_type_line("/r chat-r2"):
+		_finish(1)
+		return
+	await get_tree().create_timer(1.5).timeout
+	if _chat_has("chat-r2"):
+		_errors.append("el susurro al personaje fuera fue entregado")
+	if not _rejected_has("no está conectado"):
+		_errors.append("sin rechazo unificado para el personaje fuera")
+	# Same-name probe, once ChatA is back online: the name index must
+	# resolve to the OTHER account's character — only that one receives
+	# it (§3 row3).
+	if not await _wait_file("chat-unblock-done", 120.0):
+		_errors.append("nunca llegó chat-unblock-done")
+		_finish(1)
+		return
+	if not await _chat_send_line_and_echo("/s %s name-1" % CHAT_ATTACKER_NAME,
+			"name-1"):
+		_finish(1)
+		return
+	if not await _wait_file("chat-done", 120.0):
+		_errors.append("nunca llegó chat-done")
+		_finish(1)
+		return
+	_finish(0)
+
+
+## The same-NAME character on ANOTHER account: it must coexist (no
+## kick), its own controls arrive, the name-index whisper lands ONLY on
+## it, and the CharRef-addressed reply never reaches it (§3 row3).
+func _run_chat_same() -> void:
+	if not await _chat_enter_world("chat_same"):
+		return
+	if not await _chat_send_line_and_echo("chat-e-ctl-1", "chat-e-ctl-1"):
+		_finish(1)
+		return
+	if not await _wait_file("chat-filtered-done", 240.0):
+		_errors.append("nunca llegó chat-filtered-done")
+		_finish(1)
+		return
+	if not await _chat_send_line_and_echo("chat-e-ctl-2", "chat-e-ctl-2"):
+		_finish(1)
+		return
 	if not await _wait_file("chat-done", 120.0):
 		_errors.append("nunca llegó chat-done")
 		_finish(1)
@@ -2563,6 +2832,20 @@ func _run_chat_alt() -> void:
 	if not await _chat_send_line_and_echo("chat-alt-1", "chat-alt-1"):
 		_finish(1)
 		return
+	# The blocked account's OTHER channels: the zone say reaches nobody
+	# (ChatB has the account blocked) and the whisper is refused outright.
+	if not await _chat_send_line_and_echo("/z chat-alt-z", "chat-alt-z"):
+		_finish(1)
+		return
+	_chat_sends.append({"text": "chat-alt-w", "ms": Time.get_ticks_msec()})
+	if not await _chat_type_line("/s %s chat-alt-w" % CHAT_PEER_NAME):
+		_finish(1)
+		return
+	await get_tree().create_timer(1.0).timeout
+	if _chat_has("chat-alt-w"):
+		_errors.append("el susurro bloqueado fue entregado")
+	if not _rejected_has("no está conectado"):
+		_errors.append("sin rechazo unificado del susurro bloqueado")
 	# Drop OUR socket before releasing the window: ChatA reconnects next
 	# and the single-device kick would evict whoever is still connected —
 	# with the kick notice lost in the close race, the loser fights back.

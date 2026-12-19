@@ -107,6 +107,22 @@ launch chat_peer   ChatB  vado_gris_a chat-b-0001
 launch chat_listener ChatC vado_gris_a chat-c-0001 solmarch
 launch chat_cross   ChatD  vado_gris_b chat-d-0001
 
+# The same-NAME character on ANOTHER account must join AFTER ChatA: the
+# global name index is last-writer-wins and §3 row3 pins it to this
+# second account (ChatA's own block arrives by coordination file).
+same_on=0
+for _i in $(seq 1 60); do
+  if [ -f "$RES/chat-same-start" ]; then same_on=1; break; fi
+  sleep 2
+done
+if [ "$same_on" != "1" ]; then
+  echo "MATRIX timeout: chat-same-start never appeared"
+  for pid in "${PIDS[@]}"; do kill "$pid" 2>/dev/null || true; done
+  tail -20 "$RES/client/chat_attacker.log"
+  exit 1
+fi
+launch chat_same   ChatA  vado_gris_a chat-e-0001
+
 # ChatA2 shares ChatA's ACCOUNT: the template's single-device kick
 # evicts the older socket the moment the second one connects, so the
 # second character only logs in DURING its coordinated window — after
@@ -125,18 +141,18 @@ fi
 launch chat_alt     ChatA2 vado_gris_a chat-a-0001
 
 # Wait for all five reports (each client quits after its role).
-for _i in $(seq 1 120); do
+for _i in $(seq 1 160); do
   done_n=0
-  for r in chat_attacker chat_peer chat_listener chat_cross chat_alt; do
+  for r in chat_attacker chat_peer chat_listener chat_cross chat_alt chat_same; do
     [ -f "$RES/$r.json" ] && done_n=$((done_n+1))
   done
-  [ "$done_n" = "5" ] && break
+  [ "$done_n" = "6" ] && break
   sleep 3
 done
 for pid in "${PIDS[@]}"; do
   kill "$pid" 2>/dev/null || true
 done
-for r in chat_attacker chat_peer chat_listener chat_cross chat_alt; do
+for r in chat_attacker chat_peer chat_listener chat_cross chat_alt chat_same; do
   [ -f "$RES/$r.json" ] || { echo "MATRIX missing report: $r"; tail -20 "$RES/client/$r.log"; exit 1; }
 done
 
@@ -151,12 +167,14 @@ B  = load("chat_peer")
 C  = load("chat_listener")
 D  = load("chat_cross")
 A2 = load("chat_alt")
+S  = load("chat_same")
 fails = []
 def check(cond, msg):
     if not cond:
         fails.append(msg)
 
-for name, rep in [("attacker", A), ("peer", B), ("listener", C), ("cross", D), ("alt", A2)]:
+for name, rep in [("attacker", A), ("peer", B), ("listener", C), ("cross", D),
+                  ("alt", A2), ("same", S)]:
     check(rep.get("ok") is True, "%s report not ok: %s" % (name, rep.get("errors")))
 def texts(rep):
     return [str(e.get("text", "")) for e in rep.get("chat_log", [])]
@@ -202,19 +220,46 @@ check(not has(C, "chat-enemy-1"), "C received the enemy whisper")
 check(has(B, "chat-ctl-2"), "B did not receive control2 (pre-block)")
 check(not has(B, "chat-filtered-1"), "B received a message while blocked")
 check(not has(B, "chat-alt-1"), "B received the OTHER character's message (account block)")
+check(not has(B, "chat-alt-z"), "B received the OTHER character's zone say")
 check(has(B, "chat-ctl-3"), "B did not receive control3 after unblock")
 check(has(A, "chat-filtered-1"), "A did not get its own echo of the filtered message")
 check(A2.get("ok") is True, "A2 report not ok")
 check(has(A2, "chat-alt-1"), "A2 did not send/echo its message")
 
 #6. ChatC's own controls bracket the window (probe principle): both of
-#    its probes arrived and none of A's texts did.
+#    its probes arrived and its entrance carries NOTHING else — the
+#    enemy realm filters every foreign body text at the source.
 check(has(C, "chat-c-ctl-1"), "C lost its first control probe")
 check(has(C, "chat-c-ctl-2"), "C lost its second control probe")
-check(not any(t.startswith("chat-d-") or t in ("chat-zone-1", "chat-x1", "chat-ctl-2", "chat-ctl-3")
-              for t in texts(C)), "C received filtered content")
+check(set(texts(C)) <= {"chat-c-ctl-1", "chat-c-ctl-2"},
+      "C received foreign body text: %s" % texts(C))
 
-#7. Reconnect + battle survival are asserted inside A's report (errors
+#7. The blocked account's OTHER channels (§3 row4): the zone say is
+#    filtered for everybody else and the whisper is refused outright.
+check(has(A2, "chat-alt-z"), "A2 did not get its own zone echo")
+check(not has(B, "chat-alt-z"), "B received the zone say of the blocked account")
+check(not has(C, "chat-alt-z"), "C received the zone say")
+check(not has(D, "chat-alt-z"), "D received the zone say")
+check(not has(B, "chat-alt-w"), "B received the whisper of the blocked account")
+check(any("no está conectado" in e.get("text", "") for e in A2.get("chat_rejected", [])),
+      "A2 got no unified refusal for the blocked whisper")
+
+#8. Same-name other account (§3 row3): it coexists (own controls
+#    arrive), the name-index whisper lands ONLY on it, and the
+#    CharRef-addressed reply never reaches it or the wrong person.
+check(has(S, "chat-e-ctl-1") and has(S, "chat-e-ctl-2"),
+      "the same-name account lost its control probes")
+check(has(S, "name-1"), "the name-index whisper did not reach the indexed character")
+check(not has(A, "name-1"), "the name whisper reached the wrong character (A)")
+check(not has(A2, "name-1"), "the name whisper reached the account's other character")
+check(not has(S, "chat-r2"), "the CharRef reply leaked to the same-name account")
+check(not has(A, "chat-r2"), "A received the reply while its link was down")
+check(not has(A2, "chat-r2"), "the account's other character read the private reply")
+check(not has(D, "chat-r2"), "D's refused reply was echoed")
+check(any("no está conectado" in e.get("text", "") for e in D.get("chat_rejected", [])),
+      "D got no unified refusal for the offline character")
+
+#9. Reconnect + battle survival are asserted inside A's report (errors
 #    empty covers the exactly-once delivery and the ack advance).
 check("battle_swing_landed" in A.get("chat_legs", {}), "battle leg not recorded")
 
