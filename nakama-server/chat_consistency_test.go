@@ -29,6 +29,10 @@ import (
 	"time"
 )
 
+// presenceTestSeq feeds the helper roster sequences (the instance
+// gate rejects duplicates, so every helper call must advance).
+var presenceTestSeq atomic.Int64
+
 // enterCounter installs a deterministic "chat_send has entered" signal.
 // It returns a channel that receives once per call.
 func enterCounter(t *testing.T) chan struct{} {
@@ -257,17 +261,18 @@ func TestChatWhisperRefusedWhenTargetLeftTheWorld(t *testing.T) {
 		f := newChatSendFixture(t, func(string, int) (bool, []string) {
 			return true, nil
 		})
-		// Boris is in-world in zone B (his socket stays bound).
-		upsertChatPresence("vado_gris_b", "127.0.0.1:24703",
-			[]string{f.boris.CharRef}, time.Now().Unix(), 1, 1)
+		// Boris is in-world (the fixture seeded him) and his socket
+		// stays bound for the whole test.
 		if chatPresenceOf(f.boris.CharRef) == nil {
 			t.Fatal("seed: Boris not in world")
 		}
-		// His zone reports the EMPTY roster (a NEWER sequence — the
-		// legitimate leave): he left the world; the chat socket (bound
-		// in the fixture) is still connected.
-		upsertChatPresence("vado_gris_b", "127.0.0.1:24703",
-			[]string{}, time.Now().Unix()+10, 1, 2)
+		// His zone's NEXT roster (a NEWER sequence) no longer carries
+		// him: he left the world; the chat socket is still connected.
+		leave := upsertChatPresence("vado_gris_a", f.zoneAddr,
+			[]string{f.ana.CharRef}, time.Now().Unix(), 1, 2)
+		if !leave {
+			t.Fatal("the legitimate leave roster must be applied")
+		}
 		if chatPresenceOf(f.boris.CharRef) != nil {
 			t.Fatal("seed: Boris should be out of world")
 		}
@@ -430,11 +435,27 @@ func TestChatWhispersBidirectionalHighConcurrency(t *testing.T) {
 // already exists via f.bind).
 func upsertPresenceIn(f *chatSendFixture, ref, sid string) bool {
 	_ = sid
-	roster := []string{f.ana.CharRef}
-	if ref != f.ana.CharRef {
+	// The zone's FULL roster: a report replaces the whole list,
+	// so adding one character must not delete the others (the
+	// upsert drops everything not listed).
+	chatPresenceMu.RLock()
+	roster := make([]string, 0, len(chatPresence)+1)
+	has := false
+	for r, rec := range chatPresence {
+		if rec.ZoneID == "vado_gris_a" {
+			roster = append(roster, r)
+			if r == ref {
+				has = true
+			}
+		}
+	}
+	chatPresenceMu.RUnlock()
+	if !has {
 		roster = append(roster, ref)
 	}
-	// seq2: the fixture already claimed this zone at seq1 (Ana).
-	upsertChatPresence("vado_gris_a", f.zoneAddr, roster, time.Now().Unix(), 1, 2)
+	// A globally increasing sequence: the instance gate requires
+	// every report to advance past the fixture's explicit claims.
+	upsertChatPresence("vado_gris_a", f.zoneAddr, roster, time.Now().Unix(),
+		1, uint64(100+presenceTestSeq.Add(1)))
 	return chatPresenceOf(ref) != nil
 }

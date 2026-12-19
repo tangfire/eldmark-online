@@ -376,6 +376,14 @@ func rpcChatSend(io socialIO, stream chatStreamIO, ticketKey []byte) nakamaRpcFu
 			return "", runtime.NewError(chatProblemText(chatTooLong), 3)
 		}
 		req.Text = cleaned
+		// M6-2B.1 §2.3 / SOC-27: PUBLIC channels refuse links — the
+		// check runs on the cleaned text inside the real RPC (it used
+		// to exist only as an unused helper). Whispers keep the
+		// original permissive rule.
+		if req.Channel != chatChannelWhisper && chatHasLink(cleaned) {
+			return "", runtime.NewError(
+				"Los enlaces no están permitidos en los canales públicos.", 3)
+		}
 
 		deliver := chatDeliver{
 			MessageID: nextChatMessageID(),
@@ -394,7 +402,15 @@ func rpcChatSend(io socialIO, stream chatStreamIO, ticketKey []byte) nakamaRpcFu
 			if req.Target == "" {
 				return "", runtime.NewError("Uso: /s nombre [texto]", 3)
 			}
-			targetRef, _, err := resolveWhisperTarget(ctx, io, req.Target)
+			targetRef, _, err := resolveWhisperTarget(ctx, io, uid, st.Realm, req.Target)
+			if err == errChatWhisperAmbiguous {
+				// Same name, several LIVE candidates: zero delivery and
+				// an explicit prompt (M6-2B.1 §2.3) — the player picks
+				// the character code or whispers from the friends list,
+				// where every entry carries its real CharRef.
+				return "", runtime.NewError(
+					fmt.Sprintf("Hay varios personajes llamados %q: usa el código de personaje o envía el susurro desde la lista de amigos.", req.Target), 3)
+			}
 			if err != nil {
 				// The UNIFIED answer: offline, unknown, enemy and blocked
 				// are indistinguishable (social.md §1/§10) — with what the
@@ -407,6 +423,15 @@ func rpcChatSend(io socialIO, stream chatStreamIO, ticketKey []byte) nakamaRpcFu
 			}
 			_, targetSt, err := resolveTargetRef(ctx, io, targetRef)
 			if err != nil || targetSt.Realm != st.Realm {
+				return "", runtime.NewError(
+					fmt.Sprintf("%q no está conectado.", req.Target), 9)
+			}
+
+			// M6-2B.1 §2.2: the target must still be IN THE WORLD —
+			// a character who left the zone (his roster dropped him)
+			// while keeping the chat socket open must get the unified
+			// refusal, never a body push.
+			if chatPresenceOf(targetRef) == nil {
 				return "", runtime.NewError(
 					fmt.Sprintf("%q no está conectado.", req.Target), 9)
 			}
@@ -458,11 +483,26 @@ func rpcChatSend(io socialIO, stream chatStreamIO, ticketKey []byte) nakamaRpcFu
 				// list read per unique account, charref→uid cached
 				// forever (immutable), so a committed block applies to
 				// THIS message and covers the target's other characters.
+				// The zone query is slow: re-verify the sender's binding
+				// before delivering — a character switch on this socket
+				// during the query must not deliver under the old
+				// identity (M6-2B.1 §2.2).
+				rebind, rerr := chatBindingFor(stream, st.CharRef)
+				if rerr != nil || rebind == nil || rebind.GetSessionId() != sessionID {
+					return "", runtime.NewError("chat_send: not bound on this connection (rebind)", 9)
+				}
+				binding = rebind
 				filtered, err := chatFilterRecipients(ctx, io, uid, peers)
 				if err != nil {
 					return "", err
 				}
 				for _, peerRef := range filtered {
+					// The zone roster is authoritative for POSITION, the
+					// presence table for being in the world RIGHT NOW:
+					// intersect both before resolving the socket.
+					if chatPresenceOf(peerRef) == nil {
+						continue
+					}
 					peerBinding, err := chatBindingFor(stream, peerRef)
 					if err != nil || peerBinding == nil {
 						continue
@@ -526,31 +566,103 @@ func chatWarnLine(st *chatTalkState, msg string) string {
 	return msg
 }
 
-// resolveWhisperTarget maps a typed target to a CharRef: an explicit
-// cr_ reference, otherwise the global name index (SOC-13's uniqueness
-// is carried by CharRef; ambiguous names resolve to the indexed
-// character — CHAT_MIGRATION §6).
-func resolveWhisperTarget(ctx context.Context, io socialIO, target string) (ref, name string, err error) {
+// errChatWhisperAmbiguous marks "the name matches several live
+// characters" — the caller answers with the explicit prompt instead of
+// the unified offline refusal.
+var errChatWhisperAmbiguous = errChatError("ambiguous name")
+
+// chatRefFacts caches a character's immutable identity facts (name and
+// realm fill exactly once — M6-2A), so scanning the online roster for
+// a name costs ONE storage read per character ever, not per whisper.
+type chatRefFacts struct {
+	name  string
+	realm int
+	uid   string
+}
+
+var (
+	chatRefFactsMu    sync.RWMutex
+	chatRefFactsCache = map[string]chatRefFacts{}
+)
+
+func chatRefFactsFor(ctx context.Context, io socialIO, ref string) (chatRefFacts, error) {
+	chatRefFactsMu.RLock()
+	f, ok := chatRefFactsCache[ref]
+	chatRefFactsMu.RUnlock()
+	if ok {
+		return f, nil
+	}
+	uid, st, err := resolveTargetRef(ctx, io, ref)
+	if err != nil {
+		return chatRefFacts{}, err
+	}
+	f = chatRefFacts{name: st.Name, realm: st.Realm, uid: uid}
+	chatRefFactsMu.Lock()
+	chatRefFactsCache[ref] = f
+	chatRefFactsMu.Unlock()
+	return f, nil
+}
+
+// resolveWhisperTarget maps a typed target to a CharRef (M6-2B.1 §2.3):
+//
+//   - an explicit cr_ reference is unambiguous by construction and is
+//     what /r and the friends list send;
+//   - a NAME resolves ONLY when the CURRENT online roster holds exactly
+//     one matching character for the sender — same realm, not blocked
+//     in either direction (the scope never leaks enemy or blocked
+//     players: they are simply not candidates). Several matches →
+//     errChatWhisperAmbiguous (zero delivery, explicit prompt), none →
+//     errSocialNotFound (the unified offline refusal).
+//
+// The historical name index (last writer wins, SOC-13) is deliberately
+// NOT consulted: a first whisper between same-name accounts must not
+// silently land on whoever registered last.
+func resolveWhisperTarget(ctx context.Context, io socialIO, uid string, senderRealm int, target string) (ref, name string, err error) {
 	if len(target) > 3 && target[:3] == "cr_" {
-		uid, st, err := resolveTargetRef(ctx, io, target)
+		_, st, err := resolveTargetRef(ctx, io, target)
 		if err != nil {
 			return "", "", err
 		}
-		_ = uid
 		return st.CharRef, st.Name, nil
 	}
-	resolved, ok, err := io.ReadNameIndex(ctx, lowerName(target))
-	if err != nil {
-		return "", "", err
+	// Snapshot the live roster (fresh records only), outside the lock.
+	chatPresenceMu.RLock()
+	live := make([]string, 0, len(chatPresence))
+	for r, rec := range chatPresence {
+		if time.Since(rec.Renewed) <= chatPresenceTTL {
+			live = append(live, r)
+		}
 	}
-	if !ok || resolved == "" {
+	chatPresenceMu.RUnlock()
+	want := lowerName(target)
+	var onlyRef, onlyName string
+	matches := 0
+	for _, r := range live {
+		facts, err := chatRefFactsFor(ctx, io, r)
+		if err != nil {
+			continue // unresolvable → not a candidate (never deliver blind)
+		}
+		if lowerName(facts.name) != want || facts.realm != senderRealm {
+			continue
+		}
+		blocked, err := chatWhisperBlocked(ctx, io, uid, facts.uid)
+		if err != nil {
+			return "", "", err
+		}
+		if blocked {
+			continue
+		}
+		matches++
+		onlyRef, onlyName = r, facts.name
+	}
+	switch matches {
+	case 0:
 		return "", "", errSocialNotFound
+	case 1:
+		return onlyRef, onlyName, nil
+	default:
+		return "", "", errChatWhisperAmbiguous
 	}
-	_, st, err := resolveTargetRef(ctx, io, resolved)
-	if err != nil {
-		return "", "", err
-	}
-	return st.CharRef, st.Name, nil
 }
 
 // dedupePresences removes duplicate sessions (a whisper to someone who is

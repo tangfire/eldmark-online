@@ -75,7 +75,10 @@ func newChatSendFixture(t *testing.T, peers func(sender string, channel int) (fo
 	t.Cleanup(f.server.Close)
 	host := strings.TrimPrefix(f.server.URL, "http://")
 	f.zoneAddr = host
-	upsertChatPresence("vado_gris_a", host, []string{ana.CharRef}, time.Now().Unix(), 1, 1)
+	// Both A and B are in-world (the whisper and zone-route tests
+	// deliver to Boris; M6-2B.1's presence check requires his record).
+	upsertChatPresence("vado_gris_a", host,
+		[]string{ana.CharRef, boris.CharRef}, time.Now().Unix(), 1, 1)
 	// A and B bound on their sockets; C has NO chat connection.
 	f.bind(ana.CharRef, f.sid)
 	f.bind(boris.CharRef, "sock-boris")
@@ -576,6 +579,7 @@ func TestChatWhisperTargetsTheExactCharacterOfTheAccount(t *testing.T) {
 		// Same account, TWO characters, both bound on their own sockets.
 		other := makeChar(t, context.Background(), f.store, "u-ana", "char-ana-2", "Ana", 1)
 		f.bind(other.CharRef, "sock-ana-2")
+		upsertPresenceIn(f, other.CharRef, "sock-ana-2")
 		// A whisper to the OTHER character must reach only that
 		// session — never the account's first character (matrix: the
 		// current account must not misreceive whispers for its other
@@ -618,22 +622,24 @@ func TestChatWhisperByNameResolvesTheIndexedCharacter(t *testing.T) {
 		second := makeChar(t, context.Background(), f.store, "u-twin2", "char-twin2", "Twin", 1)
 		f.bind(first.CharRef, "sock-twin1")
 		f.bind(second.CharRef, "sock-twin2")
+		upsertPresenceIn(f, first.CharRef, "sock-twin1")
+		upsertPresenceIn(f, second.CharRef, "sock-twin2")
 
+		// Same name, BOTH live: a first whisper by name must NOT pick
+		// the last-registered twin — zero delivery and an explicit
+		// ambiguity prompt (M6-2B.1 §2.3).
 		_, code, msg := f.send(t, map[string]any{
 			"request_id": "name-1", "actor_ref": f.ana.CharRef,
 			"channel": chatChannelWhisper, "text": "hola twin",
 			"target": "Twin",
 		})
-		if code != 0 {
-			t.Fatalf("whisper by name: code=%d msg=%s", code, msg)
+		if code == 0 || !strings.Contains(msg, "varios personajes") {
+			t.Fatalf("ambiguous whisper: code=%d msg=%q, want the explicit prompt", code, msg)
 		}
-		got := map[string]bool{}
-		for _, p := range f.stream.sent[0] {
-			got[p.GetSessionId()] = true
+		if got := f.stream.sendCalls(); got != 0 {
+			t.Fatalf("ambiguous whisper pushed %d times, want0", got)
 		}
-		if !got["sock-twin2"] || got["sock-twin1"] {
-			t.Fatalf("by name: delivered %v, want ONLY the indexed (second) character", got)
-		}
+
 		// The explicit reference is unambiguous.
 		f.stream.sent = nil
 		advance(2 * time.Second)
@@ -645,12 +651,58 @@ func TestChatWhisperByNameResolvesTheIndexedCharacter(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("whisper by ref: code=%d msg=%s", code, msg)
 		}
-		got = map[string]bool{}
+		got := map[string]bool{}
 		for _, p := range f.stream.sent[0] {
 			got[p.GetSessionId()] = true
 		}
 		if !got["sock-twin1"] || got["sock-twin2"] {
 			t.Fatalf("by ref: delivered %v, want ONLY the referenced character", got)
+		}
+	})
+}
+
+// M6-2B.1 §2.3: a name that matches exactly ONE live character
+// resolves (case-insensitively), and an offline name keeps the unified
+// refusal — the positive half of the ambiguity rule.
+func TestChatWhisperByNameResolvesWhenUnique(t *testing.T) {
+	withFakeClock(t, func(func(time.Duration)) {
+		f := newChatSendFixture(t, func(string, int) (bool, []string) {
+			return false, nil
+		})
+		solo := makeChar(t, context.Background(), f.store, "u-solo", "char-solo", "Solitario", 1)
+		f.bind(solo.CharRef, "sock-solo")
+		upsertPresenceIn(f, solo.CharRef, "sock-solo")
+
+		_, code, msg := f.send(t, map[string]any{
+			"request_id": "solo-1", "actor_ref": f.ana.CharRef,
+			"channel": chatChannelWhisper, "text": "hola",
+			"target": "SOLITARIO",
+		})
+		if code != 0 {
+			t.Fatalf("unique name: code=%d msg=%s", code, msg)
+		}
+		got := map[string]bool{}
+		for _, p := range f.stream.sent[0] {
+			got[p.GetSessionId()] = true
+		}
+		if !got["sock-solo"] {
+			t.Fatalf("unique name delivered %v, want the target plus the sender echo",
+				got)
+		}
+
+		// An offline name: no live candidate → the unified refusal.
+		f.stream.mu.Lock()
+		f.stream.sent = nil
+		f.stream.mu.Unlock()
+		advance := func(time.Duration) {}
+		_ = advance
+		_, code, msg = f.send(t, map[string]any{
+			"request_id": "solo-2", "actor_ref": f.ana.CharRef,
+			"channel": chatChannelWhisper, "text": "hola2",
+			"target": "Desconocido",
+		})
+		if code == 0 || !strings.Contains(msg, "no está conectado") {
+			t.Fatalf("offline name: code=%d msg=%q, want the unified refusal", code, msg)
 		}
 	})
 }
