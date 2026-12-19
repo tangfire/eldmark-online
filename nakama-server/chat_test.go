@@ -10,6 +10,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -113,24 +115,44 @@ func (p testPresence) GetUserId() string                 { return p.uid }
 func (p testPresence) GetSessionId() string              { return p.sid }
 func (p testPresence) GetNodeId() string                 { return "" }
 
+// fakeStream is guarded by mu: the M6-2B.1 concurrency tests drive
+// rpcChatSend from several goroutines at once. onSend is a test hook
+// invoked OUTSIDE the lock with the1-based call index (it may block —
+// the delivery-coordination channel of the consistency suite).
 type fakeStream struct {
+	mu       sync.Mutex
+	calls    int32
 	members  []runtime.Presence
 	kicked   []string
 	sent     [][]runtime.Presence
 	sentData []string
 	sendErr  error
+	onSend   func(call int)
+}
+
+// sendCalls reports how many StreamSends reached the stream.
+func (f *fakeStream) sendCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.sent)
 }
 
 func (f *fakeStream) StreamUserList(mode uint8, subject, subcontext, label string, _, _ bool) ([]runtime.Presence, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return append([]runtime.Presence(nil), f.members...), nil
 }
 
 func (f *fakeStream) StreamUserJoin(mode uint8, subject, subcontext, label, userID, sessionID string, _, _ bool, status string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.members = append(f.members, testPresence{uid: userID, sid: sessionID, status: status})
 	return true, nil
 }
 
 func (f *fakeStream) StreamUserUpdate(mode uint8, subject, subcontext, label, userID, sessionID string, _, _ bool, status string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	for i, m := range f.members {
 		if m.GetSessionId() == sessionID {
 			f.members[i] = testPresence{uid: userID, sid: sessionID, status: status}
@@ -141,6 +163,8 @@ func (f *fakeStream) StreamUserUpdate(mode uint8, subject, subcontext, label, us
 }
 
 func (f *fakeStream) StreamUserKick(mode uint8, subject, subcontext, label string, p runtime.Presence) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.kicked = append(f.kicked, p.GetSessionId())
 	for i, m := range f.members {
 		if m.GetSessionId() == p.GetSessionId() {
@@ -152,8 +176,18 @@ func (f *fakeStream) StreamUserKick(mode uint8, subject, subcontext, label strin
 }
 
 func (f *fakeStream) StreamSend(mode uint8, subject, subcontext, label, data string, presences []runtime.Presence, _ bool) error {
-	if f.sendErr != nil {
-		return f.sendErr
+	f.mu.Lock()
+	sendErr := f.sendErr
+	hook := f.onSend
+	f.mu.Unlock()
+	call := int(atomic.AddInt32(&f.calls, 1))
+	if hook != nil {
+		hook(call) // may block; never under the lock
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if sendErr != nil {
+		return sendErr
 	}
 	f.sent = append(f.sent, presences)
 	f.sentData = append(f.sentData, data)

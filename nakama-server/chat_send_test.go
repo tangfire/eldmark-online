@@ -20,14 +20,15 @@ import (
 )
 
 type chatSendFixture struct {
-	store  *fakeSocialStore
-	stream *fakeStream
-	key    []byte
-	server *httptest.Server
-	ana    *CharacterState
-	boris  *CharacterState
-	varga  *CharacterState
-	sid    string
+	store    *fakeSocialStore
+	stream   *fakeStream
+	key      []byte
+	server   *httptest.Server
+	zoneAddr string // host:port of the fake /chat_peers (presence query_addr)
+	ana      *CharacterState
+	boris    *CharacterState
+	varga    *CharacterState
+	sid      string
 }
 
 // newChatSendFixture wires A (realm1, in-world, bound), B (realm1,
@@ -73,6 +74,7 @@ func newChatSendFixture(t *testing.T, peers func(sender string, channel int) (fo
 	}))
 	t.Cleanup(f.server.Close)
 	host := strings.TrimPrefix(f.server.URL, "http://")
+	f.zoneAddr = host
 	upsertChatPresence("vado_gris_a", host, []string{ana.CharRef}, time.Now().Unix())
 	// A and B bound on their sockets; C has NO chat connection.
 	f.bind(ana.CharRef, f.sid)
@@ -92,9 +94,19 @@ func (f *chatSendFixture) ctx() context.Context {
 
 func (f *chatSendFixture) send(t *testing.T, payload map[string]any) (map[string]any, int, string) {
 	t.Helper()
+	return f.sendAs(t, "u-ana", f.sid, payload)
+}
+
+// sendAs runs chat_send under an arbitrary socket identity (the
+// fixture's second character, a peer's own account — M6-2B.1
+// concurrency cases).
+func (f *chatSendFixture) sendAs(t *testing.T, uid, sid string, payload map[string]any) (map[string]any, int, string) {
+	t.Helper()
 	body, _ := json.Marshal(payload)
 	fn := rpcChatSend(f.store, f.stream, f.key)
-	out, err := fn(f.ctx(), silentLogger{}, nil, nil, string(body))
+	ctx := context.WithValue(context.Background(), runtime.RUNTIME_CTX_USER_ID, uid)
+	ctx = context.WithValue(ctx, runtime.RUNTIME_CTX_SESSION_ID, sid)
+	out, err := fn(ctx, silentLogger{}, nil, nil, string(body))
 	if err != nil {
 		re, ok := err.(*runtime.Error)
 		if !ok {

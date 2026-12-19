@@ -172,6 +172,20 @@ func queryChatPeers(zoneAddr, senderRef string, channel int, key []byte) (peers 
 
 // --- the RPC ----------------------------------------------------------------------
 
+// chatSendEnterHook is invoked at the very top of every chat_send call.
+// nil in production; the consistency suite uses it as a deterministic
+// "the second request has entered" signal (channel coordination, no
+// sleeps — M6-2B.1 §1).
+var chatSendEnterHook func()
+
+// chatSendWindowHook fires when a call passes the request_id check and
+// enters the serialized section: in the baseline that is every
+// non-replayed call (they race); with single-flight it is the owner
+// before the pipeline AND the waiter before it blocks — so a test can
+// wait for "the retry is inside the concurrency window" in BOTH
+// implementations without sleeping.
+var chatSendWindowHook func()
+
 // rpcChatSend validates and delivers one chat intent (M6-2B §4.3).
 // Order follows social.md §12.2: dedup first (a replayed retry is the
 // same message — free and never re-delivered), THEN the channel's token
@@ -180,6 +194,9 @@ func queryChatPeers(zoneAddr, senderRef string, channel int, key []byte) (peers 
 // ticketKey signs the zone peers query.
 func rpcChatSend(io socialIO, stream chatStreamIO, ticketKey []byte) nakamaRpcFunc {
 	return func(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runtime.NakamaModule, payload string) (string, error) {
+		if chatSendEnterHook != nil {
+			chatSendEnterHook()
+		}
 		uid, err := sessionUser(ctx)
 		if err != nil {
 			return "", err
@@ -206,6 +223,9 @@ func rpcChatSend(io socialIO, stream chatStreamIO, ticketKey []byte) nakamaRpcFu
 				})
 				return string(out), nil
 			}
+		}
+		if chatSendWindowHook != nil {
+			chatSendWindowHook()
 		}
 
 		// The actor (and its per-character buckets) — the payload's
