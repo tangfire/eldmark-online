@@ -174,7 +174,7 @@ func TestOfflinePartyJourney(t *testing.T) {
 		partywire.U64(uint64(len(mgr.Snapshot("cr_carol").Invites))))
 	// C holds an invitation but NO membership: she cannot use the party
 	// channel and her invite is not a roster entry
-	if _, err := svc.PartyChat(carol, "anyone?"); err != partyapp.ErrNotInParty {
+	if _, err := svc.PartyChatRecipients(carol); err != partyapp.ErrNotInParty {
 		t.Fatalf("invited-but-not-joined chat: err = %v, want ErrNotInParty", err)
 	}
 

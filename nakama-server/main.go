@@ -179,6 +179,9 @@ func InitModule(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runti
 		if _, started := startPartyExpiry(ctx, partySvc, time.Second); !started {
 			logger.Warn("party expiry ticker already running")
 		}
+		// the /g party channel routes through the SAME Service (single
+		// delivery path: chat_send sends, the party core only routes)
+		partyChatService = partySvc
 	}
 
 	if err := initializer.RegisterRpc(rpcIdFindMatch, rpcFindMatch(marshaler, unmarshaler)); err != nil {

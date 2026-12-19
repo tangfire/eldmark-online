@@ -333,8 +333,10 @@ func TestAdapterRefusalRecipients(t *testing.T) {
 	}
 }
 
-// Party chat: member routing only, account blocks win over membership in
-// both directions, and a partyless character cannot chat.
+// Party chat routing: membership only, account blocks win in both
+// directions, and a partyless character cannot route — delivery itself
+// belongs to chat_send (the single send path), so this layer never
+// pushes (M6-2C-NIGHT-02 L).
 func TestAdapterPartyChatRouting(t *testing.T) {
 	svc, dir, push, _ := newSvc(t)
 	alice := Actor{User: "u_a", Ref: "cr_A", Gen: 1}
@@ -342,7 +344,7 @@ func TestAdapterPartyChatRouting(t *testing.T) {
 	carol := Actor{User: "u_c", Ref: "cr_C", Gen: 1}
 
 	// nobody home: not in a party
-	if _, err := svc.PartyChat(alice, "hi"); err != ErrNotInParty {
+	if _, err := svc.PartyChatRecipients(alice); err != ErrNotInParty {
 		t.Fatalf("partyless chat: err = %v", err)
 	}
 
@@ -353,23 +355,30 @@ func TestAdapterPartyChatRouting(t *testing.T) {
 	respondOK(t, svc, carol, "cr_A",
 		svc.Manager().Snapshot("cr_C").Invites[0].ID, true, "c4")
 
-	// A's account blocks C's account: A's line reaches only B, and C's
-	// line reaches only B as well (both directions filtered)
+	// A's account blocks C's account: A's route reaches only B, and C's
+	// route reaches only B as well (both directions filtered)
 	dir.block("u_a", "u_c")
-	recips, err := svc.PartyChat(alice, "hello")
+	recips, err := svc.PartyChatRecipients(alice)
 	if err != nil || len(recips) != 1 || recips[0] != "cr_B" {
 		t.Fatalf("A chat recipients = %v err=%v, want [cr_B]", recips, err)
 	}
-	if push.to("cr_B", "party_chat") != 1 || push.to("cr_C", "party_chat") != 0 {
-		t.Fatalf("chat pushes = %+v", push.out)
-	}
-	recips, err = svc.PartyChat(carol, "hi back")
+	recips, err = svc.PartyChatRecipients(carol)
 	if err != nil || len(recips) != 1 || recips[0] != "cr_B" {
 		t.Fatalf("C chat recipients = %v err=%v, want [cr_B] (reverse block)", recips, err)
 	}
 	// an unblocked member reaches everyone else
-	recips, err = svc.PartyChat(bob, "all")
+	recips, err = svc.PartyChatRecipients(bob)
 	if err != nil || len(recips) != 2 {
 		t.Fatalf("B chat recipients = %v err=%v, want both others", recips, err)
+	}
+	// this layer never pushes — chat_send is the single delivery path
+	// (the setup above pushed its own invitation/join events; routing
+	// must add nothing)
+	before := push.total()
+	_, _ = svc.PartyChatRecipients(alice)
+	_, _ = svc.PartyChatRecipients(bob)
+	_, _ = svc.PartyChatRecipients(carol)
+	if push.total() != before {
+		t.Fatalf("the routing layer pushed %d messages", push.total()-before)
 	}
 }

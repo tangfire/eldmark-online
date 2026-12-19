@@ -77,7 +77,7 @@ func TestReviewStaleGenerationEveryCommand(t *testing.T) {
 	check("transfer", res, err)
 	res, err = svc.ZoneSwitch(staleA)
 	check("zone switch", res, err)
-	if _, err := svc.PartyChat(staleB, "hi"); err != ErrWrongSession {
+	if _, err := svc.PartyChatRecipients(staleB); err != ErrWrongSession {
 		t.Fatalf("chat: err = %v", err)
 	}
 	if _, _, err := svc.Snapshot(staleA); err != ErrWrongSession {

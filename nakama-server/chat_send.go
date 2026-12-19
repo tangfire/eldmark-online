@@ -18,6 +18,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -26,6 +27,8 @@ import (
 	"time"
 
 	"github.com/heroiclabs/nakama-common/runtime"
+	"github.com/heroiclabs/nakama-project-template/internal/party"
+	"github.com/heroiclabs/nakama-project-template/internal/partyapp"
 )
 
 // chatChannelIds — the delivered phase-4 set (ChatChannel.Id).
@@ -33,7 +36,7 @@ const (
 	chatChannelSay     = 0
 	chatChannelZone    = 1
 	chatChannelWhisper = 2
-	chatChannelParty   = 3 // reserved: answers "no está disponible" (§9)
+	chatChannelParty   = 3 // /g · /grupo — the party channel (SOC-06, wired in M6-2C-NIGHT-02 L)
 )
 
 // chatSendRequest is the client payload — no sender, position, realm or
@@ -261,6 +264,18 @@ func queryChatPeers(zoneAddr, senderRef string, channel int, key []byte) (peers 
 // sleeps — M6-2B.1 §1).
 var chatSendEnterHook func()
 
+// partyChatService is the party Service the party channel routes
+// through (set in InitModule next to the party RPC registration; nil
+// when ELDMARK_PARTY_RPC=off → channel3 keeps its old unavailable
+// answer). Routing only: chat_send remains the single delivery path.
+var partyChatService *partyapp.Service
+
+// partyChatBeforeSendHook is a test seam (like chatSendWindowHook): it
+// fires between the first membership resolution and the slow binding
+// fetch, so a test can land a leave/kick/dissolve exactly during the
+// query (M6-2C-NIGHT-02 L).
+var partyChatBeforeSendHook func()
+
 // chatSendWindowHook fires when a call passes the request_id check and
 // enters the serialized section: in the baseline that is every
 // non-replayed call (they race); with single-flight it is the owner
@@ -358,9 +373,13 @@ func rpcChatSend(io socialIO, stream chatStreamIO, ticketKey []byte) nakamaRpcFu
 			return "", runtime.NewError("chat_send: not bound on this connection (rebind)", 9)
 		}
 		if req.Channel != chatChannelSay && req.Channel != chatChannelZone &&
-			req.Channel != chatChannelWhisper {
+			req.Channel != chatChannelWhisper && req.Channel != chatChannelParty {
 			// The talk token above was already spent (§12.2: no-service
 			// channels cost their token before answering).
+			return "", runtime.NewError("Ese canal aún no está disponible.", 9)
+		}
+		if req.Channel == chatChannelParty && partyChatService == nil {
+			// The party feature switch is off: the old reserved answer.
 			return "", runtime.NewError("Ese canal aún no está disponible.", 9)
 		}
 
@@ -470,6 +489,54 @@ func rpcChatSend(io socialIO, stream chatStreamIO, ticketKey []byte) nakamaRpcFu
 			}{CharRef: targetRef, Name: targetSt.Name}
 			recipients = []runtime.Presence{targetBinding}
 			scope = "w:" + targetRef
+
+		case chatChannelParty:
+			// Party chat (SOC-06 /g): membership and account blocks come
+			// from the party core (PartyChatRecipients — routing only, so
+			// this is the ONE send path), the talk bucket, the request_id
+			// single-flight, the sanitize/link rules and the unified
+			// message id are the shared chat pipeline. The sender's echo
+			// is explicit; blocked, offline, kicked and switched members
+			// simply drop out of the fresh list.
+			actor := partyapp.Actor{
+				User: uid, Ref: party.CharRef(st.CharRef),
+				Gen: partySessions.ActorGen(party.CharRef(st.CharRef), sessionID),
+			}
+			first, perr := partyChatService.PartyChatRecipients(actor)
+			if perr != nil {
+				return "", partyChatRouteErr(perr)
+			}
+			if partyChatBeforeSendHook != nil {
+				partyChatBeforeSendHook() // the test race window
+			}
+			// The binding fetch is the slow step: membership is
+			// re-resolved AFTER it, so a leave/kick/dissolve that raced
+			// the query can never deliver to a departed session — the
+			// fresh list is authoritative (L).
+			idx, ierr := newChatBindingIndex(stream)
+			if ierr != nil {
+				return "", runtime.NewError("chat_send: binding list failed, retry", 13)
+			}
+			rebind := idx.forChar(st.CharRef)
+			if rebind == nil || rebind.GetSessionId() != sessionID {
+				return "", runtime.NewError("chat_send: not bound on this connection (rebind)", 9)
+			}
+			binding = rebind
+			fresh, perr := partyChatService.PartyChatRecipients(actor)
+			if perr != nil {
+				return "", partyChatRouteErr(perr)
+			}
+			_ = first                                // the early resolve is the fast admission check only
+			recipients = []runtime.Presence{binding} // echo once
+			for _, ref := range fresh {
+				p := idx.forChar(string(ref))
+				if p == nil || p.GetSessionId() == "" {
+					continue // offline / unbound / switched: no text
+				}
+				recipients = append(recipients, p)
+			}
+			recipients = dedupePresences(recipients)
+			scope = "party"
 
 		case chatChannelSay, chatChannelZone:
 			if st2 := chatPresenceOf(st.CharRef); st2 == nil || st2.QueryAddr == "" {
@@ -695,4 +762,21 @@ func mustJSON(v map[string]any) []byte {
 		return []byte(`{"accepted":false}`)
 	}
 	return b
+}
+
+// partyChatRouteErr maps the party routing faults to the chat wire
+// (the original's nonexistent-party answer for M6-2C §3.3).
+func partyChatRouteErr(err error) error {
+	switch {
+	case errors.Is(err, partyapp.ErrNotInParty):
+		return runtime.NewError("No estás en un grupo.", 9)
+	case errors.Is(err, partyapp.ErrWrongSession):
+		return runtime.NewError("chat_send: stale session, rebind", 9)
+	case errors.Is(err, partyapp.ErrDirectory):
+		return runtime.NewError("chat_send: party lookup failed, retry", 10)
+	case errors.Is(err, partyapp.ErrNotInWorld), errors.Is(err, partyapp.ErrNotOwned):
+		return runtime.NewError("chat_send: character not available", 9)
+	default:
+		return runtime.NewError("chat_send: party routing failed, retry", 10)
+	}
 }

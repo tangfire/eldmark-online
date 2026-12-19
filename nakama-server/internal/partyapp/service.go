@@ -429,12 +429,19 @@ func (s *Service) Snapshot(a Actor) (party.Snapshot, partywire.PartySnapshot, er
 	return snap, wire, nil
 }
 
-// PartyChat routes one chat line to the other members: membership from
-// the core's snapshot, then the account-level block filter in BOTH
-// directions (friend and teammate are independent relations — a block
-// hides the line even between party members). The WebSocket itself is
-// M6-2C.2; this is the routing contract.
-func (s *Service) PartyChat(a Actor, text string) ([]party.CharRef, error) {
+// PartyChatRecipients resolves the OTHER members who may receive one
+// line from actor: membership straight from the core snapshot, then the
+// account-level block filter in BOTH directions (friend and teammate are
+// independent relations — a block hides the line even between party
+// members; M6-2C-NIGHT-02 L).
+//
+// It ROUTES ONLY: chat_send is the single delivery path (sanitize, rate,
+// request_id dedup, binding index, unified message id, explicit
+// StreamSend) — this function never pushes, so the two layers can never
+// double-send. Callers re-resolve right before delivery: a membership
+// change during a slow query then simply drops the departed member from
+// the fresh list.
+func (s *Service) PartyChatRecipients(a Actor) ([]party.CharRef, error) {
 	if err := s.guard(a); err != nil {
 		return nil, err
 	}
@@ -459,21 +466,6 @@ func (s *Service) PartyChat(a Actor, text string) ([]party.CharRef, error) {
 			continue // account-level block wins over membership
 		}
 		recips = append(recips, m.CharRef)
-	}
-	if len(recips) > 0 {
-		names := make(map[party.CharRef]string, len(snap.Party.Members))
-		for _, m := range snap.Party.Members {
-			names[m.CharRef] = s.dir.Name(m.CharRef)
-		}
-		wire, err := partywire.Marshal(map[string]any{
-			"type": "party_chat", "from": string(a.Ref),
-			"from_name": names[a.Ref], "text": text,
-			"party_id": partywire.U64(uint64(snap.Party.ID)),
-			"revision": partywire.U64(snap.Party.Revision),
-		})
-		if err == nil {
-			s.push.Send(recips, wire)
-		}
 	}
 	return recips, nil
 }

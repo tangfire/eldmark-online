@@ -144,15 +144,17 @@ func (p testPresence) GetNodeId() string                 { return "" }
 // invoked OUTSIDE the lock with the1-based call index (it may block —
 // the delivery-coordination channel of the consistency suite).
 type fakeStream struct {
-	mu       sync.Mutex
-	calls    int32
-	members  []runtime.Presence
-	kicked   []string
-	sent     [][]runtime.Presence
-	sentData []string
-	sendErr  error
-	onSend   func(call int)
-	lists    int32 // StreamUserList calls (M6-2B.1 §2.3 measurement)
+	mu        sync.Mutex
+	calls     int32
+	members   []runtime.Presence
+	kicked    []string
+	sent      [][]runtime.Presence
+	sentData  []string
+	sendErr   error
+	listErr   error // scripted StreamUserList failure (party chat query error)
+	listErrAt int32 // fail from this call number onward (0 = every call)
+	onSend    func(call int)
+	lists     int32 // StreamUserList calls (M6-2B.1 §2.3 measurement)
 }
 
 // sendCalls reports how many StreamSends reached the stream.
@@ -167,7 +169,13 @@ func (f *fakeStream) listCalls() int {
 	return int(atomic.LoadInt32(&f.lists))
 }
 func (f *fakeStream) StreamUserList(mode uint8, subject, subcontext, label string, _, _ bool) ([]runtime.Presence, error) {
-	atomic.AddInt32(&f.lists, 1)
+	call := atomic.AddInt32(&f.lists, 1)
+	f.mu.Lock()
+	listErr, listErrAt := f.listErr, f.listErrAt
+	f.mu.Unlock()
+	if listErr != nil && (listErrAt == 0 || call >= listErrAt) {
+		return nil, listErr
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]runtime.Presence(nil), f.members...), nil
