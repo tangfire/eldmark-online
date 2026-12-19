@@ -478,5 +478,20 @@ func (s *Service) PartyChat(a Actor, text string) ([]party.CharRef, error) {
 	return recips, nil
 }
 
+// Sweep runs the periodic expiry (Manager.Expire) and delivers the
+// cleanup events through the SAME post-unlock path as command results
+// (M6-2C-NIGHT-02 K): invitation cancellations, offline removals,
+// successions and dissolutions produced by the ticker reach their
+// recipients exactly like the ones a lazy command cleanup produces —
+// nothing is lost wherever the expiry came from. Returns the events for
+// observability.
+func (s *Service) Sweep() []party.Event {
+	evs := s.mgr.Expire()
+	if len(evs) > 0 {
+		s.deliver(Actor{}, party.Result{Code: party.OK, Events: evs})
+	}
+	return evs
+}
+
 // Now exposes the adapter clock (tests and TTL math).
 func (s *Service) Now() time.Time { return s.clk.Now() }

@@ -18,6 +18,8 @@ import (
 	"context"
 	"database/sql"
 	"github.com/heroiclabs/nakama-common/runtime"
+	"github.com/heroiclabs/nakama-project-template/internal/party"
+	"github.com/heroiclabs/nakama-project-template/internal/partyapp"
 	"google.golang.org/protobuf/encoding/protojson"
 	"time"
 )
@@ -155,6 +157,29 @@ func InitModule(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runti
 	}
 	startChatPresenceSweeper(ctx)
 	startChatRatePruner(ctx)
+
+	// M6-2C-NIGHT-02 K: the party RPC surface + its single expiry
+	// driver. Explicit switch: ELDMARK_PARTY_RPC=off leaves the ids
+	// unregistered (old clients never called them either way). The
+	// Service shares the process-wide session registry with chat_bind,
+	// so a takeover there invalidates stale party Actors here.
+	if partyRPCEnabled() {
+		push := newStreamPush(nk)
+		partySvc := partyapp.NewService(
+			party.NewManager(party.RealClock{}),
+			newLiveDirectory(partySessions, storeDeps(progIO, progIO)),
+			push, party.RealClock{})
+		for id, fn := range partyRPCHandlers(&partyRPCDeps{
+			svc: partySvc, sessions: partySessions, store: progIO, push: push,
+		}) {
+			if err := initializer.RegisterRpc(id, fn); err != nil {
+				return err
+			}
+		}
+		if _, started := startPartyExpiry(ctx, partySvc, time.Second); !started {
+			logger.Warn("party expiry ticker already running")
+		}
+	}
 
 	if err := initializer.RegisterRpc(rpcIdFindMatch, rpcFindMatch(marshaler, unmarshaler)); err != nil {
 		return err
