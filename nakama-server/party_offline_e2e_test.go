@@ -60,14 +60,17 @@ func (d *e2eDir) add(user string, ref party.CharRef, name string) {
 func (d *e2eDir) Owned(user string, ref party.CharRef) bool {
 	return d.owner[ref] == user
 }
-func (d *e2eDir) InWorld(ref party.CharRef) bool      { return d.inWorld[ref] }
-func (d *e2eDir) SessionGen(ref party.CharRef) uint64 { return d.gen[ref] }
-func (d *e2eDir) Zone(ref party.CharRef) string       { return d.zone[ref] }
-func (d *e2eDir) Realm(ref party.CharRef) (int, bool) { r, ok := d.realm[ref]; return r, ok }
-func (d *e2eDir) Blocks(a, b party.CharRef) bool {
+func (d *e2eDir) InWorld(ref party.CharRef) (bool, error) { return d.inWorld[ref], nil }
+func (d *e2eDir) SessionGen(ref party.CharRef) uint64     { return d.gen[ref] }
+func (d *e2eDir) Zone(ref party.CharRef) string           { return d.zone[ref] }
+func (d *e2eDir) Realm(ref party.CharRef) (int, bool, error) {
+	r, ok := d.realm[ref]
+	return r, ok, nil
+}
+func (d *e2eDir) Blocks(a, b party.CharRef) (bool, error) {
 	aa, aok := d.owner[a]
 	bb, bok := d.owner[b]
-	return aok && bok && d.blocks[[2]string{aa, bb}]
+	return aok && bok && d.blocks[[2]string{aa, bb}], nil
 }
 func (d *e2eDir) Name(ref party.CharRef) string { return d.names[ref] }
 

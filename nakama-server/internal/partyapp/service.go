@@ -40,6 +40,10 @@ var (
 	// ErrNotInParty: a party-only operation (chat) from a character that
 	// holds no membership.
 	ErrNotInParty = errors.New("character is not in a party")
+	// ErrDirectory: a world query (presence, realm, blocks) FAILED. The
+	// command is refused before it can touch the Manager — a failure is
+	// never interpreted as a negative fact (J).
+	ErrDirectory = errors.New("directory query failed")
 )
 
 // Directory is the integration-facing dependency: everything the core
@@ -50,18 +54,23 @@ var (
 type Directory interface {
 	// Owned reports whether user's account owns ref.
 	Owned(user string, ref party.CharRef) bool
-	// InWorld reports whether the character is currently present.
-	InWorld(ref party.CharRef) bool
+	// InWorld reports whether the character is currently present. The
+	// error channel separates a QUERY FAILURE from "not present": a
+	// failure refuses the command (fail closed), it never reads as a
+	// negative fact (M6-2C-NIGHT-02 J).
+	InWorld(ref party.CharRef) (bool, error)
 	// SessionGen is the last-seen session generation (0 = never seen).
 	// Offline notices must not be older than this value.
 	SessionGen(ref party.CharRef) uint64
 	// Zone is the character's current zone instance.
 	Zone(ref party.CharRef) string
 	// Realm resolves existence and faction in one call (ok=false when
-	// the character does not exist).
-	Realm(ref party.CharRef) (realm int, ok bool)
-	// Blocks reports whether a's account ignores b (account-level).
-	Blocks(a, b party.CharRef) bool
+	// the character does not exist; err = the lookup itself failed).
+	Realm(ref party.CharRef) (realm int, ok bool, err error)
+	// Blocks reports whether a's account ignores b (account-level). A
+	// query failure is an error — it must never be mistaken for
+	// "not blocked" (that would leak a message past a block).
+	Blocks(a, b party.CharRef) (bool, error)
 	// Name resolves the display name for wire messages.
 	Name(ref party.CharRef) string
 }
@@ -116,7 +125,11 @@ func (s *Service) guard(a Actor) error {
 	if err := s.owned(a); err != nil {
 		return err
 	}
-	if !s.dir.InWorld(a.Ref) {
+	inWorld, err := s.dir.InWorld(a.Ref)
+	if err != nil {
+		return ErrDirectory
+	}
+	if !inWorld {
 		return ErrNotInWorld
 	}
 	if a.Gen != s.dir.SessionGen(a.Ref) {
@@ -238,21 +251,39 @@ func (s *Service) Invite(a Actor, target party.CharRef, requestID string) (party
 	if err := s.guard(a); err != nil {
 		return party.Result{}, err
 	}
-	tRealm, tExists := s.dir.Realm(target)
-	iRealm, iExists := s.dir.Realm(a.Ref)
+	tRealm, tExists, err := s.dir.Realm(target)
+	if err != nil {
+		return party.Result{}, ErrDirectory
+	}
+	iRealm, iExists, err := s.dir.Realm(a.Ref)
+	if err != nil {
+		return party.Result{}, ErrDirectory
+	}
 	if !iExists {
 		return party.Result{}, ErrNotInWorld // the actor vanished mid-call
+	}
+	targetInWorld, err := s.dir.InWorld(target)
+	if err != nil {
+		return party.Result{}, ErrDirectory
+	}
+	targetBlocks, err := s.dir.Blocks(target, a.Ref)
+	if err != nil {
+		return party.Result{}, ErrDirectory // never read as "not blocked"
+	}
+	inviterBlocks, err := s.dir.Blocks(a.Ref, target)
+	if err != nil {
+		return party.Result{}, ErrDirectory
 	}
 	if err := s.recheckGen(a); err != nil {
 		return party.Result{}, err // the session switched during the lookup
 	}
 	f := party.InviteFacts{
 		TargetExists:        tExists,
-		TargetInWorld:       tExists && s.dir.InWorld(target),
+		TargetInWorld:       tExists && targetInWorld,
 		TargetRealm:         tRealm,
 		InviterRealm:        iRealm,
-		TargetBlocksInviter: s.dir.Blocks(target, a.Ref),
-		InviterBlocksTarget: s.dir.Blocks(a.Ref, target),
+		TargetBlocksInviter: targetBlocks,
+		InviterBlocksTarget: inviterBlocks,
 	}
 	res := s.mgr.Invite(a.Ref, target, f, requestID)
 	s.deliver(a, res)
@@ -265,21 +296,39 @@ func (s *Service) Respond(a Actor, inviter party.CharRef, inviteID party.InviteI
 	if err := s.guard(a); err != nil {
 		return party.Result{}, err
 	}
-	iRealm, iExists := s.dir.Realm(inviter)
-	aRealm, aExists := s.dir.Realm(a.Ref)
+	iRealm, iExists, err := s.dir.Realm(inviter)
+	if err != nil {
+		return party.Result{}, ErrDirectory
+	}
+	aRealm, aExists, err := s.dir.Realm(a.Ref)
+	if err != nil {
+		return party.Result{}, ErrDirectory
+	}
 	if !aExists {
 		return party.Result{}, ErrNotOwned
+	}
+	inviterInWorld, err := s.dir.InWorld(inviter)
+	if err != nil {
+		return party.Result{}, ErrDirectory
+	}
+	actorBlocks, err := s.dir.Blocks(a.Ref, inviter)
+	if err != nil {
+		return party.Result{}, ErrDirectory
+	}
+	inviterBlocks, err := s.dir.Blocks(inviter, a.Ref)
+	if err != nil {
+		return party.Result{}, ErrDirectory
 	}
 	if err := s.recheckGen(a); err != nil {
 		return party.Result{}, err // the session switched during the lookup
 	}
 	f := party.RespondFacts{
 		InviterExists:      iExists,
-		InviterInWorld:     iExists && s.dir.InWorld(inviter),
+		InviterInWorld:     iExists && inviterInWorld,
 		ActorRealm:         aRealm,
 		InviterRealm:       iRealm,
-		ActorBlocksInviter: s.dir.Blocks(a.Ref, inviter),
-		InviterBlocksActor: s.dir.Blocks(inviter, a.Ref),
+		ActorBlocksInviter: actorBlocks,
+		InviterBlocksActor: inviterBlocks,
 	}
 	res := s.mgr.Respond(a.Ref, inviter, inviteID, accept, f, requestID)
 	s.deliver(a, res)
@@ -398,7 +447,15 @@ func (s *Service) PartyChat(a Actor, text string) ([]party.CharRef, error) {
 		if m.CharRef == a.Ref {
 			continue
 		}
-		if s.dir.Blocks(a.Ref, m.CharRef) || s.dir.Blocks(m.CharRef, a.Ref) {
+		ab, err := s.dir.Blocks(a.Ref, m.CharRef)
+		if err != nil {
+			return nil, ErrDirectory // a failed lookup never means "unblocked"
+		}
+		ba, err := s.dir.Blocks(m.CharRef, a.Ref)
+		if err != nil {
+			return nil, ErrDirectory
+		}
+		if ab || ba {
 			continue // account-level block wins over membership
 		}
 		recips = append(recips, m.CharRef)

@@ -7,6 +7,7 @@ package partyapp
 // in-memory fakes and a fixed clock.
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -20,6 +21,10 @@ type eClock struct{ t time.Time }
 
 func (c *eClock) Now() time.Time          { return c.t }
 func (c *eClock) Advance(d time.Duration) { c.t = c.t.Add(d) }
+
+// errInjected is the scripted query failure (J): distinct from any
+// negative fact.
+var errInjected = errors.New("injected directory failure")
 
 // fDir is the scripted directory: ACCOUNT-level blocks (they survive a
 // character switch), last-seen session generations, existence/realm.
@@ -37,6 +42,11 @@ type fDir struct {
 	realmCalls      int
 	bumpAtRealmCall int
 	bumpRef         party.CharRef
+	// query-failure injection (J): a FAILED lookup must surface as
+	// ErrDirectory, never as a negative fact
+	failBlocks   bool
+	failRealm    bool
+	failPresence bool
 }
 
 func newFDir() *fDir {
@@ -63,28 +73,39 @@ func (d *fDir) block(a, b string) { d.blocks[[2]string{a, b}] = true }
 func (d *fDir) Owned(user string, ref party.CharRef) bool {
 	return d.owner[ref] == user && d.acct[user]
 }
-func (d *fDir) InWorld(ref party.CharRef) bool      { return d.inWorld[ref] }
+func (d *fDir) InWorld(ref party.CharRef) (bool, error) {
+	if d.failPresence {
+		return false, errInjected
+	}
+	return d.inWorld[ref], nil
+}
 func (d *fDir) SessionGen(ref party.CharRef) uint64 { return d.gen[ref] }
 func (d *fDir) Zone(ref party.CharRef) string       { return d.zone[ref] }
 
 // Realm optionally bumps a session generation on the Nth call, so a test
 // can land a takeover in the middle of a command's fact lookup (H1
 // slow-query recheck).
-func (d *fDir) Realm(ref party.CharRef) (int, bool) {
+func (d *fDir) Realm(ref party.CharRef) (int, bool, error) {
 	d.realmCalls++
 	if d.bumpAtRealmCall > 0 && d.realmCalls == d.bumpAtRealmCall {
 		d.gen[d.bumpRef]++
 	}
+	if d.failRealm {
+		return 0, false, errInjected
+	}
 	r, ok := d.realm[ref]
-	return r, ok
+	return r, ok, nil
 }
-func (d *fDir) Blocks(a, b party.CharRef) bool {
+func (d *fDir) Blocks(a, b party.CharRef) (bool, error) {
+	if d.failBlocks {
+		return false, errInjected
+	}
 	aa, aok := d.owner[a]
 	bb, bok := d.owner[b]
 	if !aok || !bok {
-		return false
+		return false, nil
 	}
-	return d.blocks[[2]string{aa, bb}]
+	return d.blocks[[2]string{aa, bb}], nil
 }
 func (d *fDir) Name(ref party.CharRef) string { return d.names[ref] }
 

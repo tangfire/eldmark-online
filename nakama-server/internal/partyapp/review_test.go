@@ -116,3 +116,50 @@ func TestReviewSlowLookupSessionSwitch(t *testing.T) {
 		t.Fatalf("the refused command created %d invitations", got)
 	}
 }
+
+// J's failure contract at the adapter level: a FAILED world query is
+// ErrDirectory with zero side effects — never a negative fact (a blocks
+// failure must not deliver past a block, a presence failure must not read
+// as "offline").
+func TestReviewDirectoryFailureIsNotANegativeFact(t *testing.T) {
+	svc, dir, push, _ := newSvc(t)
+	a := Actor{User: "u_a", Ref: "cr_A", Gen: 1}
+
+	// a failed blocks lookup must not proceed as "not blocked"
+	dir.failBlocks = true
+	if _, err := svc.Invite(a, "cr_B", "f1"); err != ErrDirectory {
+		t.Fatalf("blocks failure: err = %v, want ErrDirectory", err)
+	}
+	if push.total() != 0 || len(svc.Manager().Snapshot("cr_B").Invites) != 0 {
+		t.Fatalf("a failed query still acted: pushes=%d invites=%d",
+			push.total(), len(svc.Manager().Snapshot("cr_B").Invites))
+	}
+
+	// a failed realm lookup: same refusal
+	dir.failBlocks = false
+	dir.failRealm = true
+	if _, err := svc.Invite(a, "cr_B", "f2"); err != ErrDirectory {
+		t.Fatalf("realm failure: err = %v, want ErrDirectory", err)
+	}
+	if len(svc.Manager().Snapshot("cr_B").Invites) != 0 {
+		t.Fatal("a failed realm lookup still created an invitation")
+	}
+
+	// a failed presence lookup: the guard refuses before anything else
+	dir.failRealm = false
+	dir.failPresence = true
+	if _, err := svc.Invite(a, "cr_B", "f3"); err != ErrDirectory {
+		t.Fatalf("presence failure: err = %v, want ErrDirectory", err)
+	}
+	if _, err := svc.Leave(a, 0, "f4"); err != ErrDirectory {
+		t.Fatalf("presence failure on leave: err = %v", err)
+	}
+
+	// positive control: the same commands succeed once the directory is
+	// healthy again (a failure is retryable, not sticky)
+	dir.failPresence = false
+	inviteOK(t, svc, a, "cr_B", "f5")
+	if len(svc.Manager().Snapshot("cr_B").Invites) != 1 {
+		t.Fatal("the retry after a healthy directory did not create the invitation")
+	}
+}
