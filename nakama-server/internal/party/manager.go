@@ -14,11 +14,12 @@ import (
 // arrival order (seniority): appends go to the end, removals splice, so
 // members[0] is always the earliest remaining member.
 type member struct {
-	charRef      CharRef
-	state        MemberState
-	sessionGen   uint64 // generation of the session that last touched presence
-	offlineGen   uint64 // generation of the last offline episode (ticket anchor)
-	offlineSince time.Time
+	charRef       CharRef
+	state         MemberState
+	sessionGen    uint64 // generation of the session that last touched presence
+	offlineGen    uint64 // generation of the last offline episode (ticket anchor)
+	offlineSeatID uint64 // Manager-unique id of the current offline episode
+	offlineSince  time.Time
 }
 
 type party struct {
@@ -63,6 +64,7 @@ type Manager struct {
 
 	nextPartyID  PartyID
 	nextInviteID InviteID
+	nextSeatID   uint64 // unique per successful OnOffline (ticket anchor)
 
 	parties          map[PartyID]*party
 	partyByMember    map[CharRef]*party
@@ -94,6 +96,17 @@ func NewManager(clock Clock) *Manager {
 func (m *Manager) now() time.Time { return m.clock.Now() }
 
 func fail(code ErrorCode) Result { return Result{Code: code} }
+
+// failWith reports a refusal that still owes the caller cleanup events:
+// the lazy deadline sweep this command performed produced cancellations,
+// removals, successions or dissolutions that must reach their recipients
+// exactly once even though the command itself failed (M6-2C1A A).
+func failWith(code ErrorCode, evs []Event) Result {
+	if len(evs) == 0 {
+		return Result{Code: code}
+	}
+	return Result{Code: code, Events: evs}
+}
 
 // ctxOf is the party id used as an invitation's context (0 = partyless).
 func (m *Manager) ctxOf(ref CharRef) PartyID {
@@ -147,18 +160,24 @@ func dedupKey(operator CharRef, requestID string) string {
 	return string(operator) + "\x00" + requestID
 }
 
-// replay reports whether (operator, requestID) already SUCCEEDED. A matching
-// fingerprint replays the original identifiers with Replayed=true and NO
-// events (a replay must never re-deliver); a different fingerprint is a
-// caller bug (ErrRequestConflict). An empty requestID disables dedup.
-// Caller holds the lock.
-func (m *Manager) replay(operator CharRef, requestID, fingerprint string) (Result, bool) {
+// replay reports whether (operator, requestID) already SUCCEEDED within
+// RequestIDTTL. A matching fingerprint replays the original identifiers
+// with Replayed=true and NO events (a replay must never re-deliver); a
+// different fingerprint is a caller bug (ErrRequestConflict). An entry
+// past its TTL is dropped on the spot and treated as absent — the
+// idempotency window closes by contract even if Expire has not run yet
+// (M6-2C1A A.3). An empty requestID disables dedup. Caller holds the lock.
+func (m *Manager) replay(operator CharRef, requestID, fingerprint string, now time.Time) (Result, bool) {
 	key := dedupKey(operator, requestID)
 	if key == "" {
 		return Result{}, false
 	}
 	e, ok := m.dedup[key]
 	if !ok {
+		return Result{}, false
+	}
+	if now.Sub(e.at) > RequestIDTTL {
+		delete(m.dedup, key)
 		return Result{}, false
 	}
 	if e.fingerprint != fingerprint {
@@ -246,15 +265,73 @@ func (m *Manager) findInvite(inviter, target CharRef) *invite {
 	return nil
 }
 
-// findVisibleInvite is what Respond can act on: the invitation addressed to
-// target from inviter that target may actually see.
-func (m *Manager) findVisibleInvite(target, inviter CharRef) *invite {
+// findInviteByID resolves one invitation by its stable id. Respond names
+// the invitation it acts on (M6-2C1A B): the id, not the pair, identifies
+// which invitation a click belongs to, so a delayed accept/decline can
+// never touch a replacement created after the original expired.
+func (m *Manager) findInviteByID(id InviteID) *invite {
+	if id == 0 {
+		return nil
+	}
 	for _, inv := range m.invites {
-		if inv.target == target && inv.inviter == inviter && !inv.hidden {
+		if inv.id == id {
 			return inv
 		}
 	}
 	return nil
+}
+
+// --- lazy deadline sweeps (M6-2C1A A) ----------------------------------------
+
+// sweepInvitesLocked removes every invitation already past its deadline and
+// returns the expiry events. Invites are stored in creation order and every
+// TTL is InviteTTL, so the expired ones always form a prefix of the slice:
+// the walk stops at the first live invitation (O(expired), never a full
+// scan — assumes a monotone clock, which both RealClock and the test clock
+// provide). Commands call this inside their own critical section so a
+// deadline holds even when Expire is scheduled late; Expire is only the
+// periodic backstop. Caller holds the lock.
+func (m *Manager) sweepInvitesLocked(now time.Time) []Event {
+	var evs []Event
+	for i := 0; i < len(m.invites); {
+		inv := m.invites[i]
+		if now.Before(inv.expiresAt) {
+			break // creation order ⇒ deadlines are monotone: the rest is live
+		}
+		m.removeInviteIndex(i)
+		m.stats.Expired++
+		recips := []CharRef{inv.inviter}
+		if !inv.hidden {
+			recips = append(recips, inv.target) // a hidden invite never reaches its target
+		}
+		evs = append(evs, Event{
+			Kind: EventInviteCancelled, Reason: ReasonExpired,
+			InviteID: inv.id, Inviter: inv.inviter, Target: inv.target,
+			Recipients: recips,
+		})
+	}
+	return evs
+}
+
+// sweepSeatsLocked removes the offline seats of ONE party whose grace ran
+// out, through the same removeMember path as Expire (succession and
+// dissolution included), and returns those events. A party holds at most
+// MaxSize members, so this is O(5). Caller holds the lock.
+func (m *Manager) sweepSeatsLocked(p *party, now time.Time) []Event {
+	var evs []Event
+	for i := 0; i < len(p.members); {
+		mem := p.members[i]
+		if mem.state != Offline || now.Before(mem.offlineSince.Add(OfflineGrace)) {
+			i++
+			continue
+		}
+		evs = append(evs, m.removeMember(p, mem.charRef, ReasonOfflineExpired, false)...)
+		if len(p.members) == 0 || m.parties[p.id] == nil {
+			break // dissolved during this removal
+		}
+		// the splice shifted: the same index now points at the next member
+	}
+	return evs
 }
 
 // removeInvite splices the invitation out and keeps the sent counter in sync.
@@ -323,43 +400,51 @@ func (m *Manager) cancelSent(ref CharRef, reason Reason) []Event {
 // Invite sends actor's invitation to target. Facts are resolved by the
 // caller immediately before the call; the bucket is checked first so a
 // limited attempt reveals nothing about the target (original order).
+// Expired invitations are swept before the duplicate/pending checks so a
+// lapsed invitation never blocks a re-invite or occupies a pending slot,
+// and the inviter's party drops due offline seats before the capacity
+// check so a lapsed grace never fills a slot (M6-2C1A A).
 func (m *Manager) Invite(actor, target CharRef, f InviteFacts, requestID string) Result {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.now()
 	fp := "invite:" + string(target)
-	if res, hit := m.replay(actor, requestID, fp); hit {
+	if res, hit := m.replay(actor, requestID, fp, now); hit {
 		return res
 	}
+	evs := m.sweepInvitesLocked(now)
 	if !m.allowInvite(actor, now) {
 		m.stats.RateLimited++
-		return fail(ErrRateLimited)
+		return failWith(ErrRateLimited, evs)
 	}
 	// One single unavailable code for "does not exist", "not in the world",
 	// "enemy realm" and "has blocked me": nothing tells the inviter which.
 	if !f.TargetExists || !f.TargetInWorld || f.TargetRealm != f.InviterRealm {
-		return fail(ErrTargetUnavailable)
+		return failWith(ErrTargetUnavailable, evs)
 	}
 	if actor == target {
-		return fail(ErrSelfInvite)
+		return failWith(ErrSelfInvite, evs)
 	}
 	if f.InviterBlocksTarget {
-		return fail(ErrTargetUnavailable)
+		return failWith(ErrTargetUnavailable, evs)
 	}
-	if p := m.partyByMember[actor]; p != nil && len(p.members) >= MaxSize {
-		return fail(ErrInviterPartyFull)
+	if p := m.partyByMember[actor]; p != nil {
+		evs = append(evs, m.sweepSeatsLocked(p, now)...)
+		if q := m.partyByMember[actor]; q != nil && len(q.members) >= MaxSize {
+			return failWith(ErrInviterPartyFull, evs)
+		}
 	}
 	if tp := m.partyByMember[target]; tp != nil {
 		if tp == m.partyByMember[actor] {
-			return fail(ErrTargetInOwnParty)
+			return failWith(ErrTargetInOwnParty, evs)
 		}
-		return fail(ErrTargetInOtherParty)
+		return failWith(ErrTargetInOtherParty, evs)
 	}
 	if m.findInvite(actor, target) != nil {
-		return fail(ErrAlreadyInvited)
+		return failWith(ErrAlreadyInvited, evs)
 	}
 	if m.pendingByInviter[actor] >= MaxPendingPerInviter {
-		return fail(ErrTooManyPending)
+		return failWith(ErrTooManyPending, evs)
 	}
 
 	inv := &invite{
@@ -375,46 +460,55 @@ func (m *Manager) Invite(actor, target CharRef, f InviteFacts, requestID string)
 		m.stats.Hidden++
 	}
 
-	res := Result{Code: OK, InviteID: inv.id}
+	res := Result{Code: OK, Events: evs, InviteID: inv.id}
 	if !inv.hidden {
-		res.Events = []Event{{
+		res.Events = append(res.Events, Event{
 			Kind: EventInviteCreated, InviteID: inv.id,
 			Inviter: actor, Target: target, Recipients: []CharRef{target},
-		}}
+		})
 	}
 	m.remember(actor, requestID, fp, res, now)
 	return res
 }
 
-// Respond accepts or declines the invitation from inviter to actor.
+// Respond accepts or declines the invitation named by inviteID (M6-2C1A
+// B): the id — not the sender pair — identifies which invitation a click
+// belongs to, so a delayed response can never consume a replacement
+// created after the original expired. The id is part of the idempotency
+// fingerprint; RequestID names the operation, InviteID names its subject.
 //
 // The invitation is consumed by every accept-side outcome (like the
 // original, a failed accept still burns it) EXCEPT the "inviter not in
 // world" one, which keeps it alive for their reconnect within the TTL.
 // Decline always works: it is the target's own agency and reveals nothing.
-func (m *Manager) Respond(actor, inviter CharRef, accept bool, f RespondFacts, requestID string) Result {
+// An invitation already past its TTL is swept before the lookup: it can
+// neither be accepted nor declined, and its expiry event rides this
+// result — delivered exactly once even though the command fails.
+func (m *Manager) Respond(actor, inviter CharRef, inviteID InviteID, accept bool, f RespondFacts, requestID string) Result {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.now()
-	fp := "respond:" + string(inviter) + ":" + strconv.FormatBool(accept)
-	if res, hit := m.replay(actor, requestID, fp); hit {
+	fp := "respond:" + strconv.FormatUint(uint64(inviteID), 10) + ":" + strconv.FormatBool(accept)
+	if res, hit := m.replay(actor, requestID, fp, now); hit {
 		return res
 	}
+	evs := m.sweepInvitesLocked(now)
 
-	inv := m.findVisibleInvite(actor, inviter)
-	if inv == nil {
-		// No invitation, a hidden one (the inviter's block) or a stale id —
-		// all one silent answer.
-		return fail(ErrNoInvitation)
+	inv := m.findInviteByID(inviteID)
+	if inv == nil || inv.target != actor || inv.inviter != inviter || inv.hidden {
+		// No invitation, a hidden one (the inviter's block), a stale id or
+		// an id that names a different conversation — all one silent answer.
+		return failWith(ErrNoInvitation, evs)
 	}
 	if !accept {
 		m.removeInvite(inv)
 		m.stats.Declined++
-		res := Result{Code: OK, Events: []Event{{
+		evs = append(evs, Event{
 			Kind: EventInviteCancelled, Reason: ReasonDeclined,
 			InviteID: inv.id, Inviter: inv.inviter, Target: inv.target,
 			Recipients: []CharRef{inv.inviter},
-		}}}
+		})
+		res := Result{Code: OK, Events: evs}
 		m.remember(actor, requestID, fp, res, now)
 		return res
 	}
@@ -423,25 +517,38 @@ func (m *Manager) Respond(actor, inviter CharRef, accept bool, f RespondFacts, r
 	// invitation was created (M6-2C1 §2.3), inside this one critical section.
 	if !f.InviterExists {
 		m.removeInvite(inv)
-		return fail(ErrInviteStale)
+		return failWith(ErrInviteStale, evs)
 	}
 	if !f.InviterInWorld {
 		// Keep the invitation: it stays valid for the inviter's reconnect
 		// (D9) and a transient presence gap must not destroy it.
-		return fail(ErrNoInvitation)
+		return failWith(ErrNoInvitation, evs)
 	}
 	// From here on the invitation is consumed by every outcome.
 	m.removeInvite(inv)
+	// The responder's own party may hold a seat whose grace ran out: drop
+	// it before judging "already in a party" so a lapsed seat never blocks
+	// a fresh accept (M6-2C1A A).
+	if p := m.partyByMember[actor]; p != nil {
+		evs = append(evs, m.sweepSeatsLocked(p, now)...)
+	}
 	if f.ActorBlocksInviter || f.InviterBlocksActor {
-		return fail(ErrNoInvitation) // silent: indistinguishable from "no invitation"
+		return failWith(ErrNoInvitation, evs) // silent: indistinguishable from "no invitation"
 	}
 	if m.partyByMember[actor] != nil {
-		return fail(ErrAlreadyInParty)
+		return failWith(ErrAlreadyInParty, evs)
 	}
 	if f.ActorRealm != f.InviterRealm {
-		return fail(ErrInviteStale)
+		return failWith(ErrInviteStale, evs)
 	}
+	// The inviter's party may have a due seat too (capacity, succession,
+	// even the inviter's own lapsed seat): sweep it, then re-read the
+	// membership the context check depends on (M6-2C1A A).
 	cur := m.partyByMember[inv.inviter]
+	if cur != nil {
+		evs = append(evs, m.sweepSeatsLocked(cur, now)...)
+		cur = m.partyByMember[inv.inviter]
+	}
 	var curID PartyID
 	if cur != nil {
 		curID = cur.id
@@ -449,10 +556,10 @@ func (m *Manager) Respond(actor, inviter CharRef, accept bool, f RespondFacts, r
 	if curID != inv.ctxPartyID {
 		// The inviter's membership changed since the invitation: it must
 		// never drag the target into a party it was not invited to (D6).
-		return fail(ErrInviteStale)
+		return failWith(ErrInviteStale, evs)
 	}
 	if cur != nil && len(cur.members) >= MaxSize {
-		return fail(ErrPartyFull)
+		return failWith(ErrPartyFull, evs)
 	}
 
 	var p *party
@@ -474,7 +581,6 @@ func (m *Manager) Respond(actor, inviter CharRef, accept bool, f RespondFacts, r
 	p.revision++
 	m.stats.Accepted++
 
-	var evs []Event
 	// Held invitations die with a new membership: the joiner's received
 	// ones always; the inviter's too when the party just formed; and the
 	// sent ones of both whose membership just started (D5/D6).
@@ -494,19 +600,31 @@ func (m *Manager) Respond(actor, inviter CharRef, accept bool, f RespondFacts, r
 	return res
 }
 
-// Leave removes actor from their party (active departure).
-func (m *Manager) Leave(actor CharRef, requestID string) Result {
+// Leave removes actor from their party (active departure). expectParty
+// binds the command to the membership the caller believes in (0 = no
+// expectation): a late leave issued against an old party can never remove
+// the actor from a newer one (M6-2C1A A.3).
+func (m *Manager) Leave(actor CharRef, expectParty PartyID, requestID string) Result {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.now()
-	if res, hit := m.replay(actor, requestID, "leave"); hit {
+	if res, hit := m.replay(actor, requestID, "leave", now); hit {
 		return res
 	}
+	evs := m.sweepInvitesLocked(now)
 	p := m.partyByMember[actor]
 	if p == nil {
-		return fail(ErrNotInParty)
+		return failWith(ErrNotInParty, evs)
 	}
-	evs := m.removeMember(p, actor, ReasonLeft, false)
+	if expectParty != 0 && p.id != expectParty {
+		return failWith(ErrPartyMismatch, evs)
+	}
+	evs = append(evs, m.sweepSeatsLocked(p, now)...)
+	p = m.partyByMember[actor]
+	if p == nil {
+		return failWith(ErrNotInParty, evs) // the sweep removed the actor's own lapsed seat
+	}
+	evs = append(evs, m.removeMember(p, actor, ReasonLeft, false)...)
 	res := Result{Code: OK, Events: evs, PartyID: p.id, Revision: p.revision}
 	m.remember(actor, requestID, "leave", res, now)
 	return res
@@ -514,29 +632,39 @@ func (m *Manager) Leave(actor CharRef, requestID string) Result {
 
 // Kick removes target from the actor's party. Only the captain may kick;
 // an offline member may be kicked too (it frees the seat, D17).
-func (m *Manager) Kick(actor, target CharRef, requestID string) Result {
+// expectParty binds the command like in Leave.
+func (m *Manager) Kick(actor, target CharRef, expectParty PartyID, requestID string) Result {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.now()
 	fp := "kick:" + string(target)
-	if res, hit := m.replay(actor, requestID, fp); hit {
+	if res, hit := m.replay(actor, requestID, fp, now); hit {
 		return res
 	}
+	evs := m.sweepInvitesLocked(now)
 	p := m.partyByMember[actor]
 	if p == nil {
-		return fail(ErrNotInParty)
+		return failWith(ErrNotInParty, evs)
+	}
+	if expectParty != 0 && p.id != expectParty {
+		return failWith(ErrPartyMismatch, evs)
+	}
+	evs = append(evs, m.sweepSeatsLocked(p, now)...)
+	p = m.partyByMember[actor]
+	if p == nil {
+		return failWith(ErrNotInParty, evs)
 	}
 	if p.leader != actor {
-		return fail(ErrNotLeader)
+		return failWith(ErrNotLeader, evs)
 	}
 	if findMember(p, target) == nil {
-		return fail(ErrNotMember)
+		return failWith(ErrNotMember, evs)
 	}
 	if target == actor {
-		return fail(ErrKickSelf)
+		return failWith(ErrKickSelf, evs)
 	}
 	m.stats.Kicks++
-	evs := m.removeMember(p, target, ReasonKicked, true)
+	evs = append(evs, m.removeMember(p, target, ReasonKicked, true)...)
 	res := Result{Code: OK, Events: evs, PartyID: p.id, Revision: p.revision}
 	m.remember(actor, requestID, fp, res, now)
 	return res
@@ -544,33 +672,44 @@ func (m *Manager) Kick(actor, target CharRef, requestID string) Result {
 
 // TransferLeader hands the captaincy to target (a member). The captain
 // cannot abdicate to themselves (same answer as the original).
-func (m *Manager) TransferLeader(actor, target CharRef, requestID string) Result {
+// expectParty binds the command like in Leave.
+func (m *Manager) TransferLeader(actor, target CharRef, expectParty PartyID, requestID string) Result {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.now()
 	fp := "leader:" + string(target)
-	if res, hit := m.replay(actor, requestID, fp); hit {
+	if res, hit := m.replay(actor, requestID, fp, now); hit {
 		return res
 	}
+	evs := m.sweepInvitesLocked(now)
 	p := m.partyByMember[actor]
 	if p == nil {
-		return fail(ErrNotInParty)
+		return failWith(ErrNotInParty, evs)
+	}
+	if expectParty != 0 && p.id != expectParty {
+		return failWith(ErrPartyMismatch, evs)
+	}
+	evs = append(evs, m.sweepSeatsLocked(p, now)...)
+	p = m.partyByMember[actor]
+	if p == nil {
+		return failWith(ErrNotInParty, evs)
 	}
 	if p.leader != actor {
-		return fail(ErrNotLeader)
+		return failWith(ErrNotLeader, evs)
 	}
 	if findMember(p, target) == nil {
-		return fail(ErrNotMember)
+		return failWith(ErrNotMember, evs)
 	}
 	if target == actor {
-		return fail(ErrAlreadyLeader)
+		return failWith(ErrAlreadyLeader, evs)
 	}
 	p.leader = target
 	p.revision++
-	res := Result{Code: OK, PartyID: p.id, Revision: p.revision, Events: []Event{{
+	evs = append(evs, Event{
 		Kind: EventLeaderChanged, PartyID: p.id, Revision: p.revision,
 		NewLeader: target, Recipients: copyRefs(p.members),
-	}}}
+	})
+	res := Result{Code: OK, Events: evs, PartyID: p.id, Revision: p.revision}
 	m.remember(actor, requestID, fp, res, now)
 	return res
 }
@@ -590,39 +729,57 @@ func (m *Manager) OnChatDisconnect(_ CharRef) Result {
 
 // OnOffline records a REAL disconnect: the seat stays reserved for
 // OfflineGrace (still occupying capacity) and the returned ticket anchors
-// the expiry callback to this session generation.
+// the expiry callback to this session generation, this party and this one
+// offline episode (M6-2C1A C). A notice from an OLDER session generation
+// than the one bound to the seat is a pure no-op (ErrStaleSession): a late
+// message must never overwrite newer facts or re-open a seat a newer
+// session already restored.
 func (m *Manager) OnOffline(actor CharRef, sessionGen uint64, requestID string) Result {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.now()
 	fp := "offline:" + strconv.FormatUint(sessionGen, 10)
-	if res, hit := m.replay(actor, requestID, fp); hit {
+	if res, hit := m.replay(actor, requestID, fp, now); hit {
 		return res
 	}
+	evs := m.sweepInvitesLocked(now)
 	p := m.partyByMember[actor]
 	if p == nil {
-		return fail(ErrNotInParty)
+		return failWith(ErrNotInParty, evs)
+	}
+	evs = append(evs, m.sweepSeatsLocked(p, now)...)
+	p = m.partyByMember[actor]
+	if p == nil {
+		return failWith(ErrNotInParty, evs)
 	}
 	tm := findMember(p, actor)
 	if tm == nil {
-		return fail(ErrNotInParty) // defensive: the reverse index guarantees it
+		return failWith(ErrNotInParty, evs) // defensive: the reverse index guarantees it
+	}
+	if sessionGen < tm.sessionGen {
+		return failWith(ErrStaleSession, evs)
 	}
 	if tm.state == Offline {
-		return fail(ErrAlreadyOffline)
+		return failWith(ErrAlreadyOffline, evs)
 	}
 	tm.state = Offline
 	tm.sessionGen = sessionGen
 	tm.offlineGen = sessionGen
 	tm.offlineSince = now
+	m.nextSeatID++
+	tm.offlineSeatID = m.nextSeatID
 	p.revision++
 	m.stats.Offline++
-	evs := []Event{{
+	evs = append(evs, Event{
 		Kind: EventMemberOffline, PartyID: p.id, Revision: p.revision,
 		Subject: actor, Recipients: otherMembers(p, actor),
-	}}
+	})
 	res := Result{
 		Code: OK, Events: evs, PartyID: p.id, Revision: p.revision,
-		Ticket: OfflineTicket{CharRef: actor, Gen: sessionGen, DueAt: now.Add(OfflineGrace)},
+		Ticket: OfflineTicket{
+			CharRef: actor, Gen: sessionGen, PartyID: p.id,
+			SeatID: m.nextSeatID, DueAt: now.Add(OfflineGrace),
+		},
 	}
 	m.remember(actor, requestID, fp, res, now)
 	return res
@@ -631,42 +788,66 @@ func (m *Manager) OnOffline(actor CharRef, sessionGen uint64, requestID string) 
 // OnReconnect restores a member from the grace period and invalidates every
 // older expiry ticket for them (M6-2C1 §2.5: a late timeout must never
 // remove a character that came back).
+//
+// Deadline discipline (M6-2C1A A): the party's due offline seats are
+// swept first, so a grace that ran out is treated as a departure instead
+// of a restore — even when Expire has not run yet. A notice from an older
+// session generation is a pure no-op (ErrStaleSession); a NEWER generation
+// rebinds the seat even while the member is already Active (the binding is
+// the fact a later stale offline must not overwrite), reported as
+// ErrAlreadyOnline with zero events.
 func (m *Manager) OnReconnect(actor CharRef, sessionGen uint64, requestID string) Result {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.now()
 	fp := "reconnect:" + strconv.FormatUint(sessionGen, 10)
-	if res, hit := m.replay(actor, requestID, fp); hit {
+	if res, hit := m.replay(actor, requestID, fp, now); hit {
 		return res
 	}
+	evs := m.sweepInvitesLocked(now)
 	p := m.partyByMember[actor]
 	if p == nil {
-		return fail(ErrNotInParty)
+		return failWith(ErrNotInParty, evs)
+	}
+	evs = append(evs, m.sweepSeatsLocked(p, now)...)
+	p = m.partyByMember[actor]
+	if p == nil {
+		return failWith(ErrNotInParty, evs) // the sweep removed the lapsed seat
 	}
 	tm := findMember(p, actor)
 	if tm == nil {
-		return fail(ErrNotInParty)
+		return failWith(ErrNotInParty, evs)
+	}
+	if sessionGen < tm.sessionGen {
+		return failWith(ErrStaleSession, evs)
 	}
 	if tm.state == Active {
-		return fail(ErrAlreadyOnline)
+		if sessionGen > tm.sessionGen {
+			tm.sessionGen = sessionGen // a valid new session binds even while present
+		}
+		return failWith(ErrAlreadyOnline, evs)
 	}
 	tm.state = Active
 	tm.sessionGen = sessionGen
 	p.revision++
 	m.stats.Reconnected++
-	evs := []Event{{
+	evs = append(evs, Event{
 		Kind: EventMemberReconnected, PartyID: p.id, Revision: p.revision,
 		Subject: actor, Recipients: otherMembers(p, actor),
-	}}
+	})
 	res := Result{Code: OK, Events: evs, PartyID: p.id, Revision: p.revision}
 	m.remember(actor, requestID, fp, res, now)
 	return res
 }
 
 // ExpireOffline is the LATE timeout callback for one offline seat. It is
-// deliberately strict: a ticket from an older session generation, a member
-// that reconnected, or one already removed yields ErrStaleTicket and
-// touches nothing (M6-2C1 §2.4/§4).
+// deliberately strict and performs NO sweep of its own (a callback for one
+// seat may not clean up unrelated state): the ticket must name the current
+// party, the current offline episode and the seat's actual deadline, and
+// the member must still be offline under that episode — an old ticket, a
+// kick/rejoin that reused the generation, a wrong due time or an already
+// reconnected member all yield ErrStaleTicket and touch nothing
+// (M6-2C1A C, M6-2C1 §2.4/§4).
 func (m *Manager) ExpireOffline(ticket OfflineTicket) Result {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -675,11 +856,13 @@ func (m *Manager) ExpireOffline(ticket OfflineTicket) Result {
 		return fail(ErrNotDue)
 	}
 	p := m.partyByMember[ticket.CharRef]
-	if p == nil {
+	if p == nil || p.id != ticket.PartyID {
 		return fail(ErrStaleTicket)
 	}
 	tm := findMember(p, ticket.CharRef)
-	if tm == nil || tm.state != Offline || tm.offlineGen != ticket.Gen {
+	if tm == nil || tm.state != Offline || tm.offlineGen != ticket.Gen ||
+		tm.offlineSeatID != ticket.SeatID ||
+		!ticket.DueAt.Equal(tm.offlineSince.Add(OfflineGrace)) {
 		return fail(ErrStaleTicket)
 	}
 	evs := m.removeMember(p, ticket.CharRef, ReasonOfflineExpired, false)
@@ -759,35 +942,23 @@ func (m *Manager) removeMember(p *party, subject CharRef, reason Reason, include
 
 // --- sweep, queries -----------------------------------------------------------
 
-// Expire sweeps everything that ages without a per-item goroutine (M6-2C1
-// §3): expired invitations, offline seats past OfflineGrace (treated as a
-// leave, with succession/dissolution), the idempotency table and idle rate
-// buckets. Party order is deterministic (ascending id). The returned events
-// must be delivered by the caller after this call returns.
+// Expire is the periodic backstop that ages everything without a per-item
+// goroutine (M6-2C1 §3): expired invitations, offline seats past
+// OfflineGrace (treated as a leave, with succession/dissolution), the
+// idempotency table and idle rate buckets. Every command ALSO enforces the
+// deadlines it depends on through the same sweep helpers, so a late ticker
+// cannot let a lapsed invitation or seat act (M6-2C1A A); this call just
+// makes sure state that no command touched still gets reclaimed and its
+// events reach the recipients. Party order is deterministic (ascending
+// id). The returned events must be delivered by the caller after this call
+// returns.
 func (m *Manager) Expire() []Event {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.now()
 	var evs []Event
 
-	for i := 0; i < len(m.invites); {
-		inv := m.invites[i]
-		if now.Before(inv.expiresAt) {
-			i++
-			continue
-		}
-		m.removeInviteIndex(i)
-		m.stats.Expired++
-		recips := []CharRef{inv.inviter}
-		if !inv.hidden {
-			recips = append(recips, inv.target) // a hidden invite never reaches its target
-		}
-		evs = append(evs, Event{
-			Kind: EventInviteCancelled, Reason: ReasonExpired,
-			InviteID: inv.id, Inviter: inv.inviter, Target: inv.target,
-			Recipients: recips,
-		})
-	}
+	evs = append(evs, m.sweepInvitesLocked(now)...)
 
 	ids := make([]PartyID, 0, len(m.parties))
 	for id := range m.parties {
@@ -795,22 +966,7 @@ func (m *Manager) Expire() []Event {
 	}
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 	for _, id := range ids {
-		p := m.parties[id]
-		if p == nil {
-			continue
-		}
-		for i := 0; i < len(p.members); {
-			mem := p.members[i]
-			if mem.state != Offline || now.Before(mem.offlineSince.Add(OfflineGrace)) {
-				i++
-				continue
-			}
-			evs = append(evs, m.removeMember(p, mem.charRef, ReasonOfflineExpired, false)...)
-			if _, alive := m.parties[id]; !alive {
-				break // dissolved during this removal
-			}
-			// the splice shifted: the same index now points at the next member
-		}
+		evs = append(evs, m.sweepSeatsLocked(m.parties[id], now)...)
 	}
 
 	for k, e := range m.dedup {
@@ -830,6 +986,14 @@ func (m *Manager) Expire() []Event {
 // situation: value-typed members in arrival order, the leader, the
 // monotonic revision and the visible pending invitations. A caller that
 // mutates the result can never reach the Manager's state (M6-2C1 §2.6).
+//
+// Snapshot is a PURE READ (M6-2C1A A): it never mutates state and
+// therefore never produces events to deliver — nothing can be swallowed
+// here. Expired invitations are filtered from the view so it agrees with
+// what Respond/Invite would see; an offline seat whose grace has run out
+// but that no command has swept yet is still listed (marked offline) until
+// the next sweep. The integration layer treats the roster as eventually
+// consistent with the next command or ticker.
 func (m *Manager) Snapshot(actor CharRef) Snapshot {
 	m.mu.Lock()
 	defer m.mu.Unlock()

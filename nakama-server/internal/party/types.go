@@ -113,6 +113,17 @@ const (
 	// ErrRequestConflict: the same RequestID was already used with a
 	// different payload.
 	ErrRequestConflict
+	// ErrStaleSession: an OnOffline/OnReconnect carrying a session
+	// generation older than the one currently bound to the seat — a late
+	// message must not overwrite newer facts (M6-2C1A C). The command is a
+	// pure no-op: no state, event, revision or counter changes.
+	ErrStaleSession
+	// ErrPartyMismatch: a roster command (Leave/Kick/TransferLeader) bound
+	// to an expected PartyID that is no longer the actor's party — a late
+	// command from an old membership must not touch the new one
+	// (M6-2C1A A.3). Zero means "no expectation": operate on the current
+	// party; the RPC layer should always bind the id the client displayed.
+	ErrPartyMismatch
 )
 
 // String names the code for logs and tests (never shown to players as-is).
@@ -164,6 +175,10 @@ func (c ErrorCode) String() string {
 		return "not_due"
 	case ErrRequestConflict:
 		return "request_conflict"
+	case ErrStaleSession:
+		return "stale_session"
+	case ErrPartyMismatch:
+		return "party_mismatch"
 	}
 	return "unknown"
 }
@@ -319,19 +334,28 @@ type RespondFacts struct {
 
 // OfflineTicket is the handle for a real disconnect's grace period. It is
 // returned by OnOffline and may be handed back to ExpireOffline as a late
-// timeout callback; the generation makes callbacks from an older session
-// harmless (ErrStaleTicket).
+// timeout callback. The ticket is bound to THREE things (M6-2C1A C): the
+// character, the party the seat belongs to, and this one offline episode
+// (SeatID). Gen alone is not enough — session generation numbers may be
+// reused after a kick/rejoin or by a different party, and a callback whose
+// binding no longer matches is ErrStaleTicket even when the generation
+// looks right.
 type OfflineTicket struct {
 	CharRef CharRef
 	Gen     uint64
+	PartyID PartyID // the party the seat belonged to when offline
+	SeatID  uint64  // Manager-unique id of this offline episode
 	DueAt   time.Time
 }
 
 // Result is what every mutating command returns. Events must be delivered
 // by the caller AFTER the call returns (they are built inside the critical
-// section but sent outside it). Replayed means a RequestID idempotency hit:
-// the original outcome is returned with no events, so nothing is applied
-// twice.
+// section but sent outside it) — including when Code != OK: a refused
+// command still carries the lazy deadline-sweep's cleanup events (expiry,
+// offline removal, succession, dissolution), which must reach their
+// recipients exactly once (M6-2C1A A). Replayed means a RequestID
+// idempotency hit: the original outcome is returned with no events, so
+// nothing is applied twice.
 type Result struct {
 	Code     ErrorCode
 	Events   []Event

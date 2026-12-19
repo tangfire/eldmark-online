@@ -35,9 +35,9 @@ func TestConcurrentLastSlotRace(t *testing.T) {
 		m, fc := newRoundManager()
 		formParty(t, m, "cr_A", "cr_B", "cr_C", "cr_D") //4 members
 		fc.Advance(InviteRateInterval)
-		mustOK(t, m.Invite("cr_A", "cr_X", inviteFacts(1), nextReq("i")), "invite X")
+		irx := mustOK(t, m.Invite("cr_A", "cr_X", inviteFacts(1), nextReq("i")), "invite X")
 		fc.Advance(InviteRateInterval)
-		mustOK(t, m.Invite("cr_A", "cr_Y", inviteFacts(1), nextReq("i")), "invite Y")
+		iry := mustOK(t, m.Invite("cr_A", "cr_Y", inviteFacts(1), nextReq("i")), "invite Y")
 
 		start := make(chan struct{})
 		var rx, ry Result
@@ -46,12 +46,12 @@ func TestConcurrentLastSlotRace(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			rx = m.Respond("cr_X", "cr_A", true, respondFacts(1), nextReq("rx"))
+			rx = m.Respond("cr_X", "cr_A", irx.InviteID, true, respondFacts(1), nextReq("rx"))
 		}()
 		go func() {
 			defer wg.Done()
 			<-start
-			ry = m.Respond("cr_Y", "cr_A", true, respondFacts(1), nextReq("ry"))
+			ry = m.Respond("cr_Y", "cr_A", iry.InviteID, true, respondFacts(1), nextReq("ry"))
 		}()
 		close(start)
 		wg.Wait()
@@ -122,12 +122,12 @@ func TestConcurrentTwoPartiesInviteAndClaim(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			ra1 = m.Respond("cr_X", "cr_P1", true, respondFacts(1), nextReq("a1"))
+			ra1 = m.Respond("cr_X", "cr_P1", ir1.InviteID, true, respondFacts(1), nextReq("a1"))
 		}()
 		go func() {
 			defer wg.Done()
 			<-start
-			ra2 = m.Respond("cr_X", "cr_P2", true, respondFacts(1), nextReq("a2"))
+			ra2 = m.Respond("cr_X", "cr_P2", ir2.InviteID, true, respondFacts(1), nextReq("a2"))
 		}()
 		close(start)
 		wg.Wait()
@@ -172,7 +172,7 @@ func TestConcurrentDuplicateAccept(t *testing.T) {
 		formParty(t, m, "cr_A", "cr_B")
 		fc := m.clock.(*fakeClock)
 		fc.Advance(InviteRateInterval)
-		mustOK(t, m.Invite("cr_A", "cr_X", inviteFacts(1), nextReq("i")), "invite X")
+		inv := mustOK(t, m.Invite("cr_A", "cr_X", inviteFacts(1), nextReq("i")), "invite X")
 
 		sameID := round%2 == 0
 		req := nextReq("dup")
@@ -183,7 +183,7 @@ func TestConcurrentDuplicateAccept(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			r1 = m.Respond("cr_X", "cr_A", true, respondFacts(1), req)
+			r1 = m.Respond("cr_X", "cr_A", inv.InviteID, true, respondFacts(1), req)
 		}()
 		go func() {
 			defer wg.Done()
@@ -192,7 +192,7 @@ func TestConcurrentDuplicateAccept(t *testing.T) {
 			if !sameID {
 				id = nextReq("dup2")
 			}
-			r2 = m.Respond("cr_X", "cr_A", true, respondFacts(1), id)
+			r2 = m.Respond("cr_X", "cr_A", inv.InviteID, true, respondFacts(1), id)
 		}()
 		close(start)
 		wg.Wait()
@@ -254,7 +254,7 @@ func TestConcurrentInviterLeaveVsAccept(t *testing.T) {
 		m, fc := newRoundManager()
 		formParty(t, m, "cr_A", "cr_B", "cr_C") // A leads {A,B,C}
 		fc.Advance(InviteRateInterval)
-		mustOK(t, m.Invite("cr_A", "cr_X", inviteFacts(1), nextReq("i")), "invite X")
+		inv := mustOK(t, m.Invite("cr_A", "cr_X", inviteFacts(1), nextReq("i")), "invite X")
 
 		start := make(chan struct{})
 		var rl, ra Result
@@ -263,12 +263,12 @@ func TestConcurrentInviterLeaveVsAccept(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			rl = m.Leave("cr_A", nextReq("l"))
+			rl = m.Leave("cr_A", 0, nextReq("l"))
 		}()
 		go func() {
 			defer wg.Done()
 			<-start
-			ra = m.Respond("cr_X", "cr_A", true, respondFacts(1), nextReq("a"))
+			ra = m.Respond("cr_X", "cr_A", inv.InviteID, true, respondFacts(1), nextReq("a"))
 		}()
 		close(start)
 		wg.Wait()
@@ -315,7 +315,7 @@ func TestConcurrentDissolveVsAccept(t *testing.T) {
 		m, fc := newRoundManager()
 		formParty(t, m, "cr_A", "cr_B") // A leads {A,B}
 		fc.Advance(InviteRateInterval)
-		mustOK(t, m.Invite("cr_A", "cr_X", inviteFacts(1), nextReq("i")), "invite X")
+		inv := mustOK(t, m.Invite("cr_A", "cr_X", inviteFacts(1), nextReq("i")), "invite X")
 
 		start := make(chan struct{})
 		var rl, ra Result
@@ -324,12 +324,12 @@ func TestConcurrentDissolveVsAccept(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			rl = m.Leave("cr_B", nextReq("l")) // B leaves → the party dissolves
+			rl = m.Leave("cr_B", 0, nextReq("l")) // B leaves → the party dissolves
 		}()
 		go func() {
 			defer wg.Done()
 			<-start
-			ra = m.Respond("cr_X", "cr_A", true, respondFacts(1), nextReq("a"))
+			ra = m.Respond("cr_X", "cr_A", inv.InviteID, true, respondFacts(1), nextReq("a"))
 		}()
 		close(start)
 		wg.Wait()
@@ -375,12 +375,12 @@ func TestConcurrentTransferAndLeave(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			rt = m.TransferLeader("cr_A", "cr_C", nextReq("t")) // NOT the successor
+			rt = m.TransferLeader("cr_A", "cr_C", 0, nextReq("t")) // NOT the successor
 		}()
 		go func() {
 			defer wg.Done()
 			<-start
-			rl = m.Leave("cr_A", nextReq("l"))
+			rl = m.Leave("cr_A", 0, nextReq("l"))
 		}()
 		close(start)
 		wg.Wait()

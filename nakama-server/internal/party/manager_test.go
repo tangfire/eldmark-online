@@ -73,9 +73,9 @@ func join(t *testing.T, m *Manager, inviter, target CharRef) {
 	if fc, ok := m.clock.(*fakeClock); ok {
 		fc.Advance(InviteRateInterval)
 	}
-	mustOK(t, m.Invite(inviter, target, inviteFacts(1), nextReq("inv")),
+	inv := mustOK(t, m.Invite(inviter, target, inviteFacts(1), nextReq("inv")),
 		fmt.Sprintf("invite %s->%s", inviter, target))
-	mustOK(t, m.Respond(target, inviter, true, respondFacts(1), nextReq("acc")),
+	mustOK(t, m.Respond(target, inviter, inv.InviteID, true, respondFacts(1), nextReq("acc")),
 		fmt.Sprintf("accept %s by %s", target, inviter))
 }
 
@@ -146,7 +146,7 @@ func TestInviteAcceptFlow(t *testing.T) {
 		t.Fatalf("pending = %d, want1", m.Stats().PendingCurrent)
 	}
 
-	acc := mustOK(t, m.Respond("cr_B", "cr_A", true, respondFacts(1), nextReq("a")), "accept")
+	acc := mustOK(t, m.Respond("cr_B", "cr_A", res.InviteID, true, respondFacts(1), nextReq("a")), "accept")
 	if acc.PartyID == 0 || acc.Revision != 2 {
 		t.Fatalf("accept party=%d revision=%d, want a fresh party at revision2", acc.PartyID, acc.Revision)
 	}
@@ -174,9 +174,9 @@ func TestInviteAcceptFlow(t *testing.T) {
 
 func TestInviteDecline(t *testing.T) {
 	m, _ := newTestManager(t)
-	mustOK(t, m.Invite("cr_A", "cr_B", inviteFacts(1), nextReq("i")), "invite")
+	inv := mustOK(t, m.Invite("cr_A", "cr_B", inviteFacts(1), nextReq("i")), "invite")
 
-	res := mustOK(t, m.Respond("cr_B", "cr_A", false, respondFacts(1), nextReq("d")), "decline")
+	res := mustOK(t, m.Respond("cr_B", "cr_A", inv.InviteID, false, respondFacts(1), nextReq("d")), "decline")
 	ev, ok := findEvent(res.Events, EventInviteCancelled, ReasonDeclined)
 	if !ok || len(ev.Recipients) != 1 || ev.Recipients[0] != "cr_A" {
 		t.Fatalf("decline events = %+v, want cancelled/declined to the inviter", res.Events)
@@ -187,7 +187,7 @@ func TestInviteDecline(t *testing.T) {
 	if m.Snapshot("cr_B").InParty {
 		t.Fatal("decline must not create a party")
 	}
-	mustCode(t, m.Respond("cr_B", "cr_A", false, respondFacts(1), nextReq("d2")),
+	mustCode(t, m.Respond("cr_B", "cr_A", inv.InviteID, false, respondFacts(1), nextReq("d2")),
 		ErrNoInvitation, "second decline")
 }
 
@@ -224,14 +224,14 @@ func TestHiddenInviteExpiryNeverReachesTarget(t *testing.T) {
 	m, fc := newTestManager(t)
 	f := inviteFacts(1)
 	f.TargetBlocksInviter = true
-	mustOK(t, m.Invite("cr_A", "cr_B", f, nextReq("i")), "hidden invite")
+	hidden := mustOK(t, m.Invite("cr_A", "cr_B", f, nextReq("i")), "hidden invite")
 	if m.Stats().Hidden != 1 {
 		t.Fatalf("stats = %+v", m.Stats())
 	}
 	if got := len(m.Snapshot("cr_B").Invites); got != 0 {
 		t.Fatalf("invitee sees %d invitations, want0", got)
 	}
-	mustCode(t, m.Respond("cr_B", "cr_A", true, respondFacts(1), nextReq("a")),
+	mustCode(t, m.Respond("cr_B", "cr_A", hidden.InviteID, true, respondFacts(1), nextReq("a")),
 		ErrNoInvitation, "accept of a hidden invite")
 
 	fc.Advance(InviteTTL)
@@ -352,7 +352,7 @@ func TestInviteUnifiedUnavailable(t *testing.T) {
 
 func TestRespondBlockBetweenInviteAndAccept(t *testing.T) {
 	m, _ := newTestManager(t)
-	mustOK(t, m.Invite("cr_A", "cr_B", inviteFacts(1), nextReq("i")), "invite")
+	inv1 := mustOK(t, m.Invite("cr_A", "cr_B", inviteFacts(1), nextReq("i")), "invite")
 	if got := len(m.Snapshot("cr_B").Invites); got != 1 {
 		t.Fatalf("pending = %d, want1", got)
 	}
@@ -360,7 +360,7 @@ func TestRespondBlockBetweenInviteAndAccept(t *testing.T) {
 	// the target starts ignoring the inviter's account before accepting
 	f := respondFacts(1)
 	f.ActorBlocksInviter = true
-	res := m.Respond("cr_B", "cr_A", true, f, nextReq("a"))
+	res := m.Respond("cr_B", "cr_A", inv1.InviteID, true, f, nextReq("a"))
 	mustCode(t, res, ErrNoInvitation, "accept after being blocked")
 	if len(res.Events) != 0 {
 		t.Fatalf("a blocked accept must be silent, got %+v", res.Events)
@@ -370,10 +370,10 @@ func TestRespondBlockBetweenInviteAndAccept(t *testing.T) {
 	}
 
 	// the other direction: the inviter blocks the target mid-flight
-	mustOK(t, m.Invite("cr_C", "cr_D", inviteFacts(1), nextReq("i")), "invite2")
+	inv2 := mustOK(t, m.Invite("cr_C", "cr_D", inviteFacts(1), nextReq("i")), "invite2")
 	f2 := respondFacts(1)
 	f2.InviterBlocksActor = true
-	mustCode(t, m.Respond("cr_D", "cr_C", true, f2, nextReq("a2")),
+	mustCode(t, m.Respond("cr_D", "cr_C", inv2.InviteID, true, f2, nextReq("a2")),
 		ErrNoInvitation, "accept after the inviter blocked me")
 	if got := len(m.Snapshot("cr_D").Invites); got != 0 {
 		t.Fatalf("the invitation survived a block: %d", got)
@@ -392,8 +392,9 @@ func TestRespondAlreadyInParty(t *testing.T) {
 	// branch must reject and pin the code (the failed accept consumes the
 	// planted invitation, restoring the invariant for the cleanup check).
 	p := m.partyByMember["cr_A"]
+	plantedID := m.nextInviteID
 	m.invites = append(m.invites, &invite{
-		id: m.nextInviteID, inviter: "cr_A", target: "cr_X",
+		id: plantedID, inviter: "cr_A", target: "cr_X",
 		ctxPartyID: p.id, expiresAt: m.now().Add(InviteTTL),
 	})
 	m.nextInviteID++
@@ -402,7 +403,7 @@ func TestRespondAlreadyInParty(t *testing.T) {
 	m.partyByMember["cr_X"] = p
 	p.revision++
 
-	mustCode(t, m.Respond("cr_X", "cr_A", true, respondFacts(1), nextReq("a")),
+	mustCode(t, m.Respond("cr_X", "cr_A", plantedID, true, respondFacts(1), nextReq("a")),
 		ErrAlreadyInParty, "accept while already grouped")
 	// the original burns the invitation even on a failed accept
 	if got := len(m.Snapshot("cr_X").Invites); got != 0 {
@@ -417,11 +418,11 @@ func TestRespondPartyFull(t *testing.T) {
 	m, fc := newTestManager(t)
 	formParty(t, m, "cr_A", "cr_B", "cr_C", "cr_D") //4 members (three invites = the burst)
 	fc.Advance(InviteRateInterval)
-	mustOK(t, m.Invite("cr_A", "cr_E", inviteFacts(1), nextReq("i")), "invite while4")
+	invE := mustOK(t, m.Invite("cr_A", "cr_E", inviteFacts(1), nextReq("i")), "invite while4")
 	fc.Advance(InviteRateInterval)
 	join(t, m, "cr_A", "cr_F") // a fifth joins through another invitation first
 
-	mustCode(t, m.Respond("cr_E", "cr_A", true, respondFacts(1), nextReq("a")),
+	mustCode(t, m.Respond("cr_E", "cr_A", invE.InviteID, true, respondFacts(1), nextReq("a")),
 		ErrPartyFull, "accept into a full party")
 	if got := len(m.Snapshot("cr_E").Invites); got != 0 {
 		t.Fatalf("invitation survived the full refusal: %d", got)
@@ -434,11 +435,11 @@ func TestRespondPartyFull(t *testing.T) {
 func TestRespondStaleWhenInviterVanishes(t *testing.T) {
 	m, _ := newTestManager(t)
 	formParty(t, m, "cr_A", "cr_B")
-	mustOK(t, m.Invite("cr_A", "cr_X", inviteFacts(1), nextReq("i")), "invite")
+	inv := mustOK(t, m.Invite("cr_A", "cr_X", inviteFacts(1), nextReq("i")), "invite")
 
 	f := respondFacts(1)
 	f.InviterExists = false // the inviter's character was deleted (M6-2A)
-	mustCode(t, m.Respond("cr_X", "cr_A", true, f, nextReq("a")),
+	mustCode(t, m.Respond("cr_X", "cr_A", inv.InviteID, true, f, nextReq("a")),
 		ErrInviteStale, "accept with a vanished inviter")
 	if got := len(m.Snapshot("cr_X").Invites); got != 0 {
 		t.Fatalf("stale invitation survived: %d", got)
@@ -450,17 +451,17 @@ func TestRespondStaleWhenInviterVanishes(t *testing.T) {
 
 func TestRespondKeepsInviteWhileInviterOffline(t *testing.T) {
 	m, _ := newTestManager(t)
-	mustOK(t, m.Invite("cr_A", "cr_B", inviteFacts(1), nextReq("i")), "invite")
+	inv := mustOK(t, m.Invite("cr_A", "cr_B", inviteFacts(1), nextReq("i")), "invite")
 
 	f := respondFacts(1)
 	f.InviterInWorld = false
-	mustCode(t, m.Respond("cr_B", "cr_A", true, f, nextReq("a")),
+	mustCode(t, m.Respond("cr_B", "cr_A", inv.InviteID, true, f, nextReq("a")),
 		ErrNoInvitation, "accept while the inviter is away")
 	if got := len(m.Snapshot("cr_B").Invites); got != 1 {
 		t.Fatalf("a transient presence gap destroyed the invitation: %d", got)
 	}
 
-	mustOK(t, m.Respond("cr_B", "cr_A", true, respondFacts(1), nextReq("a2")),
+	mustOK(t, m.Respond("cr_B", "cr_A", inv.InviteID, true, respondFacts(1), nextReq("a2")),
 		"accept after their reconnect")
 	if got := refs(t, m, "cr_B"); len(got) != 2 {
 		t.Fatalf("members = %v, want2", got)
@@ -469,14 +470,14 @@ func TestRespondKeepsInviteWhileInviterOffline(t *testing.T) {
 
 func TestRespondIdempotencyAndConflict(t *testing.T) {
 	m, _ := newTestManager(t)
-	mustOK(t, m.Invite("cr_A", "cr_B", inviteFacts(1), nextReq("i")), "invite")
+	inv := mustOK(t, m.Invite("cr_A", "cr_B", inviteFacts(1), nextReq("i")), "invite")
 
 	req := nextReq("acc")
-	first := mustOK(t, m.Respond("cr_B", "cr_A", true, respondFacts(1), req), "first accept")
+	first := mustOK(t, m.Respond("cr_B", "cr_A", inv.InviteID, true, respondFacts(1), req), "first accept")
 	if countEvents(first.Events, EventMemberJoined) != 1 {
 		t.Fatalf("first accept events = %+v", first.Events)
 	}
-	replay := mustOK(t, m.Respond("cr_B", "cr_A", true, respondFacts(1), req), "replay")
+	replay := mustOK(t, m.Respond("cr_B", "cr_A", inv.InviteID, true, respondFacts(1), req), "replay")
 	if !replay.Replayed {
 		t.Fatal("the repeated request was not marked as a replay")
 	}
@@ -489,14 +490,14 @@ func TestRespondIdempotencyAndConflict(t *testing.T) {
 	if m.Stats().Accepted != 1 {
 		t.Fatalf("stats = %+v, want exactly one accept", m.Stats())
 	}
-	mustCode(t, m.Respond("cr_B", "cr_A", true, respondFacts(1), nextReq("acc2")),
+	mustCode(t, m.Respond("cr_B", "cr_A", inv.InviteID, true, respondFacts(1), nextReq("acc2")),
 		ErrNoInvitation, "a new request id finds the invitation consumed")
 
 	// the same id with a different payload is a caller bug, not a replay
-	mustOK(t, m.Invite("cr_C", "cr_D", inviteFacts(1), nextReq("i2")), "invite2")
+	inv2 := mustOK(t, m.Invite("cr_C", "cr_D", inviteFacts(1), nextReq("i2")), "invite2")
 	reqC := nextReq("c")
-	mustOK(t, m.Respond("cr_D", "cr_C", true, respondFacts(1), reqC), "accept C")
-	mustCode(t, m.Respond("cr_D", "cr_C", false, respondFacts(1), reqC),
+	mustOK(t, m.Respond("cr_D", "cr_C", inv2.InviteID, true, respondFacts(1), reqC), "accept C")
+	mustCode(t, m.Respond("cr_D", "cr_C", inv2.InviteID, false, respondFacts(1), reqC),
 		ErrRequestConflict, "same id, different payload")
 }
 
@@ -506,7 +507,7 @@ func TestCaptainSuccessionOrder(t *testing.T) {
 	m, _ := newTestManager(t)
 	formParty(t, m, "cr_A", "cr_B", "cr_C", "cr_D") // A leads (senior)
 
-	res := mustOK(t, m.Leave("cr_A", nextReq("l")), "captain leaves")
+	res := mustOK(t, m.Leave("cr_A", 0, nextReq("l")), "captain leaves")
 	if got := refs(t, m, "cr_B"); len(got) != 3 || got[0] != "cr_B" || got[1] != "cr_C" || got[2] != "cr_D" {
 		t.Fatalf("members after succession = %v, want [cr_B cr_C cr_D]", got)
 	}
@@ -517,7 +518,7 @@ func TestCaptainSuccessionOrder(t *testing.T) {
 	if m.Snapshot("cr_B").Party.Leader != "cr_B" {
 		t.Fatal("snapshot leader not updated")
 	}
-	mustOK(t, m.Leave("cr_C", nextReq("l2")), "a non-captain leaves")
+	mustOK(t, m.Leave("cr_C", 0, nextReq("l2")), "a non-captain leaves")
 	if m.Snapshot("cr_B").Party.Leader != "cr_B" {
 		t.Fatal("captaincy moved on a non-captain leave")
 	}
@@ -527,12 +528,12 @@ func TestKickPermissionsAndDissolve(t *testing.T) {
 	m, _ := newTestManager(t)
 	formParty(t, m, "cr_A", "cr_B", "cr_C") // A captain
 
-	mustCode(t, m.Kick("cr_B", "cr_C", nextReq("k")), ErrNotLeader, "non-captain kicks")
-	mustCode(t, m.Kick("cr_A", "cr_A", nextReq("k")), ErrKickSelf, "captain kicks self")
-	mustCode(t, m.Kick("cr_A", "cr_nobody", nextReq("k")), ErrNotMember, "kick a stranger")
-	mustCode(t, m.Kick("cr_ghost", "cr_B", nextReq("k")), ErrNotInParty, "kick from outside")
+	mustCode(t, m.Kick("cr_B", "cr_C", 0, nextReq("k")), ErrNotLeader, "non-captain kicks")
+	mustCode(t, m.Kick("cr_A", "cr_A", 0, nextReq("k")), ErrKickSelf, "captain kicks self")
+	mustCode(t, m.Kick("cr_A", "cr_nobody", 0, nextReq("k")), ErrNotMember, "kick a stranger")
+	mustCode(t, m.Kick("cr_ghost", "cr_B", 0, nextReq("k")), ErrNotInParty, "kick from outside")
 
-	res := mustOK(t, m.Kick("cr_A", "cr_C", nextReq("k")), "captain kicks")
+	res := mustOK(t, m.Kick("cr_A", "cr_C", 0, nextReq("k")), "captain kicks")
 	ev, ok := findEvent(res.Events, EventMemberLeft, ReasonKicked)
 	if !ok || !containsRef(ev.Recipients, "cr_C") {
 		t.Fatalf("events = %+v, want member_left/kicked reaching the kicked one", res.Events)
@@ -545,7 +546,7 @@ func TestKickPermissionsAndDissolve(t *testing.T) {
 	}
 
 	// kicking the last companion leaves one member: the party dissolves
-	res = mustOK(t, m.Kick("cr_A", "cr_B", nextReq("k2")), "kick the last companion")
+	res = mustOK(t, m.Kick("cr_A", "cr_B", 0, nextReq("k2")), "kick the last companion")
 	if countEvents(res.Events, EventPartyDisbanded) != 1 {
 		t.Fatalf("events = %+v, want party_disbanded", res.Events)
 	}
@@ -561,12 +562,12 @@ func TestTransferLeaderRules(t *testing.T) {
 	m, _ := newTestManager(t)
 	formParty(t, m, "cr_A", "cr_B", "cr_C")
 
-	mustCode(t, m.TransferLeader("cr_B", "cr_C", nextReq("t")), ErrNotLeader, "non-captain transfers")
-	mustCode(t, m.TransferLeader("cr_A", "cr_A", nextReq("t")), ErrAlreadyLeader, "transfer to self")
-	mustCode(t, m.TransferLeader("cr_A", "cr_stranger", nextReq("t")), ErrNotMember, "transfer to a stranger")
-	mustCode(t, m.TransferLeader("cr_ghost", "cr_B", nextReq("t")), ErrNotInParty, "transfer from outside")
+	mustCode(t, m.TransferLeader("cr_B", "cr_C", 0, nextReq("t")), ErrNotLeader, "non-captain transfers")
+	mustCode(t, m.TransferLeader("cr_A", "cr_A", 0, nextReq("t")), ErrAlreadyLeader, "transfer to self")
+	mustCode(t, m.TransferLeader("cr_A", "cr_stranger", 0, nextReq("t")), ErrNotMember, "transfer to a stranger")
+	mustCode(t, m.TransferLeader("cr_ghost", "cr_B", 0, nextReq("t")), ErrNotInParty, "transfer from outside")
 
-	res := mustOK(t, m.TransferLeader("cr_A", "cr_C", nextReq("t")), "transfer")
+	res := mustOK(t, m.TransferLeader("cr_A", "cr_C", 0, nextReq("t")), "transfer")
 	ev, _ := findEvent(res.Events, EventLeaderChanged, ReasonNone)
 	if ev.NewLeader != "cr_C" || len(ev.Recipients) != 3 {
 		t.Fatalf("leader event = %+v", res.Events)
@@ -574,14 +575,14 @@ func TestTransferLeaderRules(t *testing.T) {
 	if m.Snapshot("cr_A").Party.Leader != "cr_C" {
 		t.Fatal("snapshot did not follow the transfer")
 	}
-	mustCode(t, m.Kick("cr_A", "cr_B", nextReq("k")), ErrNotLeader, "the old captain kicks")
+	mustCode(t, m.Kick("cr_A", "cr_B", 0, nextReq("k")), ErrNotLeader, "the old captain kicks")
 }
 
 func TestLeaveDissolvesAndCleansIndexes(t *testing.T) {
 	m, _ := newTestManager(t)
 	formParty(t, m, "cr_A", "cr_B")
 
-	res := mustOK(t, m.Leave("cr_A", nextReq("l")), "leave the two-member party")
+	res := mustOK(t, m.Leave("cr_A", 0, nextReq("l")), "leave the two-member party")
 	if countEvents(res.Events, EventPartyDisbanded) != 1 {
 		t.Fatalf("events = %+v, want dissolution", res.Events)
 	}
@@ -602,7 +603,7 @@ func TestUnrelatedInvitesUntouched(t *testing.T) {
 	m, fc := newTestManager(t)
 	// A and C both invite X (two inviters, one target — both stay live);
 	// B invites Y; X itself had invited Z.
-	mustOK(t, m.Invite("cr_A", "cr_X", inviteFacts(1), nextReq("i")), "A->X")
+	invAX := mustOK(t, m.Invite("cr_A", "cr_X", inviteFacts(1), nextReq("i")), "A->X")
 	mustOK(t, m.Invite("cr_C", "cr_X", inviteFacts(1), nextReq("i")), "C->X")
 	mustOK(t, m.Invite("cr_B", "cr_Y", inviteFacts(1), nextReq("i")), "B->Y")
 	fc.Advance(InviteRateInterval) // the burst of3 is spent
@@ -610,7 +611,7 @@ func TestUnrelatedInvitesUntouched(t *testing.T) {
 
 	// X joins A's party: C's invitation to X and X's own invitation to Z
 	// die with the new membership; the unrelated B->Y must not notice.
-	mustOK(t, m.Respond("cr_X", "cr_A", true, respondFacts(1), nextReq("a")), "X accepts A")
+	mustOK(t, m.Respond("cr_X", "cr_A", invAX.InviteID, true, respondFacts(1), nextReq("a")), "X accepts A")
 
 	if got := len(m.Snapshot("cr_X").Invites); got != 0 {
 		t.Fatalf("X still holds %d invitations after joining", got)
@@ -629,9 +630,9 @@ func TestUnrelatedInvitesUntouched(t *testing.T) {
 func TestInviterLeaveInvalidatesSentInvitations(t *testing.T) {
 	m, _ := newTestManager(t)
 	formParty(t, m, "cr_A", "cr_B", "cr_C")
-	mustOK(t, m.Invite("cr_A", "cr_X", inviteFacts(1), nextReq("i")), "A invites X while grouped")
+	inv := mustOK(t, m.Invite("cr_A", "cr_X", inviteFacts(1), nextReq("i")), "A invites X while grouped")
 
-	res := mustOK(t, m.Leave("cr_A", nextReq("l")), "inviter leaves")
+	res := mustOK(t, m.Leave("cr_A", 0, nextReq("l")), "inviter leaves")
 	ev, ok := findEvent(res.Events, EventInviteCancelled, ReasonLeft)
 	if !ok || !containsRef(ev.Recipients, "cr_X") {
 		t.Fatalf("events = %+v, want X's invitation cancelled with reason left", res.Events)
@@ -639,7 +640,7 @@ func TestInviterLeaveInvalidatesSentInvitations(t *testing.T) {
 	if got := len(m.Snapshot("cr_X").Invites); got != 0 {
 		t.Fatalf("the dead invitation survived the inviter's leave: %d", got)
 	}
-	mustCode(t, m.Respond("cr_X", "cr_A", true, respondFacts(1), nextReq("a")),
+	mustCode(t, m.Respond("cr_X", "cr_A", inv.InviteID, true, respondFacts(1), nextReq("a")),
 		ErrNoInvitation, "accept after the inviter left")
 }
 
@@ -648,13 +649,13 @@ func TestInviterJoinInvalidatesSentInvitations(t *testing.T) {
 	// A is partyless and invites X, then joins C's party through another
 	// invitation: X's invitation must not drag X into that new party
 	// (the "old invite leaks into a new party" case, M6-2C1 §2.3).
-	mustOK(t, m.Invite("cr_A", "cr_X", inviteFacts(1), nextReq("i")), "A invites X while partyless")
+	inv := mustOK(t, m.Invite("cr_A", "cr_X", inviteFacts(1), nextReq("i")), "A invites X while partyless")
 	join(t, m, "cr_C", "cr_A") // A accepts C's invitation
 
 	if got := len(m.Snapshot("cr_X").Invites); got != 0 {
 		t.Fatalf("X's invitation survived A joining another party: %d", got)
 	}
-	mustCode(t, m.Respond("cr_X", "cr_A", true, respondFacts(1), nextReq("a")),
+	mustCode(t, m.Respond("cr_X", "cr_A", inv.InviteID, true, respondFacts(1), nextReq("a")),
 		ErrNoInvitation, "accept of the pre-join invitation")
 	if got := refs(t, m, "cr_X"); got != nil {
 		t.Fatalf("X joined a party it was never invited to: %v", got)
@@ -664,10 +665,10 @@ func TestInviterJoinInvalidatesSentInvitations(t *testing.T) {
 func TestDissolveAndRebuildOldInviteCannotPollute(t *testing.T) {
 	m, _ := newTestManager(t)
 	formParty(t, m, "cr_A", "cr_B") // party P
-	mustOK(t, m.Invite("cr_A", "cr_X", inviteFacts(1), nextReq("i")), "invite while in P")
+	inv := mustOK(t, m.Invite("cr_A", "cr_X", inviteFacts(1), nextReq("i")), "invite while in P")
 
 	// B leaves → P dissolves → A's membership ends → A's sent invitation dies
-	leave := mustOK(t, m.Leave("cr_B", nextReq("l")), "B leaves")
+	leave := mustOK(t, m.Leave("cr_B", 0, nextReq("l")), "B leaves")
 	if countEvents(leave.Events, EventPartyDisbanded) != 1 {
 		t.Fatalf("events = %+v", leave.Events)
 	}
@@ -684,7 +685,7 @@ func TestDissolveAndRebuildOldInviteCannotPollute(t *testing.T) {
 	newID := m.Snapshot("cr_A").Party.ID
 
 	// the old invitation cannot drag X into the new party
-	mustCode(t, m.Respond("cr_X", "cr_A", true, respondFacts(1), nextReq("a")),
+	mustCode(t, m.Respond("cr_X", "cr_A", inv.InviteID, true, respondFacts(1), nextReq("a")),
 		ErrNoInvitation, "accept of the pre-dissolution invitation")
 	if got := refs(t, m, "cr_A"); len(got) != 2 || containsRef(got, "cr_X") {
 		t.Fatalf("the new party %d was polluted: %v", newID, got)
@@ -852,14 +853,16 @@ func TestIdentitiesAreCharRefsAndBlocksComeFromFacts(t *testing.T) {
 	// Two characters that share one display name in the product are two
 	// distinct CharRefs here: the core never sees a name, an account or a
 	// net id (M6-2C1 §2.1, PARTY_MIGRATION D1/D2/D18).
-	mustOK(t, m.Invite("cr_A1", "cr_T1", inviteFacts(1), nextReq("i")), "invite to ref1")
+	invT1 := mustOK(t, m.Invite("cr_A1", "cr_T1", inviteFacts(1), nextReq("i")), "invite to ref1")
 	mustOK(t, m.Invite("cr_A1", "cr_T2", inviteFacts(1), nextReq("i")), "invite to ref2")
 	if m.Stats().PendingCurrent != 2 {
 		t.Fatalf("same-name targets collapsed: %+v", m.Stats())
 	}
-	mustCode(t, m.Respond("cr_T3", "cr_A1", true, respondFacts(1), nextReq("a")),
+	// naming T1's invitation as T3 proves the id binds the TARGET too:
+	// the invitation exists, but it is not addressed to the responder
+	mustCode(t, m.Respond("cr_T3", "cr_A1", invT1.InviteID, true, respondFacts(1), nextReq("a")),
 		ErrNoInvitation, "respond as a character nobody invited")
-	mustOK(t, m.Respond("cr_T1", "cr_A1", true, respondFacts(1), nextReq("a")), "accept as ref1")
+	mustOK(t, m.Respond("cr_T1", "cr_A1", invT1.InviteID, true, respondFacts(1), nextReq("a")), "accept as ref1")
 	if got := refs(t, m, "cr_T1"); len(got) != 2 {
 		t.Fatalf("T1 party = %v", got)
 	}
@@ -920,8 +923,8 @@ func TestSnapshotIsolation(t *testing.T) {
 func TestStatsCounters(t *testing.T) {
 	m, fc := newTestManager(t)
 	formParty(t, m, "cr_A", "cr_B") // A leads {A,B}: one invitation, one accept
-	mustOK(t, m.Invite("cr_A", "cr_C", inviteFacts(1), nextReq("i")), "invite")
-	mustOK(t, m.Respond("cr_C", "cr_A", false, respondFacts(1), nextReq("d")), "decline")
+	invC := mustOK(t, m.Invite("cr_A", "cr_C", inviteFacts(1), nextReq("i")), "invite")
+	mustOK(t, m.Respond("cr_C", "cr_A", invC.InviteID, false, respondFacts(1), nextReq("d")), "decline")
 	f := inviteFacts(1)
 	f.TargetBlocksInviter = true
 	mustOK(t, m.Invite("cr_A", "cr_D", f, nextReq("i")), "hidden")
@@ -931,7 +934,7 @@ func TestStatsCounters(t *testing.T) {
 	// a second, unrelated party takes the kick: kicking inside {A,B} would
 	// dissolve it and cancel A's pending invitations before the sweep.
 	formParty(t, m, "cr_F", "cr_G", "cr_H")
-	mustOK(t, m.Kick("cr_F", "cr_H", nextReq("k")), "kick")
+	mustOK(t, m.Kick("cr_F", "cr_H", 0, nextReq("k")), "kick")
 
 	fc.Advance(InviteTTL)
 	evs := m.Expire() // the hidden and the plain invitation expire
