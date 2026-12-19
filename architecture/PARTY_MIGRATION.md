@@ -766,3 +766,28 @@ leader_changed 指向现队长等）。失败输出 **seed + 步骤 + 完整操�
   图形回归（按任务书暂停）；真实网络/多进程/持久化（单节点边界 §12.3）；
   治疗与格挡的真实机制来源（现为标注 SIMULATED 的测试输入）；
   个人掉落（物品域未建）。
+
+## 15. 集成分支整合与代次语义盘点（M6-2C-NIGHT-02 I）
+
+- **整合**：`m6/party-integration-night` = m6/party-core(3f646e5) + H 修复
+  (f7810db→f544601) + **正常合并** `fix/chat-delivery-consistency`(ae5aab0)
+  （merge-base=main ccf08f4，25 文件零冲突，merge c91f99e）。合并后双来源
+  ancestor 核验通过；nakama vet+全量 test、zone vet/build/game+reward+
+  control 测试全绿（`test-results/m6-2c-night2/run01/i-merge-battery.txt`）。
+- **代次语义互不相同，禁止混用**（H1 只认"成员会话代次"）：
+  | 语义 | 出处 | 用途 |
+  | --- | --- | --- |
+  | Zone 进程实例 gen + 名册 seq | `chat.go upsertChatPresence`（聊天在场载荷，实例重启 gen 变大、seq 单调拒旧） | **按 Zone 实例**的在场记录，不是按玩家会话 |
+  | 角色接管 | 单设备踢出（聊天分支）+ presence 重绑 | 同一 CharRef 新 WS 顶掉旧连接，无数字代次 |
+  | WS 连接 | Nakama session id（字符串） | 连接身份，非单调数字 |
+  | **成员会话代次** | `party.Member.sessionGen` / `partyapp.Actor.Gen` | **组队核心唯一权威**：每次新会话绑定该角色时+1，Offline/Reconnect 携带，玩法命令严格相等（J 落地） |
+  结论：**Actor.Gen 由 Directory 实现按"CharRef→最新会话"维护**（会话
+  绑定/接管时推进），绝不用 Zone gen 或 presence seq 充当。
+- **真实入口清单（合并后）**：已注册=聊天 `chat_bind/chat_send`、
+  `join_zone/handoff/get_zones`、`settle_combat/progress_event`、社交与
+  角色存储 RPC（chat/social/progression/quest/zone_rpc.go，main.go
+  InitModule）；**组队入口尚未注册**（K 阶段接入 party_* RPC、Expire
+  ticker、partywire 扇出——当前唯一调用方是测试）。调用链（K 后）：
+  RPC → partyapp.Service → party.Manager → 解锁后 partywire → 定向推送。
+- **单节点约束不变**（§6/§12.3）：队伍状态仅本进程内存、重启全解散、
+  多实例不支持；聊天 presence 的 Zone gen 体系独立于队伍状态。
