@@ -70,6 +70,16 @@ type NpcDefinition struct {
 	// Passive makes the brain a statue: no perception, no damage aggro, no
 	// attacks (fortress E2E knob, fortress.go PassiveDefenders).
 	Passive bool
+	// Level is the NPC level for the reward rules (advancement.md §2.3
+	// level difference).0 = unknown, which neutralises the modifier.
+	// bandit_swordsman.tres carries level_min4..level_max10; the slice
+	// has no camp scaling, so it is pinned at level_min (documented in
+	// PARTY_MIGRATION §9).
+	Level int
+	// Rank is the npcs.md §1.3 rank (contribution threshold, XP/gold
+	// multipliers). Zero value = RankMinion, whose10 % threshold equals
+	// normal and strong — safe for definitions that do not set it.
+	Rank NpcRank
 }
 
 // BanditSwordsman is data/npcs/bandits/bandit_swordsman.tres with the shared
@@ -96,6 +106,8 @@ func BanditSwordsman() NpcDefinition {
 		ChaseSpeedScale:     0.85, // chase_speed_scale
 		RespawnTicks:        120 * 60,
 		PostRadius:          10,
+		Level:               4, // bandit_swordsman.tres level_min (no camp scaling in the slice)
+		Rank:                RankNormal,
 	}
 }
 
@@ -331,6 +343,9 @@ func (b *NpcBrain) loseTarget(pos, post Vec3, w *World) {
 
 func (b *NpcBrain) beginReturn(tick uint32, w *World) {
 	w.releaseNpcTokens(b.NetID)
+	// The fight is over before the kill (leash or lost target): erase the
+	// contribution of this life — npcs.md §4.4 "no farming half a fight".
+	w.clearContribution(b.NetID)
 	b.targetID = 0
 	b.tokenTarget = 0
 	b.loseRadiusOverride = 0

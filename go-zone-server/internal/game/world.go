@@ -157,6 +157,16 @@ type World struct {
 	// progress); nil = off.
 	onFortCapture func(fortID string, capturerIDs []uint16, tick uint32)
 
+	// InstanceID is this zone instance's identity for the contribution
+	// rules (M6-2C.1b): the same-instance check of SOC-23 and the Zone
+	// half of NpcLifeID. The zone host sets it before ticking; "" is the
+	// single implicit instance of tests and small slices.
+	InstanceID string
+	// contributions holds the per-NPC-life contribution ledgers
+	// (npcs.md §4.4), keyed by net id with the current life generation;
+	// nil until first use, bounded by the live NPC count.
+	contributions map[uint16]*npcContribution
+
 	// Counters surfaced through metrics.
 	AttacksStarted uint64
 	HitsResolved   uint64
@@ -268,6 +278,7 @@ func (w *World) RemoveEntity(netID uint16, reason uint8) {
 	}
 	delete(w.entities, netID)
 	delete(w.history, netID)
+	delete(w.contributions, netID) // the life's ledger dies with the body
 	for i, id := range w.order {
 		if id == netID {
 			w.order = append(w.order[:i], w.order[i+1:]...)
@@ -514,6 +525,11 @@ func (w *World) applyHit(attacker, target *Entity, atk *AttackDef, tick uint32) 
 	if target.Npc != nil {
 		target.Npc.NoteDamage(attacker.NetID, uint32(damage),
 			horizontalDist(target.Char.Pos, attacker.Char.Pos))
+		// Contribution ledger (M6-2C.1b, npcs.md §4.4): every point of
+		// damage against this NPC life, attributed by CharRef (players
+		// without a CharRef — tests, fakes — are unattributable and are
+		// skipped by the ledger).
+		w.recordContributionDamage(tick, target.NetID, attacker.CharRef, uint32(damage))
 	}
 
 	if target.Type == EntityDummy {
@@ -570,6 +586,134 @@ func (w *World) SetFortCaptureSink(fn func(fortID string, capturerIDs []uint16, 
 	w.onFortCapture = fn
 }
 
+// --- contribution ledger (M6-2C.1b, npcs.md §4.4) -----------------------------
+
+// npcContribution is one NPC net id's CURRENT life: the generation bumps
+// on respawn and the ledger is dropped with it, so the same net id after
+// a respawn starts empty.
+type npcContribution struct {
+	gen uint64
+	led *ContributionLedger
+}
+
+// contributionLedger returns (creating on first use) the ledger of the
+// NPC's current life in this zone instance.
+func (w *World) contributionLedger(netID uint16) *ContributionLedger {
+	if w.contributions == nil {
+		w.contributions = make(map[uint16]*npcContribution)
+	}
+	nc := w.contributions[netID]
+	if nc == nil {
+		nc = &npcContribution{}
+		w.contributions[netID] = nc
+	}
+	if nc.led == nil {
+		nc.led = NewContributionLedger(NpcLifeID{
+			Zone: w.InstanceID, NetID: netID, Generation: nc.gen,
+		})
+	}
+	return nc.led
+}
+
+// recordContributionDamage files one damage record against the NPC life.
+// An empty CharRef is unattributable and is skipped (the ledger's rule).
+func (w *World) recordContributionDamage(tick uint32, npc uint16, by string, amount uint32) {
+	if by == "" || amount == 0 {
+		return
+	}
+	w.contributionLedger(npc).RecordDamage(uint64(tick), by, uint64(amount))
+}
+
+// clearContribution erases the current life's contribution — the leash
+// rule (npcs.md §4.4: an NPC that returns by the leash leaves no farmable
+// half-fight behind).
+func (w *World) clearContribution(npc uint16) {
+	if nc := w.contributions[npc]; nc != nil && nc.led != nil {
+		nc.led.Reset()
+	}
+}
+
+// respawnContribution opens a NEW life for the same net id: the old
+// ledger (and its window, last-action map and life generation) is gone.
+func (w *World) respawnContribution(npc uint16) {
+	if nc := w.contributions[npc]; nc != nil {
+		nc.gen++
+		nc.led = nil
+	}
+}
+
+// CreditRequest bundles the caller-supplied inputs of NPCKillCredit: the
+// reward amounts (looked up by the caller in reward.ForVictim — the game
+// package does not import the reward table), the read-only party
+// snapshots at kill time, the identities that never pay a persistent
+// reward (progression.md §6.2) and the player levels the zone slice does
+// not track yet.
+type CreditRequest struct {
+	BaseXP   int
+	BaseGold int
+	// Parties are the party rosters at kill time (arrival order does not
+	// matter); a roster only extends credit when it contains a direct
+	// contributor.
+	Parties [][]string
+	// Excluded marks GM/fake/test identities that never pay.
+	Excluded map[string]bool
+	// Levels maps CharRef → player level; missing = unknown = neutral.
+	Levels map[string]int
+}
+
+// NPCKillCredit evaluates the reward eligibility of a dead NPC at the
+// kill tick: the frozen CreditResult of npcs.md §4.4 (contribution
+// threshold per rank, party extension within100 m /60 s / same instance).
+// It is a pure computation over state this World already owns plus the
+// caller's snapshots — it grants nothing, and the existing single-killer
+// onNPCKill settlement stays the only paymaster (M6-2C.2 replaces it
+// with per-recipient intents keyed by this result).
+func (w *World) NPCKillCredit(victim *Entity, tick uint32, req CreditRequest) (CreditResult, bool) {
+	if victim == nil || victim.Npc == nil || !victim.Dead {
+		return CreditResult{}, false
+	}
+	nc := w.contributions[victim.NetID]
+	life := NpcLifeID{Zone: w.InstanceID, NetID: victim.NetID}
+	if nc != nil {
+		life.Generation = nc.gen
+	}
+	kill := KillFacts{
+		Life:      life,
+		Pos:       victim.Char.Pos,
+		NpcLevel:  victim.Npc.Def.Level,
+		Rank:      victim.Npc.Def.Rank,
+		MaxHealth: victim.MaxHealth,
+		Tick:      uint64(tick),
+		BaseXP:    req.BaseXP,
+		BaseGold:  req.BaseGold,
+	}
+	participants := make([]ParticipantState, 0, len(w.order))
+	for _, id := range w.order {
+		e := w.entities[id]
+		if e.Type != EntityPlayer {
+			continue
+		}
+		participants = append(participants, ParticipantState{
+			CharRef:  e.CharRef,
+			Zone:     w.InstanceID,
+			Alive:    !e.Dead,
+			InWorld:  true, // present in this world by construction
+			Pos:      e.Char.Pos,
+			Level:    req.Levels[e.CharRef],
+			Excluded: req.Excluded[e.CharRef],
+		})
+	}
+	var led *ContributionLedger
+	if nc != nil && nc.led != nil {
+		led = nc.led
+	} else {
+		// Nobody ever touched this life: an empty ledger still yields a
+		// valid (empty) frozen result rather than a special case.
+		led = NewContributionLedger(life)
+	}
+	return led.Evaluate(kill, participants, req.Parties), true
+}
+
 func (w *World) stepLifecycle(tick uint32) {
 	for _, id := range w.order {
 		e := w.entities[id]
@@ -604,6 +748,10 @@ func (w *World) stepLifecycle(tick uint32) {
 				}
 				if e.Npc != nil {
 					e.Npc.OnRespawn(tick)
+					// Same net id after a respawn is a NEW life
+					// (M6-2C.1b): the old contribution ledger must never
+					// bleed into the next fight.
+					w.respawnContribution(id)
 				}
 				w.Respawns++
 				w.emit(EventBody{Tick: tick, Kind: protocol.EventRespawn, Target: id})
