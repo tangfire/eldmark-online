@@ -137,7 +137,7 @@ func jBind(t *testing.T, sessions *sessionRegistry, stores *jStores,
 	t.Helper()
 	stores.own(ref, user, 1)
 	seedChatPresence(t, string(ref), zone)
-	return partyapp.Actor{User: user, Ref: ref, Gen: sessions.Bind(user, ref)}
+	return partyapp.Actor{User: user, Ref: ref, Gen: sessions.Bind(user, ref, "sock-"+string(ref))}
 }
 
 // The registry advances generations on login, takeover and every
@@ -145,22 +145,22 @@ func jBind(t *testing.T, sessions *sessionRegistry, stores *jStores,
 // stays valid.
 func TestSessionRegistryLifecycle(t *testing.T) {
 	r := newSessionRegistry()
-	if g := r.Bind("u1", "cr_A"); g != 1 {
+	if g := r.Bind("u1", "cr_A", "s1"); g != 1 {
 		t.Fatalf("first bind = %d, want1", g)
 	}
-	if g := r.Bind("u1", "cr_A"); g != 2 {
+	if g := r.Bind("u1", "cr_A", "s1"); g != 2 {
 		t.Fatalf("takeover = %d, want2", g)
 	}
 	// the account switches characters: BOTH the new character binds and
 	// the previous one is invalidated
-	if g := r.Bind("u1", "cr_B"); g != 1 {
+	if g := r.Bind("u1", "cr_B", "s1"); g != 1 {
 		t.Fatalf("switch to B = %d, want1", g)
 	}
 	if g := r.Gen("cr_A"); g != 3 {
 		t.Fatalf("A after the switch = %d, want3 (invalidated)", g)
 	}
 	// switching back invalidates B and gives A yet another generation
-	if g := r.Bind("u1", "cr_A"); g != 4 {
+	if g := r.Bind("u1", "cr_A", "s1"); g != 4 {
 		t.Fatalf("switch back to A = %d, want4", g)
 	}
 	if r.Gen("cr_B") != 2 {
@@ -170,7 +170,7 @@ func TestSessionRegistryLifecycle(t *testing.T) {
 		t.Fatal("user binding wrong")
 	}
 	// another account is independent
-	if g := r.Bind("u2", "cr_C"); g != 1 {
+	if g := r.Bind("u2", "cr_C", "s2"); g != 1 {
 		t.Fatalf("other account = %d, want1", g)
 	}
 }
@@ -193,7 +193,7 @@ func TestLiveDirectoryTakeoverRefusesOldSession(t *testing.T) {
 	pid := acc.PartyID
 
 	// takeover on A's account: the old gen1 Actor may not kick anymore
-	newGen := sessions.Bind("u_a", "cr_A")
+	newGen := sessions.Bind("u_a", "cr_A", "sock-a")
 	if newGen <= a.Gen {
 		t.Fatalf("takeover did not advance: %d <= %d", newGen, a.Gen)
 	}
@@ -236,7 +236,7 @@ func TestLiveDirectoryCharacterSwitchInvalidatesOldActor(t *testing.T) {
 
 	// the same account logs in its OTHER character: cr_A1's old Actor
 	// (gen1) must be stale even though cr_A1's own presence is unchanged
-	sessions.Bind("u_a", "cr_A1x") // (invalidates cr_A1: gen1 →2)
+	sessions.Bind("u_a", "cr_A1x", "sock-a") // (invalidates cr_A1: gen1 →2)
 	stale := partyapp.Actor{User: "u_a", Ref: "cr_A1", Gen: a1.Gen}
 	if _, err := svc.Leave(stale, 0, "old-char"); err != partyapp.ErrWrongSession {
 		t.Fatalf("old character leave: err = %v, want ErrWrongSession", err)

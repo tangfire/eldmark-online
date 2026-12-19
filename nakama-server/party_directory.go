@@ -27,61 +27,100 @@ import (
 	"github.com/heroiclabs/nakama-project-template/internal/partyapp"
 )
 
-// sessionBind is one character's current session binding.
-type sessionBind struct {
-	user string
-	gen  uint64
+// partySessions is the process-wide session registry: the party Service
+// built in InitModule and the chat_bind activation path share it (one
+// process, one generation space — the same single-node scope as the
+// party Manager itself).
+var partySessions = newSessionRegistry()
+
+// bindPartySession is the string-typed entry for callers that hold the
+// legacy plain-string refs (chat_bind); it forwards to the registry.
+func bindPartySession(user, ref, sessionID string) uint64 {
+	return partySessions.Bind(user, party.CharRef(ref), sessionID)
 }
 
-// sessionRegistry is THE trusted source of Actor.Gen: one generation per
-// character, advanced whenever a (new) WS session binds it. A login, a
-// takeover (same character, new connection) and a character switch on the
-// same account all advance generations, so every earlier Actor carrying
-// an older generation becomes stale (guard refuses it). The generation is
-// NEVER taken from a client payload and is NOT the zone process
-// generation nor the chat presence seq (PARTY_MIGRATION §15).
+// sessionBind tracks one character's CURRENT generation and the single
+// session it was issued to (at most one live session per character —
+// every Bind replaces the issued map, which is what makes an earlier
+// connection stale: its session id no longer maps to any generation).
+type sessionBind struct {
+	user   string
+	gen    uint64
+	issued map[string]uint64 // sessionID → generation issued to it
+}
+
+// sessionRegistry is THE trusted source of party session generations
+// (M6-2C-NIGHT-02 J/K): a generation per character, advanced on every
+// bind (login, takeover, character switch), with the generation ISSUED
+// to the calling session recorded separately. An RPC's Actor carries the
+// generation of ITS OWN session (sessionRegistry.ActorGen) — an old
+// connection's session maps to nothing (0) or to an older generation and
+// the guard refuses it, while the payload never carries a generation at
+// all. Never the zone process generation, never the presence seq
+// (PARTY_MIGRATION §15).
 type sessionRegistry struct {
-	mu    sync.Mutex
-	binds map[party.CharRef]*sessionBind
+	mu      sync.Mutex
+	current map[party.CharRef]uint64
+	issued  map[party.CharRef]map[string]uint64
+	userOf  map[party.CharRef]string
 }
 
 func newSessionRegistry() *sessionRegistry {
-	return &sessionRegistry{binds: map[party.CharRef]*sessionBind{}}
+	return &sessionRegistry{
+		current: map[party.CharRef]uint64{},
+		issued:  map[party.CharRef]map[string]uint64{},
+		userOf:  map[party.CharRef]string{},
+	}
 }
 
 // Bind activates (or takes over) a session for the character and returns
-// the NEW generation. Binding a character of an account that already has
-// other bound characters invalidates them too: one account plays one
-// character at a time, so the previous character's actors go stale.
-func (r *sessionRegistry) Bind(user string, ref party.CharRef) uint64 {
+// the NEW current generation. The issued map is replaced (not merged):
+// only the calling session keeps a generation for this character, so
+// every earlier connection becomes stale. Binding a character of an
+// account that already has other bound characters invalidates them too
+// (one account plays one character at a time).
+func (r *sessionRegistry) Bind(user string, ref party.CharRef, sessionID string) uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.binds == nil {
-		r.binds = map[party.CharRef]*sessionBind{}
+	if r.current == nil {
+		r.current = map[party.CharRef]uint64{}
+		r.issued = map[party.CharRef]map[string]uint64{}
+		r.userOf = map[party.CharRef]string{}
 	}
-	for other, b := range r.binds {
-		if other != ref && user != "" && b.user == user {
-			b.gen++ // the account switched characters: the old one is stale
+	for other := range r.current {
+		if other != ref && user != "" && r.userOf[other] == user {
+			r.current[other]++
+			r.issued[other] = map[string]uint64{} // every session of the old char is stale
 		}
 	}
-	b := r.binds[ref]
-	if b == nil {
-		b = &sessionBind{}
-		r.binds[ref] = b
+	r.current[ref]++
+	if r.userOf[ref] == "" {
+		r.userOf[ref] = user
+	} else {
+		r.userOf[ref] = user
 	}
-	b.user = user
-	b.gen++
-	return b.gen
+	r.issued[ref] = map[string]uint64{}
+	if sessionID != "" {
+		r.issued[ref][sessionID] = r.current[ref]
+	}
+	return r.current[ref]
 }
 
-// Gen is the current generation of the character (0 = never bound).
+// Gen is the CURRENT generation of the character (0 = never bound) — the
+// directory view the guard compares against.
 func (r *sessionRegistry) Gen(ref party.CharRef) uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if b := r.binds[ref]; b != nil {
-		return b.gen
-	}
-	return 0
+	return r.current[ref]
+}
+
+// ActorGen is the generation ISSUED to THIS session for this character
+// (0 = this session never bound the character — after any takeover that
+// mismatches the current generation and the guard refuses the command).
+func (r *sessionRegistry) ActorGen(ref party.CharRef, sessionID string) uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.issued[ref][sessionID] // missing key →0 (stale session)
 }
 
 // User is the account that last bound the character ("" = none) — the
@@ -89,10 +128,7 @@ func (r *sessionRegistry) Gen(ref party.CharRef) uint64 {
 func (r *sessionRegistry) User(ref party.CharRef) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if b := r.binds[ref]; b != nil {
-		return b.user
-	}
-	return ""
+	return r.userOf[ref]
 }
 
 // DirectoryDeps are the world queries behind the live directory, injected

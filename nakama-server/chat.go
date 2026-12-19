@@ -484,6 +484,11 @@ func rpcChatBind(io socialIO, stream chatStreamIO) nakamaRpcFunc {
 			logger.Error("chat_bind stream: %v", err)
 			return "", runtime.NewError("chat_bind: binding failed, retry", 13)
 		}
+		// Every successful bind is a session↔character activation: the
+		// party session registry advances the generation here, so any
+		// earlier connection's party Actor becomes stale (M6-2C-NIGHT-02
+		// J/K — the takeover's single choke point).
+		bindPartySession(uid, st.CharRef, sessionID)
 		out, _ := json.Marshal(map[string]any{"ok": true, "zone": rec.ZoneID})
 		return string(out), nil
 	}
