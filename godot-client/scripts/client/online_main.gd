@@ -139,6 +139,9 @@ var _switch_prev_config: Dictionary = {}
 var _world: Node3D = null
 var _camera_rig: CameraRig = null
 var _hud: HUD = null
+# Chat lines kept across a HUD rebuild (zone switch): the history is
+# data, not presentation (M6-2B.1 §3.2 three-way count).
+var _stashed_chat_lines: Array = []
 var _interaction: InteractionDetector = null
 var _interaction_ui: Array[Node] = []
 var _net_debug: NetDebugOverlay = null
@@ -642,6 +645,9 @@ func _finish_zone_switch() -> void:
 		return
 	# Presentation bound to the old session dies with it; the code below
 	# (this caller) recreates camera/HUD/debug for the new character.
+	# The chat history is NOT presentation: keep it for the new HUD.
+	if _hud != null and is_instance_valid(_hud) and _hud.get_chat() != null:
+		_stashed_chat_lines = _hud.get_chat().get_log().get_lines()
 	for node: Node in [_net_debug, _hud, _camera_rig]:
 		if is_instance_valid(node):
 			if node.get_parent() != null:
@@ -1035,6 +1041,11 @@ func _on_local_spawned(character: PlayerCharacter) -> void:
 			print("[Eldmark] Escenario %s: empieza" % BotProgressScenario.NAME)
 		return
 
+	# A presentation that still exists (respawn without a switch) hands
+	# its chat history over before being replaced: the history is data,
+	# not presentation (M6-2B.1 §3.2).
+	if _hud != null and is_instance_valid(_hud) and _hud.get_chat() != null:
+		_stashed_chat_lines = _hud.get_chat().get_log().get_lines()
 	# Visual look: the animated humanoid replaces the provisional capsule, with the appearance from the own SPAWN (that
 	# of its people by default if invalid or the zone has no progress; docs/progression.md §7.3).
 	var visual: HumanoidVisual = HumanoidVisual.install_replacing_placeholder(character)
@@ -1062,6 +1073,9 @@ func _on_local_spawned(character: PlayerCharacter) -> void:
 		_hud.bind_net(_client, _world)
 		# On the network, the HUD's debug panel starts hidden: F3 toggles it together with the network one.
 		_hud.set_debug_visible(false)
+		if not _stashed_chat_lines.is_empty() and _hud.get_chat() != null:
+			_hud.get_chat().get_log().adopt(_stashed_chat_lines)
+			_stashed_chat_lines = []
 
 	_setup_interaction(character)
 
@@ -1237,6 +1251,7 @@ func _teardown_session() -> void:
 			node.free()
 	_net_debug = null
 	_hud = null
+	_stashed_chat_lines = []
 	_camera_rig = null
 	_world = null
 	_free_session_nodes()
