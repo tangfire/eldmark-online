@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# M6-2C-NIGHT-02 R — machine preflight: READ-ONLY checks of what a
+# clean checkout needs to run. Never installs, never downloads, never
+# prints a secret VALUE (only variable NAMES), never starts a service.
+#
+# Usage:
+#   bash scripts/m6_preflight.sh                # this checkout
+#   bash scripts/m6_preflight.sh --root=<dir>   # against another root
+#                                               # (the missing-branch
+#                                               #  drill uses a temp dir)
+# Exit:0 = every REQUIRED item present;1 = something required is missing;
+#       missing-but-optional items are warnings only.
+set -u
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+for arg in "$@"; do
+  case "$arg" in
+    --root=*) ROOT="${arg#--root=}" ;;
+  esac
+done
+miss=0; warn=0
+ok()   { echo "OK   $*"; }
+miss_(){ echo "MISS $*"; miss=1; }
+warn_(){ echo "WARN $*"; warn=1; }
+note(){ echo "     $*"; }
+
+echo "== m6_preflight root=$ROOT =="
+
+echo "-- required files --"
+[ -f "$ROOT/go-zone-server/go.mod" ] && ok "go-zone-server/go.mod" || miss_ "go-zone-server/go.mod"
+[ -f "$ROOT/nakama-server/go.mod" ] && ok "nakama-server/go.mod" || miss_ "nakama-server/go.mod"
+[ -f "$ROOT/nakama-server/go.sum" ] && ok "nakama-server/go.sum" || warn_ "nakama-server/go.sum"
+[ -d "$ROOT/nakama-server/vendor" ] && ok "nakama-server/vendor (-mod=vendor)" || warn_ "nakama-server/vendor"
+[ -f "$ROOT/nakama-server/Dockerfile" ] && ok "nakama-server/Dockerfile" || miss_ "nakama-server/Dockerfile"
+[ -f "$ROOT/nakama-server/docker-compose.yml" ] && ok "docker-compose.yml" || miss_ "docker-compose.yml"
+[ -f "$ROOT/go-zone-server/cmd/go-zone/main.go" ] && ok "zone entrypoint" || miss_ "zone entrypoint"
+
+echo "-- shared testdata paths (must resolve FROM the package dirs) --"
+[ -f "$ROOT/testdata/kill_rewards_v1.json" ] && ok "testdata/kill_rewards_v1.json" || miss_ "kill vector"
+[ -f "$ROOT/testdata/party_status_v1.json" ] && ok "testdata/party_status_v1.json" || miss_ "status vector"
+[ -f "$ROOT/nakama-server/internal/partywire/testdata/party_wire_v1.json" ] && ok "partywire golden" || miss_ "partywire golden"
+# the tests reach ../../testdata (zone) and ../testdata (nakama): verify
+# the ACTUAL relative hops, not just the file's existence
+[ -f "$ROOT/go-zone-server/internal/game/../../../testdata/kill_rewards_v1.json" ] \
+  && ok "zone test relative hop (internal/game → ../../..)" \
+  || miss_ "zone test relative hop broken"
+[ -f "$ROOT/nakama-server/../testdata/kill_rewards_v1.json" ] \
+  && ok "nakama test relative hop (nakama-server → ..)" \
+  || miss_ "nakama test relative hop broken"
+
+echo "-- party stack presence --"
+[ -f "$ROOT/nakama-server/internal/party/manager.go" ] && ok "party core" || miss_ "party core"
+[ -f "$ROOT/nakama-server/internal/partyapp/service.go" ] && ok "partyapp" || miss_ "partyapp"
+[ -f "$ROOT/nakama-server/internal/partywire/wire.go" ] && ok "partywire" || miss_ "partywire"
+[ -f "$ROOT/nakama-server/party_rpc.go" ] && ok "party RPCs" || miss_ "party RPCs"
+[ -f "$ROOT/godot-client/scripts/client/party/party_link.gd" ] && ok "client PartyLink" || miss_ "client PartyLink"
+[ -f "$ROOT/scripts/m6_party_e2e.sh" ] && ok "party e2e script" || miss_ "party e2e script"
+[ -f "$ROOT/architecture/PARTY_ACCEPTANCE.md" ] && ok "acceptance runbook" || miss_ "acceptance runbook"
+
+echo "-- Godot client (presence only; no execution) --"
+GODOT_BIN="${GODOT:-$ROOT/../.tools/Godot_v4.7.2-stable_win64.exe}"
+[ -f "$GODOT_BIN" ] && ok "Godot binary at $GODOT_BIN" \
+  || warn_ "Godot binary missing (set \$GODOT): $GODOT_BIN"
+[ -d "$ROOT/godot-client/addons/com.heroiclabs.nakama" ] \
+  && ok "nakama addon" || miss_ "nakama addon"
+[ -d "$ROOT/godot-client/addons/terrain_3d" ] \
+  && ok "Terrain3D addon (source)" || warn_ "Terrain3D addon directory missing"
+# the historical trap: Terrain3D's IMPORTED binary lives in .godot/ and is
+# git-ignored — a clean checkout cannot run the map until the editor
+# re-imports it once (never fetched by this script)
+if [ -d "$ROOT/godot-client/.godot" ]; then
+  if ls "$ROOT/godot-client/.godot/imported/"*terrain* >/dev/null 2>&1; then
+    ok "Terrain3D imported binary present"
+  else
+    warn_ "Terrain3D imported binary absent (.godot/imported): run the editor ONCE to re-import before any real client run"
+  fi
+else
+  warn_ ".godot/ absent: first editor run will import assets (expected on a clean checkout)"
+fi
+
+echo "-- environment variables (NAMES only, values never printed) --"
+for v in ZONE_TICKET_KEY NAKAMA_SERVER_KEY GODOT E2E_RESULTS; do
+  if [ -n "${!v:-}" ]; then ok "\$$v is set"; else warn_ "\$$v not set (may have a default)"; fi
+done
+
+echo "-- ports (listeners as seen now; none required for dry runs) --"
+if command -v netstat >/dev/null 2>&1; then
+  for p in 8450 5432 24700 24701; do
+    n=$(netstat -ano 2>/dev/null | grep -c ":$p ")
+    [ "$n" -gt 0 ] && note "port $p: LISTENING ($n)" || note "port $p: free"
+  done
+fi
+
+echo "-- Go modules (read-only) --"
+for m in go-zone-server nakama-server; do
+  if [ -d "$ROOT/$m" ]; then
+    v=$(head -1 "$ROOT/$m/go.mod")
+    ok "$m: $v"
+  fi
+done
+if [ -f "$ROOT/go-zone-server/vendor/modules.txt" ]; then
+  ok "go-zone-server vendored"
+else
+  note "go-zone-server: no vendor dir (module mode)"
+fi
+
+echo "-- Docker build contexts (files only; nothing is built) --"
+[ -f "$ROOT/go-zone-server/cmd/go-zone/main.go" ] \
+  && ok "zone builds as a plain binary (go build ./cmd/go-zone — no Dockerfile by design)" \
+  || warn_ "zone entrypoint missing"
+grep -q "buildmode=plugin" "$ROOT/nakama-server/Dockerfile" 2>/dev/null \
+  && ok "nakama builds as a plugin (no func main by design)" \
+  || warn_ "nakama Dockerfile: buildmode=plugin not found"
+
+echo "== result: miss=$miss warn=$warn =="
+[ "$miss" -eq 0 ] && exit 0 || exit 1
