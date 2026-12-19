@@ -105,6 +105,19 @@
   只读审计报告超限/悬挂/漂移（不修复、不截断）。
   明细 TEST_RESULTS §M6-2A.1、SOCIAL_MIGRATION §6.2。
   明细见根目录 TEST_RESULTS.md §M6-2A、architecture/SOCIAL_MIGRATION.md。
+- **实时聊天（M6-2B，TickFire v0.5.1 不变）**：六个真实图形客户端经
+  正式输入框跑完整 §3 矩阵（`scripts/m6_chat_e2e.sh` →
+  **CHAT_PHASE0=PASS + CHAT_MATRIX=PASS**，证据
+  `test-results/m6-2b/run-20261219-093300/`）：附近29.9/30/30.1m 边界
+  （收包入口断言）、区域不跨实例、跨区私聊+`/r` 回复（按 CharRef 寻址，
+  同名角色不误达）、屏蔽覆盖附近/区域/私聊三通道且换角色后仍生效、
+  同名不同账号共存（名字索引只落到后建者、回复绝不发给它）、切区
+  成功+两个必败回滚探针+A→B→A 后聊天路由跟着已提交的区走、故意断开
+  聊天连接不掉战斗、重连恰一次投递、限速/复读/空行/255 字上限、
+  打字不驱动移动与攻击（`batch_hook` 线上断言，关窗后恢复）。
+  并发性能：Tick p50≤0.53ms、p99≤1.85ms、零超预算，消息投递
+  p50=10ms/p95=29ms（n=69），事件零丢弃。架构与简化清单见
+  architecture/CHAT_MIGRATION.md、根目录 PROTOCOL.md。
 
 **代码与单测**：
 
@@ -167,6 +180,24 @@ ZONE_TICKET_KEY='dev-zone-ticket-key' go run ./cmd/go-zone
 go run ./cmd/ticket-verify -key "$ZONE_TICKET_KEY" -connect 127.0.0.1:24700 "$TICKET"
 ```
 
+### 玩家聊天步骤（M6-2B）
+
+1. 按上面的顺序起 Nakama 与 Go Zone（两个区时再起一个 Zone，`-zone vado_gris_b`、
+   端口24702/24703）。
+2. 起图形客户端进区：`../.tools/Godot_v4.7.2-stable_win64.exe --path . --
+   --nakama=127.0.0.1:8450 --device-id=dev-1 --name=Ana --realm=vardheim --zone=vado_gris_a`
+   （第二个玩家换 `--device-id`/`--name` 即可）。
+3. 进区后按 **Enter** 打开聊天输入行，输入并回车：
+   - `/d 文本`（或 `/decir`）附近：同阵营同实例30米内（含自己回显一次）；
+   - `/z 文本`（或 `/zona`）区域：同阵营同实例全体；
+   - `/s 名字 文本`（或 `/susurrar`）私聊：支持跨区，名字重名时由服务端
+     CharRef 索引消歧；被屏蔽/离线/敌对统一回“不在线”；
+   - `/r 文本`（或 `/responder`）回复上一个私聊对象（按记住的 CharRef，
+     换角色后清空）。
+4. 再按 Enter（空行）或 Esc 关闭输入行——关窗后移动与攻击立即恢复。
+   限速（公开1/s突发5、私聊1/s突发3、新收件人5/分钟、10秒复读）与
+   255 字上限都在服务端执行，超限会收到系统行提示。
+
 ## 图形 E2E 与压力/扰动测试
 
 ```bash
@@ -197,6 +228,10 @@ ZONE_TICKET_KEY='m6-manual-key-2026' bash scripts/m6_manual_switch.sh
 # M6-2A 好友与屏蔽全量验收（三账号矩阵→真实限速100/100→重启读回→跨区
 # 持有会话→普通玩家 --social-probe 走完整窗口；证据 test-results/m6-social/）：
 ZONE_TICKET_KEY='m6-social-key-2026' bash scripts/m6_social_e2e.sh
+
+# M6-2B 实时聊天验收（phase0 最小联调 + 六图形客户端完整 §3 矩阵；
+# 每轮独立 test-results/m6-2b/<run-id>/，保留前次输出）：
+bash scripts/m6_chat_e2e.sh
 
 # Go Zone 负载（报告写 test-results/load/*.json）：
 # 分位数覆盖整个测量窗口；口径分层见根目录 TEST_RESULTS.md §m4.3
