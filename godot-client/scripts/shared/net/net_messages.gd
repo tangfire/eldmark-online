@@ -1807,6 +1807,12 @@ class ChatMessage:
 	var sender: String = ""
 	## Name of the recipient (only in a whisper).
 	var recipient: String = ""
+	## CharRef of the sender (empty on the system channel and on the
+	## original UDP path). M6-2B replies address the exact character —
+	## a same-name character must never receive them (§3 row3).
+	var sender_charref: String = ""
+	## CharRef of the recipient (only in a whisper's server echo).
+	var recipient_charref: String = ""
 	var text: String = ""
 
 

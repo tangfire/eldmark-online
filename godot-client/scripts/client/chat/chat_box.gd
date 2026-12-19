@@ -89,7 +89,11 @@ var _open: bool = false
 var _tab: int = 0
 var _active_channel: int = ChatChannel.Id.SAY
 var _active_target: String = ""
+## What the active whisper actually ADDRESSES (the partner's CharRef
+## when known — display and addressing are deliberately separate).
+var _active_send_target: String = ""
 var _reply_target: String = ""
+var _reply_ref: String = ""
 var _own_name: String = ""
 # Seconds since the last activity (message, open or close); it starts already faded.
 var _idle_seconds: float = FADE_DELAY_SECONDS + FADE_SECONDS
@@ -242,7 +246,7 @@ func submit(text: String) -> void:
 		_history.remember(text)
 	match command.kind:
 		ChatCommandParser.Kind.TEXT:
-			_send(_active_channel, _active_target, command.text)
+			_send(_active_channel, _active_send_target, command.text)
 		ChatCommandParser.Kind.SEND:
 			_send(command.channel, command.target, command.text)
 		ChatCommandParser.Kind.SET_CHANNEL:
@@ -274,6 +278,9 @@ func add_message(message: NetMessages.ChatMessage) -> void:
 	var partner: String = line.whisper_partner()
 	if not partner.is_empty():
 		_reply_target = partner
+		# Unconditional: a partner without a ref (original UDP path)
+		# must clear the previous ref, never keep it.
+		_reply_ref = line.whisper_partner_ref()
 
 
 ## Adds a local text to the system channel (help, a command's errors, the server's NOTICEs).
@@ -576,9 +583,16 @@ func _send(channel: int, target: String, text: String) -> void:
 
 
 # Changes the active channel (and its recipient, for a whisper).
-func _set_active(channel: int, target: String) -> void:
+# [param send_target] is what the next plain line addresses (the
+# partner's CharRef); it defaults to [param target] for typed /s.
+func _set_active(channel: int, target: String, send_target: String = "") -> void:
 	_active_channel = channel
-	_active_target = target if channel == ChatChannel.Id.WHISPER else ""
+	if channel == ChatChannel.Id.WHISPER:
+		_active_target = target
+		_active_send_target = send_target if not send_target.is_empty() else target
+	else:
+		_active_target = ""
+		_active_send_target = ""
 	_update_prefix()
 
 
@@ -587,10 +601,13 @@ func _reply(text: String) -> void:
 	if _reply_target.is_empty():
 		add_system_text(TEXT_NO_REPLY)
 		return
+	# Address the exact character when the message carried its ref: a
+	# same-name character must never receive the reply (§3 row3).
+	var addressing: String = _reply_ref if not _reply_ref.is_empty() else _reply_target
 	if text.is_empty():
-		_set_active(ChatChannel.Id.WHISPER, _reply_target)
+		_set_active(ChatChannel.Id.WHISPER, _reply_target, addressing)
 	else:
-		_send(ChatChannel.Id.WHISPER, _reply_target, text)
+		_send(ChatChannel.Id.WHISPER, addressing, text)
 
 
 # /atascado (MUN-41): to whoever channels it ([member stuck_handler], the interface manager's) or, if there is nobody, straight

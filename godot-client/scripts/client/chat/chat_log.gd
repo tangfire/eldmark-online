@@ -36,6 +36,9 @@ class Line:
 	var tick: int = 0
 	## true if the sender is the local player.
 	var own: bool = false
+	## CharRefs of the parties (empty on the original UDP path).
+	var sender_charref: String = ""
+	var recipient_charref: String = ""
 
 	## The other party of a whisper as seen by the local player: who they are writing to if it is theirs,
 	## and who is writing to them if not. Empty if it is not a whisper.
@@ -43,6 +46,13 @@ class Line:
 		if channel != ChatChannel.Id.WHISPER:
 			return ""
 		return recipient if own else sender
+
+	## The partner's CharRef (empty on the original UDP path — the
+	## caller falls back to the name).
+	func whisper_partner_ref() -> String:
+		if channel != ChatChannel.Id.WHISPER:
+			return ""
+		return recipient_charref if own else sender_charref
 
 
 var _lines: Array[Line] = []
@@ -56,6 +66,8 @@ func add_message(message: NetMessages.ChatMessage, own_name: String) -> Line:
 	line.sender = message.sender
 	line.sender_realm = message.sender_realm
 	line.recipient = message.recipient
+	line.sender_charref = message.sender_charref
+	line.recipient_charref = message.recipient_charref
 	line.text = message.text
 	line.tick = message.tick
 	line.own = not own_name.is_empty() \

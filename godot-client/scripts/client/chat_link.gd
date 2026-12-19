@@ -224,8 +224,10 @@ func _on_stream_data(msg, my_generation: int) -> void:
 	var sender: Dictionary = data.get("sender", {})
 	message.sender_realm = int(sender.get("realm", NetProtocol.Realm.NONE))
 	message.sender = str(sender.get("name", ""))
+	message.sender_charref = str(sender.get("char_ref", ""))
 	var target: Dictionary = data.get("target", {})
 	message.recipient = str(target.get("name", ""))
+	message.recipient_charref = str(target.get("char_ref", ""))
 	message.text = str(data.get("text", ""))
 	# The chat log orders locally; the field carries the server's epoch-ms
 	# timestamp (the zone's tick is not visible to Nakama).
