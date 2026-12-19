@@ -286,6 +286,32 @@ func chatBindingFor(nk chatStreamIO, charRef string) (runtime.Presence, error) {
 	return nil, nil
 }
 
+// chatBindingIndex is ONE snapshot of the chat stream's bindings keyed
+// by char_ref (first occurrence wins — the chatBindingFor semantics).
+// rpcChatSend fetches it ONCE per send after the slow zone query: the
+// sender's re-check and every recipient resolve from the same list
+// instead of one full StreamUserList per recipient (M6-2B.1 §2.3).
+type chatBindingIndex map[string]runtime.Presence
+
+func newChatBindingIndex(nk chatStreamIO) (chatBindingIndex, error) {
+	all, err := chatBindings(nk)
+	if err != nil {
+		return nil, err
+	}
+	idx := make(chatBindingIndex, len(all))
+	for _, p := range all {
+		if _, ok := idx[p.GetStatus()]; !ok {
+			idx[p.GetStatus()] = p
+		}
+	}
+	return idx, nil
+}
+
+// forChar returns the character's bound session (nil when unbound).
+func (idx chatBindingIndex) forChar(charRef string) runtime.Presence {
+	return idx[charRef]
+}
+
 // chatBindSession joins the stream for this socket and kicks any OLDER
 // session bound to the same character (relogin/reconnect must never
 // leave a stale subscriber behind — M6-2B §0.2).

@@ -21,6 +21,7 @@ package main
 // implementation (M6-2B1 §1).
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"sync"
@@ -523,6 +524,61 @@ func TestChatPruneRacesConcurrentSends(t *testing.T) {
 		})
 		if code != 0 && code != 8 {
 			t.Fatalf("post-storm send: code=%d msg=%s (want0 or the rate code8)", code, msg)
+		}
+	})
+}
+
+// TestChatSendRecipientScaling is the M6-2B.1 §2.3 measurement: a say
+// with1 /16 /64 candidates must cost ONE block-read batch and at most
+// TWO binding-list scans (the pre-query admission check + the single
+// post-query index), exactly one push; the elapsed time is logged for
+// the record. The60 Hz zone tick is not involved — the zone side only
+// serves /chat_peers from its atomic snapshot.
+func TestChatSendRecipientScaling(t *testing.T) {
+	withFakeClock(t, func(func(time.Duration)) {
+		for _, n := range []int{1, 16, 64} {
+			var peerRefs []string
+			f := newChatSendFixture(t, func(string, int) (bool, []string) {
+				return true, peerRefs // the closure reads it at call time
+			})
+			refs := make([]string, 0, n)
+			for i := 0; i < n; i++ {
+				c := makeChar(t, context.Background(), f.store,
+					fmt.Sprintf("u-cand-%d", i), fmt.Sprintf("char-cand-%d", i),
+					fmt.Sprintf("Candidato%d", i), 1)
+				f.bind(c.CharRef, fmt.Sprintf("sock-cand-%d", i))
+				refs = append(refs, c.CharRef)
+			}
+			peerRefs = refs
+			// every candidate must be in-world too (presence ∩ binding)
+			for _, r := range refs {
+				upsertPresenceIn(f, r, "sock-x")
+			}
+			f.store.socialReads = 0
+			f.stream.lists = 0
+			start := time.Now()
+			_, code, msg := f.send(t, map[string]any{
+				"request_id": fmt.Sprintf("scale-%d", n), "actor_ref": f.ana.CharRef,
+				"channel": chatChannelSay, "text": fmt.Sprintf("para %d", n), "target": "",
+			})
+			elapsed := time.Since(start)
+			if code != 0 {
+				t.Fatalf("n=%d send: code=%d msg=%s", n, code, msg)
+			}
+			lists := f.stream.listCalls()
+			reads := int(f.store.socialReads)
+			pushes := f.stream.sendCalls()
+			t.Logf("candidates=%d block_reads=%d binding_lists=%d pushes=%d elapsed=%s",
+				n, reads, lists, pushes, elapsed)
+			if reads != 1 {
+				t.Fatalf("n=%d: %d block reads, want ONE batch", n, reads)
+			}
+			if lists > 2 {
+				t.Fatalf("n=%d: %d binding-list scans, want at most2", n, lists)
+			}
+			if pushes != 1 {
+				t.Fatalf("n=%d: %d pushes, want1", n, pushes)
+			}
 		}
 	})
 }

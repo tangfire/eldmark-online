@@ -152,6 +152,7 @@ type fakeStream struct {
 	sentData []string
 	sendErr  error
 	onSend   func(call int)
+	lists    int32 // StreamUserList calls (M6-2B.1 §2.3 measurement)
 }
 
 // sendCalls reports how many StreamSends reached the stream.
@@ -161,7 +162,12 @@ func (f *fakeStream) sendCalls() int {
 	return len(f.sent)
 }
 
+// listCalls reports how many full binding-list scans happened.
+func (f *fakeStream) listCalls() int {
+	return int(atomic.LoadInt32(&f.lists))
+}
 func (f *fakeStream) StreamUserList(mode uint8, subject, subcontext, label string, _, _ bool) ([]runtime.Presence, error) {
+	atomic.AddInt32(&f.lists, 1)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]runtime.Presence(nil), f.members...), nil

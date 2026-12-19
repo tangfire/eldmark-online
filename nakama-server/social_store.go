@@ -45,6 +45,10 @@ type socialWrite struct {
 type socialIO interface {
 	storageIO
 	ReadSocial(ctx context.Context, key string) (value string, version string, found bool, err error)
+	// ReadSocialBatch loads MANY keys in ONE round trip (M6-2B.1 §2.3:
+	// a say with N recipients reads all block lists at once instead of
+	// one storage call per account). Missing keys come back Found=false.
+	ReadSocialBatch(ctx context.Context, keys []string) (map[string]socialRead, error)
 	// WriteSocialBatch commits every write in ONE transaction: a version
 	// rejection anywhere rolls the whole batch back.
 	WriteSocialBatch(ctx context.Context, writes []socialWrite) error
@@ -63,6 +67,32 @@ func (s *nkStorage) ReadSocial(ctx context.Context, key string) (string, string,
 		return "", "", false, nil
 	}
 	return objects[0].GetValue(), objects[0].GetVersion(), true, nil
+}
+
+// ReadSocialBatch maps many keys onto ONE StorageRead call.
+func (s *nkStorage) ReadSocialBatch(ctx context.Context, keys []string) (map[string]socialRead, error) {
+	if len(keys) == 0 {
+		return map[string]socialRead{}, nil
+	}
+	reads := make([]*runtime.StorageRead, 0, len(keys))
+	for _, k := range keys {
+		reads = append(reads, &runtime.StorageRead{
+			Collection: collectionCharacters,
+			Key:        k,
+		})
+	}
+	objects, err := s.nk.StorageRead(ctx, reads)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]socialRead, len(keys))
+	for _, k := range keys {
+		out[k] = socialRead{} // default: missing
+	}
+	for _, o := range objects {
+		out[o.GetKey()] = socialRead{Raw: o.GetValue(), Found: true}
+	}
+	return out, nil
 }
 
 // WriteSocialBatch maps the batch onto Nakama's transactional write.
@@ -499,6 +529,35 @@ func readBlocks(ctx context.Context, io socialIO, uid string) (*blockIndex, erro
 		}
 	}
 	return idx, nil
+}
+
+// readBlocksBatch loads EVERY account account's list in ONE storage call
+// (M6-2B.1 §2.3: a say with N recipients used to cost N+1 reads).
+// Missing accounts come back as empty indexes — same semantics as
+// readBlocks, so a committed block still applies to THIS message.
+func readBlocksBatch(ctx context.Context, io socialIO, uids []string) (map[string]*blockIndex, error) {
+	out := make(map[string]*blockIndex, len(uids))
+	if len(uids) == 0 {
+		return out, nil
+	}
+	keys := make([]string, 0, len(uids))
+	for _, uid := range uids {
+		keys = append(keys, blockIndexKey(uid))
+	}
+	reads, err := io.ReadSocialBatch(ctx, keys)
+	if err != nil {
+		return nil, err
+	}
+	for _, uid := range uids {
+		idx := &blockIndex{}
+		if r, ok := reads[blockIndexKey(uid)]; ok && r.Found {
+			if err := json.Unmarshal([]byte(r.Raw), idx); err != nil {
+				return nil, errUnmarshal
+			}
+		}
+		out[uid] = idx
+	}
+	return out, nil
 }
 
 // readFriendIndex loads a character's friend index (missing = empty).

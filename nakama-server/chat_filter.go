@@ -282,35 +282,51 @@ func chatFilterRecipients(ctx context.Context, io socialIO, callerUID string, ca
 	if len(candidates) == 0 {
 		return candidates, nil
 	}
-	callerBlocks, err := readBlocks(ctx, io, callerUID)
-	if err != nil {
-		return nil, err
-	}
+	// Resolve the candidates' accounts first (cached charref→uid), then
+	// read EVERY block list — the caller's and all candidates' — in ONE
+	// storage round trip (M6-2B.1 §2.3: N recipients used to cost N+1
+	// reads; one batch keeps the "committed block applies to THIS
+	// message" semantics with fresh reads).
+	uids := make([]string, 0, len(candidates)+1)
 	uidOf := make(map[string]string, len(candidates))
-	blocksOf := map[string]*blockIndex{}
-	out := make([]string, 0, len(candidates))
+	seen := map[string]bool{callerUID: true}
+	uids = append(uids, callerUID)
 	for _, ref := range candidates {
 		uid, err := chatUIDFor(ctx, io, ref)
 		if err != nil {
 			continue // unresolvable candidate: drop, never deliver blind
 		}
 		uidOf[ref] = uid
+		if !seen[uid] {
+			seen[uid] = true
+			uids = append(uids, uid)
+		}
+	}
+	blocksOf, err := readBlocksBatch(ctx, io, uids)
+	if err != nil {
+		return nil, err
+	}
+	callerBlocks := blocksOf[callerUID]
+	if callerBlocks == nil {
+		callerBlocks = &blockIndex{}
+	}
+	out := make([]string, 0, len(candidates))
+	for _, ref := range candidates {
+		uid, ok := uidOf[ref]
+		if !ok {
+			continue // dropped above: unresolvable
+		}
 		if callerBlocks.has(uid) {
 			continue // caller blocked this account
 		}
-		list, ok := blocksOf[uid]
-		if !ok {
-			list, err = readBlocks(ctx, io, uid)
-			if err != nil {
-				return nil, err
-			}
-			blocksOf[uid] = list
+		list := blocksOf[uid]
+		if list == nil {
+			list = &blockIndex{}
 		}
 		if list.has(callerUID) {
 			continue // this account blocked the caller (covers char switches)
 		}
 		out = append(out, ref)
 	}
-	_ = uidOf
 	return out, nil
 }

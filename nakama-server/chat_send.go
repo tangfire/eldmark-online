@@ -479,16 +479,21 @@ func rpcChatSend(io socialIO, stream chatStreamIO, ticketKey []byte) nakamaRpcFu
 				if err != nil || !senderFound {
 					return "", runtime.NewError("chat_send: zone routing unavailable, retry", 10)
 				}
-				// Server-side block filtering BEFORE delivery: one block
-				// list read per unique account, charref→uid cached
-				// forever (immutable), so a committed block applies to
-				// THIS message and covers the target's other characters.
-				// The zone query is slow: re-verify the sender's binding
-				// before delivering — a character switch on this socket
-				// during the query must not deliver under the old
-				// identity (M6-2B.1 §2.2).
-				rebind, rerr := chatBindingFor(stream, st.CharRef)
-				if rerr != nil || rebind == nil || rebind.GetSessionId() != sessionID {
+				// The zone query is slow: re-verify the sender's
+				// binding before delivering — a character switch on
+				// this socket during the query must not deliver under
+				// the old identity (M6-2B.1 §2.2).
+				//
+				// ONE fresh binding list serves the re-check AND every
+				// recipient (§2.3: a send fetches the list once and
+				// indexes it by role — N recipients used to cost N full
+				// StreamUserList scans).
+				idx, ierr := newChatBindingIndex(stream)
+				if ierr != nil {
+					return "", runtime.NewError("chat_send: binding list failed, retry", 13)
+				}
+				rebind := idx.forChar(st.CharRef)
+				if rebind == nil || rebind.GetSessionId() != sessionID {
 					return "", runtime.NewError("chat_send: not bound on this connection (rebind)", 9)
 				}
 				binding = rebind
@@ -497,14 +502,14 @@ func rpcChatSend(io socialIO, stream chatStreamIO, ticketKey []byte) nakamaRpcFu
 					return "", err
 				}
 				for _, peerRef := range filtered {
-					// The zone roster is authoritative for POSITION, the
-					// presence table for being in the world RIGHT NOW:
-					// intersect both before resolving the socket.
+					// The zone roster is authoritative for POSITION,
+					// the presence table for being in the world RIGHT
+					// NOW: intersect both before resolving the socket.
 					if chatPresenceOf(peerRef) == nil {
 						continue
 					}
-					peerBinding, err := chatBindingFor(stream, peerRef)
-					if err != nil || peerBinding == nil {
+					peerBinding := idx.forChar(peerRef)
+					if peerBinding == nil {
 						continue
 					}
 					recipients = append(recipients, peerBinding)
