@@ -1,0 +1,25 @@
+{
+  "zone_id": "inst-golden",
+  "gen": 1700000000123,
+  "ts": 1700000000,
+  "samples": [
+    {
+      "CharRef": "cr_alice",
+      "HealthQ": 180,
+      "Stamina": null,
+      "Status": 0,
+      "X": 1.5,
+      "Y": 10.2,
+      "Z": -3.25
+    },
+    {
+      "CharRef": "cr_bob",
+      "HealthQ": 255,
+      "Stamina": null,
+      "Status": 4,
+      "X": -2,
+      "Y": 0,
+      "Z": 0
+    }
+  ]
+}

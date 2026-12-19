@@ -1,6 +1,7 @@
 package game
 
 import (
+	"sort"
 	"sync/atomic"
 
 	"github.com/tangfire/eldmark-online/go-zone-server/internal/auth"
@@ -38,6 +39,10 @@ type ChatPlayer struct {
 	CharRef string
 	Side    int
 	Pos     Vec3
+	// HealthQ/Dead feed the party status samples (M6-2C-NIGHT-02 M);
+	// both are computed when the snapshot is published.
+	HealthQ int
+	Dead    bool
 }
 
 // ChatSnapshot is the immutable per-tick view the chat side queries.
@@ -219,8 +224,12 @@ func (a *Adapter) publishChatSnapshot(tick uint32) {
 		}
 		players = append(players, ChatPlayer{
 			CharRef: e.CharRef, Side: e.Side, Pos: e.Char.Pos,
+			HealthQ: QuantizeHealth(e.Health, e.MaxHealth), Dead: e.Dead,
 		})
 	}
+	// deterministic order: the published snapshot is a golden-vector
+	// source (M6-2C-NIGHT-02 M)
+	sort.Slice(players, func(i, j int) bool { return players[i].CharRef < players[j].CharRef })
 	a.chatSnapshot.Store(&ChatSnapshot{Tick: tick, Players: players})
 }
 

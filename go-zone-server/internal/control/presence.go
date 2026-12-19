@@ -81,6 +81,36 @@ func VerifyPresence(p *Presence, key []byte) bool {
 	return hmac.Equal([]byte(want), []byte(p.Sig))
 }
 
+// PartystatusSigInput is the canonical string for the /party_status
+// QUERY (Nakama → zone, M6-2C-NIGHT-02 M). A distinct intent prefix so
+// a captured chat_peers query can never be replayed against this
+// endpoint or vice versa.
+func PartystatusSigInput(ts int64) string {
+	return "partystatus|" + strconv.FormatInt(ts, 10)
+}
+
+// SignPartystatus HMACs the status query with the shared ticket key.
+func SignPartystatus(ts int64, key []byte) string {
+	return hmacBase64(PartystatusSigInput(ts), key)
+}
+
+// VerifyPartystatus checks the query signature AND the ±60 s window.
+func VerifyPartystatus(ts int64, sig string, key []byte) bool {
+	if ts < time.Now().Unix()-60 || ts > time.Now().Unix()+60 {
+		return false
+	}
+	return hmac.Equal([]byte(SignPartystatus(ts, key)), []byte(sig))
+}
+
+// InstanceGen is this process's presence/status instance generation
+// (stamped once per process — a restart gets a greater one, so an old
+// process's late report is rejected wholesale).
+func (r *Reporter) InstanceGen() uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.presenceGen
+}
+
 // SignChatPeers / VerifyChatPeers sign and check the peer QUERY.
 func SignChatPeers(senderRef string, channel int, ts int64, key []byte) string {
 	return hmacBase64(ChatPeersSigInput(senderRef, channel, ts), key)

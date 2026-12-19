@@ -299,6 +299,40 @@ func main() {
 			}{snap.Tick, true, peers})
 			w.Write(out)
 		})
+		// M6-2C-NIGHT-02 M: the party status samples — reads ONLY the
+		// published tick snapshot (like /chat_peers), so the tick loop
+		// never waits on this handler. Authenticated with the shared
+		// ticket key under its own signed intent (partystatus|ts).
+		mux.HandleFunc("/party_status", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			var req struct {
+				TS  int64  `json:"ts"`
+				Sig string `json:"sig"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, "bad body", http.StatusBadRequest)
+				return
+			}
+			if !control.VerifyPartystatus(req.TS, req.Sig, []byte(*ticketKey)) {
+				http.Error(w, "bad signature", http.StatusForbidden)
+				return
+			}
+			gen := uint64(0)
+			if reporter != nil {
+				gen = reporter.InstanceGen() // stamped once per process
+			}
+			w.Header().Set("Content-Type", "application/json")
+			out, _ := json.Marshal(struct {
+				ZoneID  string              `json:"zone_id"`
+				Gen     uint64              `json:"gen"`
+				TS      int64               `json:"ts"`
+				Samples []game.MemberSample `json:"samples"`
+			}{ZoneID: *zoneID, Gen: gen, TS: req.TS, Samples: adapter.StatusSamples()})
+			w.Write(out)
+		})
 		mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
 			rep := metricsSet.Snapshot(time.Second / time.Duration(*tickRate))
 			fmt.Fprintf(w, "tickfire_zone_ticks %d\n", rep.Ticks)
