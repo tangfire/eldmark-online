@@ -99,43 +99,57 @@ nakama-server/internal/party/
 
 | 命令 | 语义 |
 | --- | --- |
-| `Invite(actor, target, InviteFacts, reqID)` | 发出邀请（限速→目标校验→建单） |
-| `Respond(actor, inviter, accept, RespondFacts, reqID)` | 接受/拒绝；**先消费邀请再校验**（同原版） |
-| `Leave(actor, reqID)` | 主动退队 |
-| `Kick(actor, target, reqID)` | 队长踢人（允许踢离线成员） |
-| `TransferLeader(actor, target, reqID)` | 队长转让 |
-| `OnZoneSwitch(actor)` | **no-op**：切区不离队（显式建模，返回 OK、零事件） |
+| `Invite(actor, target, InviteFacts, reqID)` | 发出邀请（清扫→限速→目标校验→建单） |
+| `Respond(actor, inviter, inviteID, accept, RespondFacts, reqID)` | 接受/拒绝**指定邀请**（按 InviteID 定位，M6-2C1A B）；**先消费邀请再校验**（同原版） |
+| `Leave(actor, expectParty, reqID)` | 主动退队；`expectParty≠0` 时绑定预期队伍（M6-2C1A A.3） |
+| `Kick(actor, target, expectParty, reqID)` | 队长踢人（允许踢离线成员；可绑定） |
+| `TransferLeader(actor, target, expectParty, reqID)` | 队长转让（可绑定） |
+| `OnZoneSwitch(actor)` | **no-op**：切区不离队（显式建模，返回 OK、零事件、不清扫） |
 | `OnChatDisconnect(actor)` | **no-op**：仅聊天断线不离队（同上） |
-| `OnOffline(actor, sessionGen, reqID)` | 真实离线：进宽限、占名额，返回 `Ticket`（含代次与到期时刻） |
-| `OnReconnect(actor, sessionGen, reqID)` | 重连：取消宽限，恢复 Active |
-| `ExpireOffline(ticket)` | **迟到的超时回调**：代次/状态不匹配即 `ErrStaleTicket`，绝不移除已重连角色 |
-| `Expire()` | 命令式清扫：过期邀请、宽限到期（按离队处理）、去重表与限速桶清理；返回待投递事件 |
-| `Snapshot(actor)` | 只读视图：队伍（ID/Revision/队长/资历序成员+在线态）+ 收到的未决邀请 |
+| `OnOffline(actor, sessionGen, reqID)` | 真实离线：进宽限、占名额，返回 `Ticket`（代次+队伍+席位+到期时刻） |
+| `OnReconnect(actor, sessionGen, reqID)` | 重连：先清扫本队到期席位，再取消宽限恢复 Active |
+| `ExpireOffline(ticket)` | **迟到的超时回调**：绑定校验（队伍/席位/代次/到期时刻）不匹配即 `ErrStaleTicket`，绝不移除已重连角色；**自身不做任何清扫** |
+| `Expire()` | 周期性兜底清扫：过期邀请、宽限到期（按离队处理）、去重表与限速桶；返回待投递事件 |
+| `Snapshot(actor)` | **纯读**（不产生事件）：队伍（ID/Revision/队长/资历序成员+在线态）+ 可见未决邀请（过期者从视图过滤） |
 | `Stats()` | 计数（建队/邀请/接受/拒绝/过期/踢出/限速/隐藏/离线/重连…） |
 
 错误码（枚举，逻辑不依赖文案）：`OK`、`ErrRateLimited`、`ErrTargetUnavailable`
 （不存在/敌对/离线/邀请者屏蔽目标——**同一码**）、`ErrSelfInvite`、
 `ErrInviterPartyFull`、`ErrTargetInOwnParty`、`ErrTargetInOtherParty`、
-`ErrAlreadyInvited`、`ErrTooManyPending`、`ErrNoInvitation`（无邀请/隐藏/屏蔽复检）、
-`ErrInviteStale`（原组队上下文失效/邀请者不存在）、`ErrAlreadyInParty`、
+`ErrAlreadyInvited`、`ErrTooManyPending`、`ErrNoInvitation`（无邀请/隐藏/屏蔽复检/
+ID 不匹配）、`ErrInviteStale`（原组队上下文失效/邀请者不存在）、`ErrAlreadyInParty`、
 `ErrPartyFull`、`ErrNotInParty`、`ErrNotLeader`、`ErrNotMember`、`ErrKickSelf`、
 `ErrAlreadyLeader`、`ErrAlreadyOffline`、`ErrAlreadyOnline`、`ErrStaleTicket`、
-`ErrNotDue`（回调早于到期）、`ErrRequestConflict`（同请求 ID 不同内容）。
+`ErrNotDue`（回调早于到期）、`ErrRequestConflict`（同请求 ID 不同内容）、
+`ErrStaleSession`（迟到的旧代次离线/重连——**零副作用**）、
+`ErrPartyMismatch`（绑定的 expectParty 已不是该角色的队伍）。
 
 **Invite 校验顺序**（对齐原版，超限不泄露目标状态）：
-去重 → 限速桶 → 目标存在/在世/同阵营（统一不可用）→ 自邀 → 邀请者队伍满 →
+**过期邀请清扫（前缀）** → 去重 → 限速桶 → 目标存在/在世/同阵营（统一不可用）→
+自邀 → 邀请者队伍满（**先清扫本队到期席位**——到期宽限不占名额）→
 目标已在队（区分“在你的队/在别的队”）→ 重复邀请 → 未决上限 → 建单（Hidden=
 目标屏蔽邀请者时静默：**邀请者仍收到 OK、零事件投递给目标**）。
 
 **Respond 校验顺序**（同原版的“先消费再校验”，失败的接受也消耗邀请；唯一
 不消费的出口是“邀请者不在世界”——一次瞬时的在场缺口不能毁掉邀请，D9）：
-去重 → 找到未决且非隐藏的邀请（否则 `ErrNoInvitation`）→ 拒绝分支
+去重 → **过期邀请清扫（前缀）** → 按 **inviteID** 定位（不存在/接收者或邀请人
+不符/隐藏 → `ErrNoInvitation`，静默）→ 拒绝分支
 （消费 + `InviteCancelled(Declined)` 给邀请者 + OK）→ 邀请者角色不存在
 （消费 + `ErrInviteStale`）→ 邀请者不在世界（**不消费** + `ErrNoInvitation`）
-→ **消费** → 双向屏蔽复检（命中=消费后 `ErrNoInvitation`，静默）→
-接受者已在队 → 同阵营 → **Ctx 校验** → 容量 → 执行。
+→ **消费** → **清扫接受者本队到期席位** → 双向屏蔽复检（命中=消费后
+`ErrNoInvitation`，静默）→ 接受者已在队 → 同阵营 → **清扫邀请者本队到期席位**
+→ **Ctx 校验**（清扫后重读）→ 容量 → 执行。
 拒绝的事件只发给邀请者（接受者自己的提示框由接入层在 RPC 返回时本地关闭，
 不发回声事件）。
+
+**迟到命令的三重防线**（M6-2C1A）：
+1. **邀请身份**：Respond 必须携带 `InviteID`（且入幂等指纹）——过期/撤销/换队
+   后重建的同对邀请拥有新 ID，旧点击（即使从未到达）无权触碰它；
+2. **队伍绑定**：Leave/Kick/TransferLeader 可携带 `expectParty`——解散重建后
+   旧命令返回 `ErrPartyMismatch`，零副作用；
+3. **会话代次与票据**：旧代次的 OnOffline/OnReconnect 返回 `ErrStaleSession`
+   （零状态/事件/版本/计数变化）；`Ticket` 绑定 `CharRef+PartyID+SeatID+DueAt`
+   四元组，代次被复用（踢出再入队、跨队同代次）也无法提前移除新席位。
 
 ### 3.4 事件（结构化，核心零文案）
 
@@ -165,9 +179,27 @@ Reason, Recipients []CharRef}` —— 每条事件标明**接收角色、队伍 
 `Clock interface { Now() time.Time }`，构造时注入（默认真实时钟）。单测注入假时钟
 并 `Advance`，**不 sleep**。语义：邀请在 `now >= ExpiresAt`（创建+60s）时过期
 （恰好60 秒即过期，59.999 秒仍在）；离线席位在 `now >= OfflineSince+300s` 时按
-离队处理（299 秒重连存活、300 秒到期）。两条过期路径：
-`Expire()` 周期扫描（接入层一个 ticker 驱动整个 Manager）与
-`ExpireOffline(ticket)` 迟到回调（代次校验，见 §4）。
+离队处理（299 秒重连存活、300 秒到期）。
+
+**业务截止时间与清扫解耦**（M6-2C1A A——截止时间不依赖 `Expire` 是否准时）：
+
+- 每条命令在自己持锁期间读取一次 `Clock.Now`，先执行**惰性清扫**再做业务判断：
+  过期邀请按创建序**前缀**清扫（O(过期数)，依赖单调时钟）；容量/名册相关命令
+  额外清扫**所触碰队伍**的到期席位（O(≤5)）。因此过期邀请不能被接受/拒绝、
+  不能阻塞重新邀请、不占未决名额；到期席位不能复活、不占名额、不阻碍继任。
+- **清扫事件必须投递**：惰性清扫产生的 `InviteCancelled(Expired)`、
+  `MemberLeft(OfflineExpired)`、继任与解散事件全部挂到该命令的 `Result.Events`，
+  **即使命令本身被拒绝也照常返回**（`failWith`）——调用方对失败结果同样要投递
+  事件，恰好一次（后续 `Expire` 找不到已清对象，不会重复）。
+- **幂等窗口同理**：`replay` 在读表时就按 `RequestIDTTL` 判龄，过期即删即失效
+  ——未清扫也不重放；窗口内的重放返回原回执、**零新增事件**，绝不复活过期业务。
+- **`Snapshot` 是纯读**：不改状态、不产生事件（无可吞之物）；过期邀请从视图
+  过滤（与 Respond/Invite 所见一致），**已到期但尚未被清扫的席位仍显示为离线
+  成员**，直到下一条命令或 `Expire()` 清扫——名册对客户端是“与下一次清扫最终
+  一致”。两条过期路径因此等价：`命令先 vs Expire 先` 终态、计数、事件多重集
+  完全一致（有专门的双顺序边界测试）。
+- 复杂度记录：每条命令 O(过期邀请前缀 + 所触队伍 ≤5)，不做全表扫描；
+  `Expire()` 仍是全量兜底（按队伍 ID 升序，确定性）。
 
 ### 3.6 快照只读性
 
@@ -187,12 +219,19 @@ Reason, Recipients []CharRef}` —— 每条事件标明**接收角色、队伍 
   （账号屏蔽批量读，复用聊天的 `ReadSocialBatch` 模式）、在场表（`chatPresenceOf`
   模式）与角色存储（存在性/阵营）在**每次调用前即时**取数并填入 `Facts`；
   文档在 §7 标注该职责。核心只消费事实，不判断事实的新鲜度（调用者责任）。
-- **零常驻 goroutine**：不为邀请/离线起定时器；全部过期走 `Expire()` 扫描与
-  `ExpireOffline` 回调（调用方持有 ticket，可选）。
-- **会话代次**：`OnOffline(actor, gen)` 记录当时的 `SessionGen` 并返回
-  `Ticket{CharRef, Gen, DueAt}`；`OnReconnect` 提当代次并恢复 Active；
-  迟到的 `ExpireOffline(ticket)` 在“已重连 / 代次已推进 / 已移除”时返回
-  `ErrStaleTicket` **不产生任何变更**——旧超时回调永远无法移除已重新上线的角色。
+- **零常驻 goroutine**：不为邀请/离线起定时器；全部过期走命令内惰性清扫、
+  `Expire()` 兜底扫描与 `ExpireOffline` 回调（调用方持有 ticket，可选）。
+- **会话代次与票据绑定**（M6-2C1A C）：代次是**可信会话来源**（Nakama session）
+  提供的单调事实，客户端自报数字不作权威。`OnOffline` 记录代次并返回
+  `Ticket{CharRef, Gen, PartyID, SeatID, DueAt}`——`SeatID` 是 Manager 内
+  **每次离线唯一**的席位标识；`ExpireOffline` 在锁内核对“角色仍在该队、
+  仍离线、票据四元组与当前席位完全一致、实际离线起点+300s 等于票据到期”，
+  任一不符即 `ErrStaleTicket` **零变更**——代次被复用（踢出再入队、不同队伍
+  同代次）也无法提前移除新席位。迟到的旧代次 OnOffline/OnReconnect 返回
+  `ErrStaleSession`（零状态/事件/版本/计数变化）；**同代次重复消息幂等**
+  （AlreadyOffline/AlreadyOnline 专码、零变更）；**新代次即使成员已 Active
+  也推进绑定**（返回 `AlreadyOnline` 但代次前移，之后旧代次的离线通知即失效）。
+  新成员入队时代次为 0（未绑定），首次 OnOffline/OnReconnect 完成绑定。
 - **不变量检查**：`checkInvariants()`（仅测试用）在每个用例收尾校验：
   队伍 2..5 人、队长在名单内、资历序递增、`partyByMember` 与名单双向一致、
   同一 CharRef 至多一队、未决邀请的 (邀请者,目标) 对唯一、在队者不持有未决邀请、
@@ -240,6 +279,20 @@ Reason, Recipients []CharRef}` —— 每条事件标明**接收角色、队伍 
    会话取 CharRef → **调用前**解析 `Facts`（社交存储批量读屏蔽、在场表判在世、
    角色存储判存在与阵营——全部在临界区外）→ 调 `Manager` → 把 `Result.Events`
    在解锁后编码成 `0x4D/0x4E` 推送、按错误码渲染系统行文案。
+   **注意**：调用方对**失败结果同样要投递 `Result.Events`**（惰性清扫事件），
+   不能只在 `Code==OK` 时投递（M6-2C1A A）。
+   **invite_id 端到端传递**（M6-2C1A B）：
+   - 服务端 → 客户端：`EventInviteCreated` 与 `InviteSnapshot.ID` 携带
+     `invite_id`；`PARTY_INVITATION` 线格式必须含该字段（大整数走 JSON
+     字符串或整型字段，避免浮点精度丢失）。
+   - 客户端 → 服务端：`party_respond` 请求体必带 `invite_id`（接受与拒绝都带）
+     ——UI 的“接受/拒绝”按钮关闭的是**它弹出的那张邀请卡**，卡片上保存
+     `invite_id`，提交时原样回传；服务端按 ID 定位，旧卡片（过期/已撤销/
+     被新邀请替代）一律 `ErrNoInvitation`。
+   - 队伍操作同理：`party_leave/kick/leader` 建议携带客户端当前显示的
+     `party_id`（服务端 `expectParty` 绑定），旧窗口的迟到按钮返回
+     `ErrPartyMismatch`；`PartyID`+`Revision` 用于推送判旧，单靠显示名或
+     发送者无法识别一次邀请/一次成员关系。
 2. **过期驱动**：runtime 挂一个 1s ticker 调 `Expire()`，事件批量投递；
    `OnOffline/OnReconnect` 由会话断开/重连钩子调用（区分聊天断线与真实离线：
    聊天 socket 断 → `OnChatDisconnect`；Zone 会话消失 → `OnOffline`）。
@@ -259,15 +312,49 @@ Reason, Recipients []CharRef}` —— 每条事件标明**接收角色、队伍 
 ```bash
 gofmt -l internal/party                      # 输出为空 = 格式干净
 go vet ./internal/party                      # 通过
-go test -count=1 ./internal/party            # ok ...0.447s，35 个用例全过
-go test -count=1 ./...                       # api 无测试；主包 ok 3.031s；internal/party ok
+go test -count=1 ./internal/party            # ok ...0.4s，49 个顶层用例全过
+go test -count=1 -run '^TestReview' -v ./internal/party   #14 个时序用例全过
+go test -count=50 -run '^TestReview' ./internal/party     # 关键时序 ×50 重跑 ok
+go test -count=1 ./...                       # api 无测试；主包 ok ~3s；internal/party ok
 go test -race -count=1 ./internal/party      # 本机 CGO_ENABLED=0、无 gcc → 用既有
                                              # golang:1.23 镜像的一次性 docker run
                                              # --rm（未启动/重启任何服务）
                                              # → ok ...1.040s，0 DATA RACE
 ```
 
-**35 =29 功能 +6 并发**（`manager_test.go` / `concurrent_test.go`）：
+**49 = 原35（29 功能 +6 并发）+ M6-2C.1a 新增14（`timing_regression_test.go`）**：
+
+**M6-2C.1a 时序套件（`TestReview*`）**——附录5个反例先在 dac759c 基线上
+复现失败（证据 `test-results/m6-2c-night/run01/timing-repro-before.txt`），
+修复后转绿并扩展：
+1. `AcceptAtDeadline`：60 秒整拒绝建队 + 过期事件随失败结果投递 + 再扫不重复
+   （`Expired=1`）；
+2. `ReconnectAtDeadline`：300 秒整不复活、按离队处理；
+3. `LateDisconnect`：旧代次迟到离线零副作用，重连者不被移除；
+4. `OldResponse`：旧 invite_id 的迟到点击拒绝且不碰新邀请，新 ID 正常接受，
+   不存在的 ID 也拒绝；
+5. `ReusedGenerationAfterRejoin`：旧队伍票据不提前移除新席位（原反例提前
+   202 秒）；
+6. `InviteDeadlineSweepOrders`：邀请截止 −1ns/到点/+1ns ×（命令先/Expire 先）
+   双顺序，终态、计数、事件完全等价且恰好投递一次；
+7. `SeatDeadlineSweepOrders`：席位截止同样双顺序矩阵（299.999s 存活、
+   恰好300s 移除+解散各一次）；
+8. `DedupTTLWithoutSweep`：窗口内重放零事件、恰好 TTL 仍重放、过期未清扫
+   也失效（与清扫后等价——都重执行得 `ErrNoInvitation`）；
+9. `DueSeatFreesCapacity`：到期席位不占名额——满队里到期者被清、邀请成功、
+   事件随邀请返回；
+10. `DueCaptainSuccessionOnRosterCommand`：到期队长不阻碍继任——下一条名册
+    命令清扫并继任、恰好一次事件；
+11. `BoundRosterCommands`：expectParty 绑定——错绑三次零副作用、正绑可用、
+    解散重建后旧绑定 `ErrPartyMismatch` 不碰新队；
+12. `SessionGenerationRules`：旧代次离线/重连零副作用、同代次重复幂等、
+    新代次在 Active 时推进绑定（可观测：旧代次随后即 StaleSession）；
+13. `ConcurrentAcceptAtDeadline`：到点双接受50 轮——双双拒绝、过期事件
+    恰好1、名额恰好释放1；
+14. `ConcurrentReconnectAtDeadline`：重连 vs Expire 到点竞争50 轮——两种
+    串行化都恰好1 次移除+1 次解散、绝不复活。
+
+**原35 个用例保持全部断言**（覆盖清单不变）：
 
 - **生命周期与边界**：正常邀请/接受/拒绝、恰好60 秒过期（59.999s 未过期、
   60.000s 过期）、隐藏邀请（到期只通知邀请者）、限速（突发3、第4次拒、
