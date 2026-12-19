@@ -22,20 +22,20 @@
   ],
   "grants": [
     {
-      "grant_id": "kill:inst-golden#3#0:1430:c_gold_alice",
+      "grant_id": "kill:inst-golden#3#0:1430:cr_alice",
       "character_id": "c_gold_alice",
       "user_id": "u_gold_alice",
       "xp": 40,
       "gold": 2,
-      "sig": "HE_QKq7LriBtF2KjzC6AUR5Bb3ToTYkalEFwYnz__gI"
+      "sig": "P4N-lfUXBPdtJXKXGSo7mcKJsqF4LW5_nkQ7cU6tVpg"
     },
     {
-      "grant_id": "kill:inst-golden#3#0:1430:c_gold_bob",
+      "grant_id": "kill:inst-golden#3#0:1430:cr_bob",
       "character_id": "c_gold_bob",
       "user_id": "u_gold_bob",
       "xp": 40,
       "gold": 2,
-      "sig": "vx8uGEiqCo1wc-agelNekHgMaDkCfs_CfboxObz9mIE"
+      "sig": "TDVosYqZmtD6Cx2m8Svd5y0mbksDVCGfmUzaP5mtnwQ"
     }
   ],
   "quest_event": {

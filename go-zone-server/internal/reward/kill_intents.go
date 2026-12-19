@@ -57,9 +57,14 @@ func KillEventID(npcLife string, tick uint64) string {
 	return "kill:" + npcLife + ":" + strconv.FormatUint(tick, 10)
 }
 
-// GrantIDFor is the per-recipient idempotency key of one kill.
-func GrantIDFor(eventID, characterID string) string {
-	return eventID + ":" + characterID
+// GrantIDFor is the per-recipient idempotency key of one kill, keyed by
+// the GLOBAL CharRef (M6-2C-NIGHT-02 H6): two accounts may legitimately
+// share one legacy CharacterID, so the storage record identity
+// (UserID, CharacterID) — never a bare CharacterID — must not merge
+// payees, and each CharRef gets its own key. CharRef is globally unique
+// and stable (M6-2A), which the legacy key is not.
+func GrantIDFor(eventID, charRef string) string {
+	return eventID + ":" + charRef
 }
 
 // KillIntentSet is the zone → Nakama payload of one kill, and the shape
@@ -77,24 +82,45 @@ type KillIntentSet struct {
 }
 
 // BuildKillIntents validates the frozen list and signs everything with
-// the shared zone key. Order is preserved; duplicate recipients and
-// unknown identities are errors (a frozen list must be exact).
+// the shared zone key. Order is preserved and the identity rules are
+// explicit (M6-2C-NIGHT-02 H6):
+//   - a missing CharRef or a missing legacy (UserID, CharacterID) is an
+//     unknown-mapping error — never a silent skip;
+//   - the same CharRef twice is a duplicate recipient;
+//   - two DIFFERENT CharRefs pointing at ONE storage record (same user +
+//     character) is an error — one record cannot be paid twice under one
+//     kill;
+//   - two accounts sharing ONE legacy CharacterID (different users) are
+//     DISTINCT payees and must both be paid — dedup never uses a bare
+//     CharacterID.
 func BuildKillIntents(npcLife, npcName string, tick uint64,
 	members []KillMember, key []byte) (KillIntentSet, error) {
 	var set KillIntentSet
 	if len(members) == 0 {
 		return set, ErrNoRecipients
 	}
-	seen := make(map[string]bool, len(members))
+	seenRef := make(map[string]bool, len(members))
+	seenRecord := make(map[[2]string]string, len(members)) // record → first ref
 	for _, m := range members {
+		if m.CharRef == "" {
+			return KillIntentSet{}, fmt.Errorf("%w: missing char ref (user=%q character=%q)",
+				ErrUnknownIdentity, m.UserID, m.CharacterID)
+		}
 		if m.UserID == "" || m.CharacterID == "" {
 			return KillIntentSet{}, fmt.Errorf("%w: char=%q user=%q character=%q",
 				ErrUnknownIdentity, m.CharRef, m.UserID, m.CharacterID)
 		}
-		if seen[m.CharacterID] {
-			return KillIntentSet{}, fmt.Errorf("kill reward: duplicate recipient character %q", m.CharacterID)
+		if seenRef[m.CharRef] {
+			return KillIntentSet{}, fmt.Errorf("kill reward: duplicate recipient ref %q", m.CharRef)
 		}
-		seen[m.CharacterID] = true
+		record := [2]string{m.UserID, m.CharacterID}
+		if first, dup := seenRecord[record]; dup {
+			return KillIntentSet{}, fmt.Errorf(
+				"kill reward: recipients %q and %q map to one storage record (%s/%s)",
+				first, m.CharRef, m.UserID, m.CharacterID)
+		}
+		seenRef[m.CharRef] = true
+		seenRecord[record] = m.CharRef
 	}
 
 	set.Version = 1
@@ -105,7 +131,7 @@ func BuildKillIntents(npcLife, npcName string, tick uint64,
 	subjects := make([]EventSubject, len(members))
 	for i, m := range members {
 		g := Grant{
-			GrantID:     GrantIDFor(set.EventID, m.CharacterID),
+			GrantID:     GrantIDFor(set.EventID, m.CharRef),
 			CharacterID: m.CharacterID,
 			UserID:      m.UserID,
 			XP:          m.XP,

@@ -30,17 +30,32 @@ func TestBuildKillIntentsErrors(t *testing.T) {
 	if _, err := BuildKillIntents("z#1#0", "Bandit", 10, nil, key); err != ErrNoRecipients {
 		t.Fatalf("empty list: err = %v, want ErrNoRecipients", err)
 	}
-	bad := []KillMember{{CharRef: "cr_a", UserID: "", CharacterID: "c1", XP: 40}}
-	if _, err := BuildKillIntents("z#1#0", "Bandit", 10, bad, key); err == nil {
-		t.Fatal("unknown identity must be an explicit error")
+	noUser := []KillMember{{CharRef: "cr_a", UserID: "", CharacterID: "c1", XP: 40}}
+	if _, err := BuildKillIntents("z#1#0", "Bandit", 10, noUser, key); err == nil {
+		t.Fatal("a missing legacy identity must be an explicit error")
 	}
-	good := []KillMember{
-		{CharRef: "cr_a", UserID: "u1", CharacterID: "c1", XP: 40, Gold: 2},
-		{CharRef: "cr_b", UserID: "u2", CharacterID: "c1", XP: 40, Gold: 2}, // dup char
+	noRef := []KillMember{{CharRef: "", UserID: "u1", CharacterID: "c1", XP: 40}}
+	if _, err := BuildKillIntents("z#1#0", "Bandit", 10, noRef, key); err == nil {
+		t.Fatal("a missing char ref must be an explicit error")
 	}
-	if _, err := BuildKillIntents("z#1#0", "Bandit", 10, good, key); err == nil {
-		t.Fatal("a duplicate recipient must be rejected")
+	// the SAME ref twice is a duplicate recipient
+	sameRef := []KillMember{
+		{CharRef: "cr_a", UserID: "u1", CharacterID: "c1", XP: 40},
+		{CharRef: "cr_a", UserID: "u1", CharacterID: "c1", XP: 40},
 	}
+	if _, err := BuildKillIntents("z#1#0", "Bandit", 10, sameRef, key); err == nil {
+		t.Fatal("a duplicated char ref must be rejected")
+	}
+	// two DIFFERENT refs pointing at ONE storage record would pay it twice
+	sameRecord := []KillMember{
+		{CharRef: "cr_a", UserID: "u1", CharacterID: "c1", XP: 40},
+		{CharRef: "cr_b", UserID: "u1", CharacterID: "c1", XP: 40},
+	}
+	if _, err := BuildKillIntents("z#1#0", "Bandit", 10, sameRecord, key); err == nil {
+		t.Fatal("two refs sharing one storage record must be rejected")
+	}
+	// two accounts sharing one legacy CharacterID are DISTINCT payees
+	// (H6 — see TestReviewDistinctAccountsSameLegacyKey)
 }
 
 func TestBuildKillIntentsSignsAndOrders(t *testing.T) {
@@ -63,8 +78,13 @@ func TestBuildKillIntentsSignsAndOrders(t *testing.T) {
 	if set.Grants[0].CharacterID != "c1" || set.Grants[1].CharacterID != "c2" {
 		t.Fatalf("grant order drifted: %+v", set.Grants)
 	}
-	if set.Grants[0].GrantID != set.EventID+":c1" {
+	// the per-recipient idempotency key is the GLOBAL CharRef: two
+	// accounts with one legacy CharacterID must never collide on it
+	if set.Grants[0].GrantID != set.EventID+":cr_a" {
 		t.Fatalf("grant id = %q", set.Grants[0].GrantID)
+	}
+	if set.Grants[1].GrantID != set.EventID+":cr_b" {
+		t.Fatalf("grant id = %q", set.Grants[1].GrantID)
 	}
 	for _, g := range set.Grants {
 		want := Sign(Grant{
