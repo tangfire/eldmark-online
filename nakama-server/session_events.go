@@ -115,14 +115,24 @@ func eventSessionStartFunc(nk runtime.NakamaModule) func(context.Context, runtim
 				cancel()
 				continue
 			}
-
-			// Force disconnect the socket for the user's other game client.
-			if err := nk.SessionDisconnect(ctx2, presence.GetSessionId()); err != nil {
-				logger.WithField("err", err).Error("nk.SessionDisconnect error.")
-				cancel()
-				continue
-			}
 			cancel()
+
+			// Force disconnect the socket for the user's other game
+			// client. M6-2B.1 §2.2: the queued NOTICE must hit the wire
+			// BEFORE the close — Close() cancels the outgoing queue, so
+			// disconnecting in the same tick can drop the notice and the
+			// old device would misread the close as a transient fault
+			// (and reconnect, fighting the new device). A short grace
+			// lets the notice flush; the hook itself must not block the
+			// NEW session's start.
+			go func(sid string) {
+				time.Sleep(250 * time.Millisecond)
+				gctx, gcancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer gcancel()
+				if err := nk.SessionDisconnect(gctx, sid); err != nil {
+					logger.WithField("err", err).Error("nk.SessionDisconnect error.")
+				}
+			}(presence.GetSessionId())
 		}
 	}
 }
