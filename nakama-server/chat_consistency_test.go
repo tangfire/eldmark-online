@@ -204,19 +204,23 @@ func TestChatPresenceLateReportFromOldZoneCannotStealBack(t *testing.T) {
 	resetChatPresence(t)
 	now := time.Now().Unix()
 
-	// Zone A's roster carries the character (ts=99).
-	upsertChatPresence("vado_gris_a", "127.0.0.1:24701", []string{"cr_P"}, now-1)
+	// Zone A's roster carries the character (gen1 seq1).
+	upsertChatPresence("vado_gris_a", "127.0.0.1:24701", []string{"cr_P"}, now-1, 1, 1)
 	if rec := chatPresenceOf("cr_P"); rec == nil || rec.ZoneID != "vado_gris_a" {
 		t.Fatalf("seed: %+v", rec)
 	}
-	// Zone B has taken the character over (ts=100).
-	upsertChatPresence("vado_gris_b", "127.0.0.1:24703", []string{"cr_P"}, now)
+	// Zone B has taken the character over (join_zone issued B's ticket
+	// — the authorization — then B's roster claims him, gen1 seq1).
+	markChatCharAuth("cr_P", "vado_gris_b")
+	upsertChatPresence("vado_gris_b", "127.0.0.1:24703", []string{"cr_P"}, now, 1, 1)
 	if rec := chatPresenceOf("cr_P"); rec == nil || rec.ZoneID != "vado_gris_b" {
 		t.Fatalf("takeover: %+v", rec)
 	}
 	// Zone A's STALE report built at the same second arrives late and
-	// still contains the character: the committed new zone must stick.
-	upsertChatPresence("vado_gris_a", "127.0.0.1:24701", []string{"cr_P"}, now)
+	// still contains the character: the committed new zone must stick
+	// (A's own sequence advances, but the takeover needs B's
+	// authorization — A no longer holds it).
+	upsertChatPresence("vado_gris_a", "127.0.0.1:24701", []string{"cr_P"}, now, 1, 2)
 	rec := chatPresenceOf("cr_P")
 	if rec == nil || rec.ZoneID != "vado_gris_b" {
 		t.Fatalf("late report from the old zone stole the record back: %+v", rec)
@@ -227,14 +231,19 @@ func TestChatPresenceStaleEmptyRosterCannotDelete(t *testing.T) {
 	resetChatPresence(t)
 	now := time.Now().Unix()
 
-	// Zone B's fresh roster carries the character (ts=101).
-	upsertChatPresence("vado_gris_b", "127.0.0.1:24703", []string{"cr_P"}, now+1)
+	// Zone B's fresh roster carries the character (gen1 seq2 — the
+	// report AFTER the empty one in send order).
+	upsertChatPresence("vado_gris_b", "127.0.0.1:24703", []string{"cr_P"}, now+1, 1, 2)
 	if rec := chatPresenceOf("cr_P"); rec == nil || rec.ZoneID != "vado_gris_b" {
 		t.Fatalf("seed: %+v", rec)
 	}
-	// Zone B's OLD empty roster (ts=98) arrives out of order: it must
-	// neither delete, add nor renew anything.
-	upsertChatPresence("vado_gris_b", "127.0.0.1:24703", []string{}, now-2)
+	// Zone B's OLD empty roster (sent first, seq1) arrives OUT OF
+	// ORDER: rejected as a whole — it must neither delete, add nor
+	// renew anything.
+	stale := upsertChatPresence("vado_gris_b", "127.0.0.1:24703", []string{}, now-2, 1, 1)
+	if stale {
+		t.Fatal("stale out-of-order empty roster must be rejected")
+	}
 	rec := chatPresenceOf("cr_P")
 	if rec == nil || rec.ZoneID != "vado_gris_b" {
 		t.Fatalf("stale empty roster deleted the fresh record: %+v", rec)
@@ -250,14 +259,15 @@ func TestChatWhisperRefusedWhenTargetLeftTheWorld(t *testing.T) {
 		})
 		// Boris is in-world in zone B (his socket stays bound).
 		upsertChatPresence("vado_gris_b", "127.0.0.1:24703",
-			[]string{f.boris.CharRef}, time.Now().Unix())
+			[]string{f.boris.CharRef}, time.Now().Unix(), 1, 1)
 		if chatPresenceOf(f.boris.CharRef) == nil {
 			t.Fatal("seed: Boris not in world")
 		}
-		// His zone reports the EMPTY roster: he left the world; the
-		// chat socket (bound in the fixture) is still connected.
+		// His zone reports the EMPTY roster (a NEWER sequence — the
+		// legitimate leave): he left the world; the chat socket (bound
+		// in the fixture) is still connected.
 		upsertChatPresence("vado_gris_b", "127.0.0.1:24703",
-			[]string{}, time.Now().Unix()+10)
+			[]string{}, time.Now().Unix()+10, 1, 2)
 		if chatPresenceOf(f.boris.CharRef) != nil {
 			t.Fatal("seed: Boris should be out of world")
 		}
@@ -424,6 +434,7 @@ func upsertPresenceIn(f *chatSendFixture, ref, sid string) bool {
 	if ref != f.ana.CharRef {
 		roster = append(roster, ref)
 	}
-	upsertChatPresence("vado_gris_a", f.zoneAddr, roster, time.Now().Unix())
+	// seq2: the fixture already claimed this zone at seq1 (Ana).
+	upsertChatPresence("vado_gris_a", f.zoneAddr, roster, time.Now().Unix(), 1, 2)
 	return chatPresenceOf(ref) != nil
 }

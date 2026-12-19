@@ -253,6 +253,12 @@ func rpcJoinZone(cfg zoneConfig, reg *zoneRegistry, io storageIO) nakamaRpcFunc 
 			logger.Error("join_zone sign: %v", err)
 			return "", errInternalError
 		}
+		// M6-2B.1 §2.2: the issued ticket RESERVES the character for
+		// this zone (the intent). The routing itself only moves when
+		// this zone's roster first claims the character — the formal
+		// takeover — but the reservation already stops the previous
+		// zone's late rosters from stealing the record back.
+		markChatCharAuth(st.CharRef, zoneID)
 
 		resp, err := json.Marshal(joinZoneResponse{
 			ZoneID:          zoneID,

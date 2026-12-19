@@ -85,29 +85,108 @@ type chatPresenceRecord struct {
 	UpdatedAt int64     // the reporter's timestamp (stale-report ordering)
 }
 
+// chatZoneInst is one zone's CONFIRMED instance state: the greatest
+// instance generation seen (a restarted process has a greater one, an
+// old zombie a smaller one) and the last applied roster sequence within
+// it. Reports are rejected as a WHOLE before any record is touched.
+type chatZoneInst struct {
+	gen uint64
+	seq uint64
+}
+
+// chatCharAuthEntry is the control plane's authorization for a
+// character: the zone join_zone issued the character's latest ticket to
+// (the intent). The formal takeover happens when THAT zone's roster
+// first claims the character — a ticket alone never moves routing
+// (签票 ≠ 已入区), but it does reserve the claim against stale reports
+// from the previous zone.
+type chatCharAuthEntry struct {
+	zone string
+	at   time.Time
+}
+
 var (
 	chatPresenceMu sync.RWMutex
 	chatPresence   = map[string]*chatPresenceRecord{}
+	chatZoneInsts  = map[string]chatZoneInst{}
+	chatCharAuth   = map[string]chatCharAuthEntry{}
 )
 
-// upsertChatPresence applies one zone's full roster: its own characters
-// are (re)written — a report from a DIFFERENT zone only wins with a
-// newer timestamp — and characters that still belong to the reporter's
-// zone but vanished from its roster are dropped (a late leave from an
-// old zone can only ever remove its OWN zone's records: the record's
-// zone must match the reporter for a deletion to apply).
-func upsertChatPresence(zoneID, queryAddr string, refs []string, ts int64) {
+// markChatCharAuth records the zone a character was issued to
+// (join_zone — the switch intent). Called outside the tick path.
+func markChatCharAuth(charRef, zoneID string) {
+	if charRef == "" || zoneID == "" {
+		return
+	}
+	chatPresenceMu.Lock()
+	chatCharAuth[charRef] = chatCharAuthEntry{zone: zoneID, at: time.Now()}
+	chatPresenceMu.Unlock()
+}
+
+// upsertChatPresence applies one zone's full roster under the M6-2B.1
+// §2.2 ordering rules. Returns false when the WHOLE report was rejected
+// (old instance, duplicate or out-of-order sequence) — a stale report
+// then neither adds, deletes nor renews anything.
+//
+//   - instance gate: gen < confirmed → reject (old process); gen ==
+//     confirmed && seq <= applied → reject (duplicate/reordered/late —
+//     including stale EMPTY rosters); a greater gen opens a fresh
+//     sequence space (process restart).
+//   - ownership: the current owner renews its own characters; a claim
+//     on an absent record is free unless a pending join_zone reserves
+//     it for another zone; taking a LIVE record from another zone
+//     requires that zone to be the authorized one (the formal
+//     takeover) — the previous zone's late report can never steal back.
+//   - deletions only remove the reporter's own records, only from an
+//     accepted report.
+func upsertChatPresence(zoneID, queryAddr string, refs []string, ts int64, gen, seq uint64) bool {
 	now := time.Now()
 	chatPresenceMu.Lock()
 	defer chatPresenceMu.Unlock()
+
+	inst := chatZoneInsts[zoneID]
+	if gen < inst.gen {
+		return false // old instance: its late reports are stale
+	}
+	if gen == inst.gen && seq <= inst.seq {
+		return false // duplicate / out-of-order / replayed (empty included)
+	}
+	if gen > inst.gen {
+		inst = chatZoneInst{gen: gen, seq: 0} // new instance, fresh sequence space
+	}
+	inst.seq = seq
+	chatZoneInsts[zoneID] = inst
+
 	seen := make(map[string]bool, len(refs))
 	for _, ref := range refs {
-		seen[ref] = true
 		if ref == "" {
 			continue
 		}
+		seen[ref] = true
 		rec := chatPresence[ref]
-		if rec == nil || rec.ZoneID == zoneID || ts >= rec.UpdatedAt {
+		switch {
+		case rec == nil:
+			// First claim — a pending join_zone for ANOTHER zone
+			// reserves the character (the previous zone's stale roster
+			// must not re-seed an expired record mid-switch).
+			if a, ok := chatCharAuth[ref]; ok && a.zone != zoneID {
+				continue
+			}
+			chatPresence[ref] = &chatPresenceRecord{
+				ZoneID: zoneID, QueryAddr: queryAddr,
+				Renewed: now, UpdatedAt: ts,
+			}
+			chatCharAuth[ref] = chatCharAuthEntry{zone: zoneID, at: now}
+		case rec.ZoneID == zoneID:
+			rec.QueryAddr = queryAddr
+			rec.Renewed = now
+			rec.UpdatedAt = ts
+		default:
+			// Live record owned by another zone: only the authorized
+			// zone (join_zone intent) may take it over.
+			if a, ok := chatCharAuth[ref]; !ok || a.zone != zoneID {
+				continue
+			}
 			chatPresence[ref] = &chatPresenceRecord{
 				ZoneID: zoneID, QueryAddr: queryAddr,
 				Renewed: now, UpdatedAt: ts,
@@ -119,6 +198,7 @@ func upsertChatPresence(zoneID, queryAddr string, refs []string, ts int64) {
 			delete(chatPresence, ref)
 		}
 	}
+	return true
 }
 
 // chatPresenceOf returns the FRESH in-world record for a character
@@ -147,6 +227,14 @@ func startChatPresenceSweeper(ctx context.Context) {
 				for ref, rec := range chatPresence {
 					if time.Since(rec.Renewed) > chatPresenceTTL {
 						delete(chatPresence, ref)
+					}
+				}
+				// An authorization with no live record and no recent
+				// join is a leftover (the character left long ago):
+				// drop it so the map stays bounded.
+				for ref, a := range chatCharAuth {
+					if _, live := chatPresence[ref]; !live && time.Since(a.at) > chatPresenceTTL {
+						delete(chatCharAuth, ref)
 					}
 				}
 				chatPresenceMu.Unlock()
@@ -232,29 +320,35 @@ func chatBindSession(nk chatStreamIO, userID, sessionID, charRef string) error {
 // --- RPC payloads ---------------------------------------------------------------
 
 // chatPresencePayload mirrors control.Presence (zone → Nakama); the
-// canonical HMAC is pinned by golden vectors in BOTH repos.
+// canonical HMAC is pinned by golden vectors in BOTH repos. Gen is the
+// zone process instance, Seq the monotonic roster sequence within it —
+// the report ordering M6-2B.1 §2.2 needs (ts alone cannot order two
+// switches inside the same second).
 type chatPresencePayload struct {
 	ZoneID    string   `json:"zone_id"`
 	QueryAddr string   `json:"query_addr"`
 	CharRefs  []string `json:"char_refs"`
 	TS        int64    `json:"ts"`
+	Gen       uint64   `json:"gen"`
+	Seq       uint64   `json:"seq"`
 	Sig       string   `json:"sig"`
 }
 
 // VerifyChatPresence mirrors control.VerifyPresence (constant-time HMAC
 // over the shared canonical). The ±60 s window is checked by the caller.
 func VerifyChatPresence(p *chatPresencePayload, key []byte) bool {
-	want := SignChatPresence(p.ZoneID, p.QueryAddr, p.CharRefs, p.TS, key)
+	want := SignChatPresence(p.ZoneID, p.QueryAddr, p.CharRefs, p.TS, p.Gen, p.Seq, key)
 	return hmacEqual(want, p.Sig)
 }
 
 // SignChatPresence is the zone-side SignPresence twin — SAME canonical,
 // golden-pinned against go-zone-server/internal/control/presence.go.
-func SignChatPresence(zoneID, queryAddr string, refs []string, ts int64, key []byte) string {
+func SignChatPresence(zoneID, queryAddr string, refs []string, ts int64, gen, seq uint64, key []byte) string {
 	sorted := append([]string(nil), refs...)
 	sort.Strings(sorted)
 	input := "chatpresence|" + zoneID + "|" + queryAddr + "|" +
-		strconvFormatInt(ts) + "|" + strings.Join(sorted, ",")
+		strconvFormatInt(ts) + "|" + strconv.FormatUint(gen, 10) + "|" +
+		strconv.FormatUint(seq, 10) + "|" + strings.Join(sorted, ",")
 	return hmacBase64(input, key)
 }
 
@@ -285,8 +379,16 @@ func rpcChatPresence(key []byte) nakamaRpcFunc {
 			logger.Error("chat_presence rejected: bad signature zone=%s", p.ZoneID)
 			return "", runtime.NewError("chat_presence: bad signature", 16)
 		}
-		upsertChatPresence(p.ZoneID, p.QueryAddr, p.CharRefs, p.TS)
-		logger.Debug("chat_presence ok zone=%s chars=%d", p.ZoneID, len(p.CharRefs))
+		if !upsertChatPresence(p.ZoneID, p.QueryAddr, p.CharRefs, p.TS, p.Gen, p.Seq) {
+			// Not an error: the report was stale (old instance or an
+			// out-of-order sequence). Rejected as a WHOLE — nothing
+			// added, deleted or renewed.
+			logger.Debug("chat_presence stale zone=%s gen=%d seq=%d",
+				p.ZoneID, p.Gen, p.Seq)
+			return `{"ok":true,"applied":false}`, nil
+		}
+		logger.Debug("chat_presence ok zone=%s chars=%d gen=%d seq=%d",
+			p.ZoneID, len(p.CharRefs), p.Gen, p.Seq)
 		return `{"ok":true}`, nil
 	}
 }

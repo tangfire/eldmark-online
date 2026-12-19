@@ -86,6 +86,12 @@ type Reporter struct {
 	presenceAddr   string
 	presenceRoster func() []string
 	wake           chan struct{}
+	// M6-2B.1 §2.2: the process instance generation (stamped once in
+	// ConfigurePresence) and the monotonic roster sequence — both go
+	// into the signed payload so Nakama can order reports without
+	// trusting wall-clock seconds.
+	presenceGen uint64
+	presenceSeq uint64
 }
 
 // New creates a reporter. interval <=0 defaults to2 s (the registry's

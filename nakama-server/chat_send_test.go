@@ -75,7 +75,7 @@ func newChatSendFixture(t *testing.T, peers func(sender string, channel int) (fo
 	t.Cleanup(f.server.Close)
 	host := strings.TrimPrefix(f.server.URL, "http://")
 	f.zoneAddr = host
-	upsertChatPresence("vado_gris_a", host, []string{ana.CharRef}, time.Now().Unix())
+	upsertChatPresence("vado_gris_a", host, []string{ana.CharRef}, time.Now().Unix(), 1, 1)
 	// A and B bound on their sockets; C has NO chat connection.
 	f.bind(ana.CharRef, f.sid)
 	f.bind(boris.CharRef, "sock-boris")

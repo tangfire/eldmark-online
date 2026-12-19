@@ -24,8 +24,8 @@ func TestChatGoldenVectors(t *testing.T) {
 	key := []byte("golden-chat-key-0123456789")
 	// Unsorted input on purpose: the canonical sorts the roster.
 	got := SignChatPresence("vado_gris", "127.0.0.1:24701",
-		[]string{"cr_Bravo", "cr_Alpha"}, 1700000000, key)
-	const wantPresence = "tSVaWQ53y_FMl_I5UzEulQVOgbS-4lYcV2mPkeKWWss"
+		[]string{"cr_Bravo", "cr_Alpha"}, 1700000000, 1700000000000, 42, key)
+	const wantPresence = "Uzi0mSItpsfg8FHwev3R0nKy9suw7-fMzSV0vVrIdh4"
 	if got != wantPresence {
 		t.Fatalf("presence sig = %q, want %q", got, wantPresence)
 	}
@@ -42,10 +42,14 @@ func resetChatPresence(t *testing.T) {
 	t.Helper()
 	chatPresenceMu.Lock()
 	chatPresence = map[string]*chatPresenceRecord{}
+	chatZoneInsts = map[string]chatZoneInst{}
+	chatCharAuth = map[string]chatCharAuthEntry{}
 	chatPresenceMu.Unlock()
 	t.Cleanup(func() {
 		chatPresenceMu.Lock()
 		chatPresence = map[string]*chatPresenceRecord{}
+		chatZoneInsts = map[string]chatZoneInst{}
+		chatCharAuth = map[string]chatCharAuthEntry{}
 		chatPresenceMu.Unlock()
 	})
 }
@@ -53,26 +57,30 @@ func resetChatPresence(t *testing.T) {
 func TestChatPresenceTableSemantics(t *testing.T) {
 	resetChatPresence(t)
 
-	// A roster upserts its own zone's characters.
-	upsertChatPresence("vado_gris_a", "127.0.0.1:24701", []string{"cr_A", "cr_B"}, 100)
+	// A roster upserts its own zone's characters (gen1, seq1).
+	upsertChatPresence("vado_gris_a", "127.0.0.1:24701", []string{"cr_A", "cr_B"}, 100, 1, 1)
 	if rec := chatPresenceOf("cr_A"); rec == nil || rec.ZoneID != "vado_gris_a" {
 		t.Fatalf("cr_A record = %+v", rec)
 	}
 
-	// A STALE report from another zone (older ts) must not steal the record.
-	upsertChatPresence("vado_gris_b", "127.0.0.1:24703", []string{"cr_A"}, 50)
+	// Another zone's UNAUTHORIZED takeover must not steal the record
+	// (no join_zone intent for B — M6-2B.1 §2.2), whatever its ts.
+	upsertChatPresence("vado_gris_b", "127.0.0.1:24703", []string{"cr_A"}, 50, 1, 1)
 	if rec := chatPresenceOf("cr_A"); rec == nil || rec.ZoneID != "vado_gris_a" {
-		t.Fatalf("stale report stole the record: %+v", rec)
+		t.Fatalf("unauthorized takeover stole the record: %+v", rec)
 	}
-	// A NEWER report from another zone wins (the character really moved).
-	upsertChatPresence("vado_gris_b", "127.0.0.1:24703", []string{"cr_A"}, 200)
+	// The AUTHORIZED takeover wins (join_zone issued B's ticket — the
+	// formal takeover happens when B's roster first claims him).
+	markChatCharAuth("cr_A", "vado_gris_b")
+	upsertChatPresence("vado_gris_b", "127.0.0.1:24703", []string{"cr_A"}, 200, 1, 2)
 	if rec := chatPresenceOf("cr_A"); rec == nil || rec.ZoneID != "vado_gris_b" {
-		t.Fatalf("newer report did not win: %+v", rec)
+		t.Fatalf("authorized takeover did not win: %+v", rec)
 	}
 
 	// A late LEAVE (roster without the character) from the OLD zone can
-	// only remove the OLD zone's records — cr_A now belongs to B.
-	upsertChatPresence("vado_gris_a", "127.0.0.1:24701", []string{"cr_B"}, 100)
+	// only remove the OLD zone's records — cr_A now belongs to B (and a
+	// late report cannot steal it back: B holds the authorization).
+	upsertChatPresence("vado_gris_a", "127.0.0.1:24701", []string{"cr_B"}, 100, 1, 2)
 	if rec := chatPresenceOf("cr_A"); rec == nil || rec.ZoneID != "vado_gris_b" {
 		t.Fatalf("late leave from the old zone revoked the new binding: %+v", rec)
 	}
@@ -81,8 +89,8 @@ func TestChatPresenceTableSemantics(t *testing.T) {
 	}
 	// A's OWN missing character IS dropped (cr_C never in the roster —
 	// add then leave within A).
-	upsertChatPresence("vado_gris_a", "127.0.0.1:24701", []string{"cr_B", "cr_C"}, 101)
-	upsertChatPresence("vado_gris_a", "127.0.0.1:24701", []string{"cr_B"}, 102)
+	upsertChatPresence("vado_gris_a", "127.0.0.1:24701", []string{"cr_B", "cr_C"}, 101, 1, 3)
+	upsertChatPresence("vado_gris_a", "127.0.0.1:24701", []string{"cr_B"}, 102, 1, 4)
 	if chatPresenceOf("cr_C") != nil {
 		t.Fatal("character missing from its own zone's roster must be dropped")
 	}
@@ -94,9 +102,25 @@ func TestChatPresenceTableSemantics(t *testing.T) {
 	if chatPresenceOf("cr_B") != nil {
 		t.Fatal("expired record must not read as in-world")
 	}
-	upsertChatPresence("vado_gris_a", "127.0.0.1:24701", []string{"cr_B"}, 103)
+	upsertChatPresence("vado_gris_a", "127.0.0.1:24701", []string{"cr_B"}, 103, 1, 5)
 	if chatPresenceOf("cr_B") == nil {
 		t.Fatal("renewal must restore the record")
+	}
+
+	// M6-2B.1 §2.2 ordering: a duplicate/out-of-order report is rejected
+	// as a WHOLE (nothing added, deleted or renewed), and an old
+	// INSTANCE (process restart with a smaller gen) never applies.
+	if upsertChatPresence("vado_gris_a", "127.0.0.1:24701", []string{"cr_C"}, 104, 1, 5) {
+		t.Fatal("duplicate sequence must be rejected")
+	}
+	if upsertChatPresence("vado_gris_a", "127.0.0.1:24701", []string{}, 105, 1, 3) {
+		t.Fatal("out-of-order (older seq) empty roster must be rejected")
+	}
+	if chatPresenceOf("cr_B") == nil {
+		t.Fatal("stale empty roster deleted the fresh record")
+	}
+	if upsertChatPresence("vado_gris_a", "127.0.0.1:24701", []string{"cr_D"}, 106, 0, 99) {
+		t.Fatal("an older instance (smaller gen) must be rejected")
 	}
 }
 
@@ -257,7 +281,7 @@ func TestChatBindRPCAdmitsOnlyConfirmedInWorldSockets(t *testing.T) {
 
 	// Confirmed by the zone's roster, but for ANOTHER zone (switch in
 	// progress) → refused; the bind payload's zone must match.
-	upsertChatPresence("vado_gris_b", "127.0.0.1:24703", []string{ana.CharRef}, time.Now().Unix())
+	upsertChatPresence("vado_gris_b", "127.0.0.1:24703", []string{ana.CharRef}, time.Now().Unix(), 1, 1)
 	if _, err := fn(sockCtx, silentLogger{}, nil, nil,
 		`{"char_ref":"`+ana.CharRef+`","zone_id":"vado_gris_a"}`); err == nil {
 		t.Fatal("bind with a mismatched zone must fail (switch unconfirmed)")
@@ -286,7 +310,8 @@ func TestChatPresenceRPCRejectsStaleAndUnsignedRosters(t *testing.T) {
 	sign := func(zone, addr string, refs []string, ts int64) string {
 		body, _ := json.Marshal(chatPresencePayload{
 			ZoneID: zone, QueryAddr: addr, CharRefs: refs, TS: ts,
-			Sig: SignChatPresence(zone, addr, refs, ts, key),
+			Gen: 1, Seq: 1,
+			Sig: SignChatPresence(zone, addr, refs, ts, 1, 1, key),
 		})
 		return string(body)
 	}

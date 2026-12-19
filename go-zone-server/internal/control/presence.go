@@ -6,12 +6,17 @@ package control
 // READY/LEAVE happens (Reporter.Notify from the adapter's hook).
 //
 // Nakama keeps one record per character: {zone, query_addr, renewed}.
-// Semantics that fall out of the roster shape:
-//   - a report only ever UPSERTS its own zone's characters;
-//   - characters missing from a report are dropped ONLY if they still
-//     belong to the reporter's zone — a late leave from an old zone can
-//     never revoke a newer zone's record (no generation counters needed:
-//     zone identity + per-record timestamps carry the ordering);
+// M6-2B.1 §2.2 — ordering is NOT timestamps (two switches inside the
+// same Unix second cannot be ordered by ts):
+//   - every report carries the zone's instance generation (process
+//     start, monotonic across restarts) and a per-instance monotonic
+//     roster sequence; Nakama rejects old-instance, duplicate and
+//     out-of-order WHOLE reports before touching any record — stale
+//     empty rosters can neither delete nor renew;
+//   - cross-zone ownership follows the control plane: join_zone marks
+//     the character's authorized zone, only that zone may take a LIVE
+//     record over (the formal takeover), and a late report from the
+//     previous zone can never steal the record back;
 //   - staleness is renewal-based (TTL sweep on the Nakama side), so a
 //     dead zone's characters expire on their own.
 //
@@ -37,16 +42,23 @@ type Presence struct {
 	QueryAddr string   `json:"query_addr"` // where /chat_peers answers
 	CharRefs  []string `json:"char_refs"`
 	TS        int64    `json:"ts"`
-	Sig       string   `json:"sig"`
+	// Gen is the zone PROCESS instance (UnixMilli at start — a restarted
+	// process has a greater gen, an old zombie a smaller one); Seq is the
+	// monotonic roster sequence WITHIN the instance. Together they let
+	// Nakama order reports without trusting wall-clock seconds.
+	Gen uint64 `json:"gen"`
+	Seq uint64 `json:"seq"`
+	Sig string `json:"sig"`
 }
 
 // PresenceSigInput is the canonical HMAC string. Golden vectors pin this
 // byte-for-byte against nakama-server's copy.
-func PresenceSigInput(zoneID, queryAddr string, refs []string, ts int64) string {
+func PresenceSigInput(zoneID, queryAddr string, refs []string, ts int64, gen, seq uint64) string {
 	sorted := append([]string(nil), refs...)
 	sort.Strings(sorted)
 	return "chatpresence|" + zoneID + "|" + queryAddr + "|" +
-		strconv.FormatInt(ts, 10) + "|" + joinCommas(sorted)
+		strconv.FormatInt(ts, 10) + "|" + strconv.FormatUint(gen, 10) + "|" +
+		strconv.FormatUint(seq, 10) + "|" + joinCommas(sorted)
 }
 
 // ChatPeersSigInput is the canonical string for the /chat_peers QUERY
@@ -59,13 +71,13 @@ func ChatPeersSigInput(senderRef string, channel int, ts int64) string {
 }
 
 // SignPresence HMACs a roster payload with the shared ticket key.
-func SignPresence(zoneID, queryAddr string, refs []string, ts int64, key []byte) string {
-	return hmacBase64(PresenceSigInput(zoneID, queryAddr, refs, ts), key)
+func SignPresence(zoneID, queryAddr string, refs []string, ts int64, gen, seq uint64, key []byte) string {
+	return hmacBase64(PresenceSigInput(zoneID, queryAddr, refs, ts, gen, seq), key)
 }
 
 // VerifyPresence checks a roster's signature in constant time.
 func VerifyPresence(p *Presence, key []byte) bool {
-	want := SignPresence(p.ZoneID, p.QueryAddr, p.CharRefs, p.TS, key)
+	want := SignPresence(p.ZoneID, p.QueryAddr, p.CharRefs, p.TS, p.Gen, p.Seq, key)
 	return hmac.Equal([]byte(want), []byte(p.Sig))
 }
 
@@ -108,11 +120,15 @@ func joinCommas(in []string) string {
 // ConfigurePresence arms the roster pushes: queryAddr is where Nakama
 // calls /chat_peers, roster reads the zone's latest CharRef list (the
 // adapter's snapshot — never the world directly). Call before Start.
+// The instance generation is stamped here (once per process).
 func (r *Reporter) ConfigurePresence(queryAddr string, roster func() []string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.presenceAddr = queryAddr
 	r.presenceRoster = roster
+	if r.presenceGen == 0 {
+		r.presenceGen = uint64(time.Now().UnixMilli())
+	}
 }
 
 // Notify triggers an IMMEDIATE presence push (READY/LEAVE events).
@@ -134,13 +150,21 @@ func (r *Reporter) beatPresence() {
 		return
 	}
 	refs := roster()
+	r.mu.Lock()
+	r.presenceSeq++
+	seq := r.presenceSeq
+	gen := r.presenceGen
+	r.mu.Unlock()
 	payload := Presence{
 		ZoneID:    r.hb.ZoneID,
 		QueryAddr: addr,
 		CharRefs:  refs,
 		TS:        time.Now().Unix(),
+		Gen:       gen,
+		Seq:       seq,
 	}
-	payload.Sig = SignPresence(payload.ZoneID, payload.QueryAddr, payload.CharRefs, payload.TS, r.key)
+	payload.Sig = SignPresence(payload.ZoneID, payload.QueryAddr, payload.CharRefs,
+		payload.TS, payload.Gen, payload.Seq, r.key)
 	inner, err := json.Marshal(payload)
 	if err != nil {
 		r.log.Error("chat_presence marshal failed", "err", err)
