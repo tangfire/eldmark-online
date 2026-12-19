@@ -421,3 +421,32 @@ func TestChatBindAdvancesSessionGeneration(t *testing.T) {
 		t.Fatalf("an unknown session maps to %d, want0 (stale)", got)
 	}
 }
+
+// The /invitar path: a unique display name resolves server-side under
+// the whisper rules (the client never guesses refs); an unknown name is
+// the unified unavailable refusal.
+func TestPartyRPCInviteByName(t *testing.T) {
+	f := newPartyRPCFixture(t)
+	aRef := f.alice.CharRef
+
+	// unique live name → resolves to Bob's CharRef
+	out, code, msg := f.call(t, rpcIDPartyInvite, "u-alice", "sock-alice",
+		`{"actor_ref":"`+aRef+`","target_name":"Bob","request_id":"n1"}`)
+	if code != 0 {
+		t.Fatalf("invite by name: %d %s", code, msg)
+	}
+	var resp partyCommandResp
+	if err := json.Unmarshal([]byte(out), &resp); err != nil || !resp.OK {
+		t.Fatalf("response %q: %v", out, err)
+	}
+	if got := len(f.svc.Manager().Snapshot(party.CharRef(f.bob.CharRef)).Invites); got != 1 {
+		t.Fatalf("the resolved invitation landed on %d targets, want bob's", got)
+	}
+
+	// an unknown name: unified unavailable (code52), nothing created
+	_, code, _ = f.call(t, rpcIDPartyInvite, "u-alice", "sock-alice",
+		`{"actor_ref":"`+aRef+`","target_name":"Nobody","request_id":"n2"}`)
+	if code != partyCodeUnavailable {
+		t.Fatalf("unknown name: code=%d, want %d", code, partyCodeUnavailable)
+	}
+}

@@ -257,10 +257,14 @@ type partyRPCDeps struct {
 type partyCommandReq struct {
 	ActorRef  string `json:"actor_ref"`
 	TargetRef string `json:"target_ref,omitempty"`
-	InviteID  string `json:"invite_id,omitempty"`
-	PartyID   string `json:"party_id,omitempty"`
-	Accept    bool   `json:"accept,omitempty"`
-	RequestID string `json:"request_id"`
+	// TargetName is the /invitar path: a unique display name the server
+	// resolves to a CharRef under the whisper rules (same realm, unique
+	// live candidate) — the client never guesses refs from names.
+	TargetName string `json:"target_name,omitempty"`
+	InviteID   string `json:"invite_id,omitempty"`
+	PartyID    string `json:"party_id,omitempty"`
+	Accept     bool   `json:"accept,omitempty"`
+	RequestID  string `json:"request_id"`
 }
 
 // partyCommandResp is the shared response: stable ids as strings.
@@ -344,7 +348,24 @@ func (d *partyRPCDeps) rpcInvite(ctx context.Context, logger runtime.Logger, db 
 	if err != nil {
 		return "", mapSocialErr(err)
 	}
-	res, err := d.svc.Invite(actor, party.CharRef(req.TargetRef), req.RequestID)
+	target := party.CharRef(req.TargetRef)
+	if target == "" && req.TargetName != "" {
+		// name → ref under the whisper rules (unique live candidate of
+		// the actor's realm; ambiguity and absence are one refusal)
+		st, err := resolveOwnRef(ctx, d.store, uid, req.ActorRef)
+		if err != nil {
+			return "", mapSocialErr(err)
+		}
+		ref, _, rerr := resolveWhisperTarget(ctx, d.store, uid, st.Realm, req.TargetName)
+		if rerr != nil {
+			return "", runtime.NewError("party: target not found or ambiguous", partyCodeUnavailable)
+		}
+		target = party.CharRef(ref)
+	}
+	if target == "" {
+		return "", runtime.NewError("party: target required", partyCodeUnavailable)
+	}
+	res, err := d.svc.Invite(actor, target, req.RequestID)
 	if err != nil || res.Code != party.OK {
 		return "", partyRPCFail(res, err)
 	}
