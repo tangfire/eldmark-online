@@ -648,3 +648,51 @@ Carol 零奖励）→ A 退队 → 解散（B 收名册+解散、C 收邀请撤�
   扩容前必须外置状态（PARTY_MIGRATION §6 不变）。
 - 适配层不持久化任何东西；`Expire()` ticker、RPC 注册、realtime 扇出、
   真实 Directory（Nakama presence/storage）全部留待 M6-2C.2。
+
+## 13. 可靠性与性能审计（M6-2C.1f）
+
+### 13.1 随机状态机（internal/party/randomized_test.go）
+
+**20 个固定种子 ×500 步 =10000 次操作**，14 类操作混合：邀请、
+响应（含陈旧 invite_id、重复 requestID）、退队/踢人/转让（绑定与
+不绑定 expectParty、含错绑）、离线/重连（随机代次，常为旧代次）、
+时钟跳变（跨60s/300s 边界）、Expire、迟到票据（40% 故意篡改代次）、
+切区/聊天断线 no-op、快照恶意改写后复读（隔离）、Stats、按真实
+party_id 绑定的名册命令、到点接受（先推进时钟再接受）。
+
+**每步之后**运行全量 `checkInvariants`（人数界、队长在册、反向索引
+双向、同角色至多一队、邀请对唯一、Ctx 匹配、计数器一致）+ 事件接收
+范围校验（joined 的接收者==全队员、invited 类只达邀请者/目标、
+leader_changed 指向现队长等）。失败输出 **seed + 步骤 + 完整操作前
+缀**（PRNG 定种，前缀即复现脚本）。**本阶段20 个种子首跑全绿，无可
+转回归的失败**；语义级边界仍由 TestReview* 专项钉住。
+
+### 13.2 Benchmark（-benchtime=200ms，i7-13650HX，证据 stage-f-bench.txt）
+
+| 基准 | 结果 |
+| --- | --- |
+| `party.Invite`（全新 Manager） | **1373 ns/op** |
+| `party.Accept`（邀请+原子入队） | **2363 ns/op** |
+| `party.ExpireSweep1k`（1000 份过期邀请一次清扫） | **297933 ns/op**（≈298 ns/份，含事件构造；建批在 StopTimer 外） |
+| `party.Snapshot5`（五人名册深拷贝） | **150.9 ns/op** |
+| `partywire.StatusEncode2` | **1026 ns/op，400 B，2 allocs** |
+| `partywire.StatusEncode5` | **2377 ns/op，784 B，2 allocs**（2Hz 下5人队≈4.8µs/s，可忽略） |
+
+### 13.3 内存/锁/扫描审计
+
+- **有界数据**：去重表（4096/TTL120s，Expire+读时双保险）、限速桶
+  （5min TTL）、未决邀请（每邀请人≤5）、接收端墓碑128/事件键256、
+  nakama settled/applied各128、贡献账本按生活建档并在重生/移除时删除、
+  窗口条目剪到900 tick。**无无界 map 增长路径**。
+- **锁内零 IO**：Facts 临界区外解析、推送在解锁后（partyapp 逐条
+  测试）、无 sleep/无 goroutine；单互斥区为文档化的单节点取舍。
+- **扫描成本**：过期邀请=创建序前缀（单调时钟，O(过期数)）、席位
+  清扫=所触队伍 ≤5、`Expire`=全量兜底（周期性、按 ID 升序）、
+  `entityByCharRef`=名册线性（非热路径，已注释）——**阶段 A 的时序
+  修复没有引入逐命令全表扫描**（sweep1k 基准即证据）。
+- **重复事件**：惰性清扫只发生一次（TestReviewAcceptAtDeadline 断言
+  Expire 后零事件、Expired==1）+ 随机套件逐步校验事件范围。
+- **静态检查**：`gofmt -l`（改动文件）空、两模块 `go vet ./...` 通过。
+  **`-race` 本机不可用**（CGO_ENABLED=0、无 gcc），任务边界禁止今晚
+  启动 Docker → **标注待跑**（聊天验收恢复后可用既有 golang:1.23
+  镜像一次性补跑，同阶段 A 的做法）。
