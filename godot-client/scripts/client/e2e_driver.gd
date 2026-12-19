@@ -2106,6 +2106,7 @@ func _write_report(report: Dictionary) -> void:
 func _on_chat_accept_message(message) -> void:
 	_chat_log.append({"text": str(message.text), "sender": str(message.sender),
 			"charref": str(message.sender_charref),
+			"id": str(message.message_id),
 			# Delivery latency inputs: the server's send epoch (tick, from
 			# the deliver JSON) against our receipt epoch — same host clock.
 			"ts": int(message.tick),

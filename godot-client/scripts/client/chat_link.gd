@@ -27,14 +27,16 @@ var _zone_id: String = ""
 var _actor_ref: String = ""
 var _reconnect_attempt: int = 0
 var _closing: bool = false
-## Set when the single-device kick notice arrives; a close right after
-## it must NOT reconnect (another connection owns the account now —
-## fighting it would evict the NEW connection in turn).
+## Set when the single-device kick notice arrives; a close inside
+## [constant KICK_NOTICE_WINDOW_MS] after it is an EXPLICIT revocation.
 var _kick_notice_ms: int = -1000000000
-## Last successful connect; a close right after it means a NEWER
-## connection owns the account (the kick notice can be lost in the
-## server's close race, so the timing is the reliable signal).
-var _connected_at_ms: int = -1000000000
+## Bounded set of the message ids this CONNECTION already delivered
+## (cleared on every (re)open — the bound is per session, §2.1).
+var _seen_ids: Dictionary = {}
+## KICK_NOTICE_WINDOW_MS: a close within this window after the
+## single-device notice is an EXPLICIT revocation (the template now
+## delays the disconnect so the notice lands first).
+const KICK_NOTICE_WINDOW_MS: int = 3000
 const KICK_NOTIFICATION_CODE: int = 101 # template notificationCodeSingleDevice
 const RECONNECT_MAX: int = 5
 ## The stream's channel topic (server: subject:subcontext:label with the
@@ -76,6 +78,7 @@ func open(session: NakamaSession, client: NakamaClient, nakama_node) -> void:
 	_client = client
 	_nakama_node = nakama_node
 	_closing = false
+	_seen_ids = {}
 	generation += 1
 	var my_generation: int = generation
 	var socket: NakamaSocket = nakama_node.create_socket_from(client)
@@ -102,7 +105,6 @@ func open(session: NakamaSession, client: NakamaClient, nakama_node) -> void:
 		_schedule_reconnect()
 		return
 	print("[ChatLink] connected gen=%d" % generation)
-	_connected_at_ms = Time.get_ticks_msec()
 	# Subscribe to the chat stream's topic: server-side presence alone
 	# does not route the pushes to this socket (proven by phase0).
 	var join = await socket.join_chat_async(TOPIC_JOIN_TARGET,
@@ -219,7 +221,21 @@ func _on_stream_data(msg, my_generation: int) -> void:
 	var data: Dictionary = parsed
 	if not data.has("message_id") or not data.has("sender"):
 		return # not ours (or a malformed one): never crash the socket
+	var mid := str(data.get("message_id", ""))
+	if not mid.is_empty():
+		# M6-2B.1 §2.1: bounded per-session dedup — a duplicated push
+		# (redelivery after a reconnect race) never reaches the UI twice.
+		if _seen_ids.has(mid):
+			return
+		_seen_ids[mid] = true
+		if _seen_ids.size() > 256:
+			var oldest: String = ""
+			for k in _seen_ids:
+				oldest = k
+				break
+			_seen_ids.erase(oldest)
 	var message := NetMessages.ChatMessage.new()
+	message.message_id = mid
 	message.channel = int(data.get("channel", ChatChannel.Id.SAY))
 	var sender: Dictionary = data.get("sender", {})
 	message.sender_realm = int(sender.get("realm", NetProtocol.Realm.NONE))
@@ -244,6 +260,14 @@ func _on_socket_error(err, my_generation: int) -> void:
 	_schedule_reconnect()
 
 
+## True when a close must be treated as an explicit single-device
+## revocation (the notice arrived moments ago) rather than a
+## transient fault. M6-2B.1 §2.2: a plain network drop — even
+## WITHIN seconds of connecting — must recover; only the notice
+## marks another device as the new owner.
+static func is_revocation(kick_notice_ms: int, now_ms: int) -> bool:
+	return now_ms - kick_notice_ms < KICK_NOTICE_WINDOW_MS
+
 ## The socket went away (server kick, network drop): tell the player and
 ## recover — unless the single-device kick notice just named another
 ## connection as the account's owner.
@@ -251,11 +275,10 @@ func _on_socket_closed(my_generation: int) -> void:
 	if my_generation != generation or _closing:
 		return
 	_bound = false
-	if Time.get_ticks_msec() - _kick_notice_ms < 3000 \
-			or Time.get_ticks_msec() - _connected_at_ms < 8000:
-		# Evicted by a newer connection for this account (the notice
-		# itself can be lost): reconnecting would kick the NEW owner and
-		# start a war — yield, the player relogs on this device.
+	if is_revocation(_kick_notice_ms, Time.get_ticks_msec()):
+		# EXPLICIT single-device revocation (the template delays the
+		# disconnect so this notice lands first): another connection
+		# owns the account — reconnecting would evict IT (M6-2B.1 §2.2).
 		send_rejected.emit("Conectado desde otro dispositivo.")
 		return
 	push_warning("[ChatLink] socket closed unexpectedly")
@@ -317,7 +340,6 @@ func _schedule_reconnect() -> void:
 		_schedule_reconnect()
 		return
 	_reconnect_attempt = 0
-	_connected_at_ms = Time.get_ticks_msec()
 	# Rebind the CURRENT character on the new connection.
 	if not _actor_ref.is_empty():
 		bind(_actor_ref, _zone_id)
