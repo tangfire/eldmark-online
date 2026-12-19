@@ -1,0 +1,306 @@
+# M6-2C.1 · 组队业务核心（PARTY_MIGRATION）
+
+2026-12-19，分支 `m6/party-core`（自已验收 main `ccf08f4` 创建）。本阶段只交付
+**纯 Go 的组队业务核心**：`nakama-server/internal/party/` 包、测试与本文档。
+不做 Nakama RPC、不做实时推送、不做 Godot 接线、不写 TickFire；聊天验收分支
+`fix/chat-delivery-consistency`（ae5aab0）原样保留，本阶段不合并、不打 tag。
+
+依据：`eldmark-original/docs/social.md` §3、§5、§12.4（SOC-06/SOC-22）、
+`eldmark-original/scripts/server/social/party_manager.gd`（原版实现）、
+`godot-client/scripts/shared/social/party_rules.gd`（共享常量）、
+`godot-client/scripts/client/party/party_state.gd`（客户端契约）、
+`M6-2C1-PARTY-CORE.md`（本阶段任务书）。
+
+## 1. 原版规则（对照表）
+
+| 规则 | 原版值 | 出处 |
+| --- | --- | --- |
+| 最大人数 | 5（`PARTY_MAX_SIZE`） | social.md §3、party_rules.gd |
+| 阵营 | 仅同阵营；敌对/不存在统一回“no está conectado”，不通知对方、不留邀请 | §12.4、party_manager.gd `invite()` |
+| 邀请有效期 | 3600 tick = 60 秒 | §12.4、`INVITE_TTL_TICKS` |
+| 每人未决邀请上限 | 5 份（发出方向，含隐藏） | §12.4、`MAX_PENDING_PER_INVITER` |
+| 邀请限速 | 每 2 秒补 1、突发 3；超限提示“Invitas demasiado rápido.”（提示节流与洪水警告属聊天层） | social.md §5 |
+| 谁能邀请 | 任意成员；无队者首次被接受时建队（避免空队） | §12.4 |
+| 队长权限 | 仅队长踢人（`/expulsar`）与转让（`/lider`） | §12.4 |
+| 队长退出 | 最早加入的剩余成员接任 | §3、`_remove_member()` |
+| 解散 | 剩余不足 2 人即解散，清反向索引并通知剩余成员 | §12.4 |
+| 接受时的清理 | 接受者其它未决邀请全部取消；若因此建队，邀请者的未决邀请也取消（在队者不持有未决邀请） | §12.4、`respond()` |
+| 已满员 | 接受时队伍已满 → “El grupo está completo.” | §12.4 |
+| 断线（原版 phase4 脚本） | **直接离场**（`on_peer_left`），邀请其发出/收到的全部取消 | party_manager.gd |
+| 断线（文档目标 SOC-22） | **保留席位 5 分钟**，期间仍占名额 | social.md §3 “Reconnection” |
+| 跨区 | 原版 phase4 不跨区；文档目标为跨区组队（SOC-22） | §12.4 Out of scope 注 |
+| 屏蔽 | 目标忽略邀请者账号 → **隐藏邀请**：邀请者看到正常“已邀请”，对方零邀请、无法接受、到期也不暴露（§9.3） | party_manager.gd `hidden` |
+| 展示顺序 | 名单按加入先后（资历序），队长为其中一人 | party_state.gd |
+| 结果呈现 | 文本走聊天系统通道；`PARTY_INVITATION`/`PARTY_ROSTER` 变化时推送 | §12.4 |
+| 2Hz 状态、队伍频道、经验/任务共享 | 属后续阶段（本阶段不做） | §3.1、§12.4 |
+
+## 2. 与原版的差异与本阶段决策
+
+| # | 决策 | 原版 | 本实现 | 理由 |
+| --- | --- | --- | --- | --- |
+| D1 | 成员唯一键 | peer 引用 + 名字查找 | **CharRef**；显示名/net_id/ZoneID 不作键 | 任务书 §2.1；名字只由接入层解析后传入 |
+| D2 | 账号与名字 | peer 对象携带，核心内到处传 | **核心不持有账号 ID、不持有显示名**；屏蔽事实由调用者预解析成布尔 | 账号只用于权限与屏蔽（D1）；名字解析（唯一重名规则）复用聊天层的 ref 缓存，属接入层 |
+| D3 | 断线模型 | 直接离场 | **真实离线保留席位 300 秒**（占名额），到期按离队处理；切区与仅聊天断线**不离队**（显式 no-op 命令建模） | 文档目标 SOC-22；任务书 §2.5 |
+| D4 | 队长离线 | 不存在（断线即离场） | 离线宽限期内**保留队长**，主动离队或宽限到期才触发继任 | 任务书 §2.5 建议，写入合同并测试 |
+| D5 | 邀请失效时机 | 只有断线才清邀请；accept 时不校验上下文 | **成员关系任何变更（入队：接受建队或加入他队；离队：离队/踢出/宽限到期/解散）都主动撤销该角色发出的邀请**；接受时再校验“原组队上下文”（见 D6）作为兜底 | 任务书 §2.2“邀请人退队/换队”的明确结果；目标 UX 是及时收到撤销而非按下去才失败；入队也撤销使“邀请上下文=邀请人当前队伍”成为恒定不变量 |
+| D6 | 原组队上下文 | 无：邀请人在队外接受会**新建队**（旧邀请串入新队） | 邀请记录 `CtxPartyID`（0=当时无队）；接受时邀请人当前队伍必须与之一致，否则 `ErrInviteStale` 拒绝 | 任务书 §2.2/§2.3“避免旧邀请串入新队”；本条是与原版行为的**有意偏离** |
+| D7 | 接受时的屏蔽复检 | 不复检（只有邀请时的 hidden） | 接受/拒绝时重验双向屏蔽，命中 → 撤销邀请 + `ErrNoInvitation`（与“无邀请”不可区分，静默） | 任务书 §2.3“接受时重新验证屏蔽”；不向任何一方暴露屏蔽 |
+| D8 | 邀请者屏蔽目标 | 不检查 | `ErrTargetUnavailable`（与敌对/离线同码） | 与本仓聊天私聊的双向屏蔽一致；邀请者自己知道屏蔽，无泄露 |
+| D9 | 目标短暂离线 | 断线即清掉发给它的邀请 | 未决邀请只受 60 秒 TTL 约束（离线期间仍可被重连后接受） | 与 D3 同源：会话不再是“全有全无”；TTL 已给上界 |
+| D10 | 请求幂等 | 无（可靠通道+自然去重） | 所有变更命令带可选 `RequestID`；成功结果在有界去重表（TTL 120s、上限 4096、Expire 清理）内**原样重放**（`Replayed=true`、零事件）；同 ID 不同内容 → `ErrRequestConflict` | 任务书 §2.3“重复请求不得重复建队/加成员/产生重复事件” |
+| D11 | 名册版本 | 无 | 每次成员/队长变更 `Revision` 单调递增；事件与快照携带 | 任务书 §2.6；供重连拉取与乱序丢弃 |
+| D12 | 快照 | 查询返回内部引用（duplicate 数组，元素仍是同一 peer） | 返回**深拷贝只读视图**（无 map、无账号 ID、无内部 slice 别名） | 任务书 §2.6“不能反向修改内部状态”（有专门测试） |
+| D13 | 时钟 | 调用方传 `now_tick` | Manager 持有可注入 `Clock`；单测用假时钟推进，不 sleep | 任务书 §3/§4 |
+| D14 | 过期执行 | 每 tick 扫描（`step()`） | 同样由调用方周期调用 `Expire()` 扫描；**核心零 goroutine**（不为每份邀请/离线起定时器） | 任务书 §3“不为每一份邀请创建长期存在的 goroutine” |
+| D15 | 限速位置 | 每连接 `ChatPeerState` 的桶 + 洪水 strike | 核心内按 **CharRef** 的令牌桶（1/2s、突发3）；提示节流与 strike 由接入层处理（核心只返回 `ErrRateLimited`） | 任务书 §2.2；按角色而非按连接（重连不重置，略严于原版） |
+| D16 | 错误与文案 | 全部西班牙语文案 + notify 回调 | **可枚举错误码 + 结构化事件**，核心零文案；文案由接入层按错误码/事件渲染 | 任务书 §3“不靠文案分支” |
+| D17 | 踢离线成员 | phase4 不存在（断线即离场） | 允许（直接释放名额）；事件对离线接收者由调用方跳过 | D3 的自然推论 |
+| D18 | 名字同名 | 名字归一化 key 查找（最后写入者胜的索引隐患） | 核心只见 CharRef，重名角色天然是不同键；名字→CharRef 解析在接入层（沿用聊天唯一重名规则） | 任务书 §2.1、§4“同名不同 CharRef” |
+
+**未偏离的部分**：首接受建队、在队者不持有未决邀请（接受时清对方未决）、容量/上限/
+自邀/重复邀请等全部校验的语义与顺序、队长=最早加入者、解散阈值、隐藏邀请的对外
+表现、限速先于目标查找（超限也不泄露目标状态）——均按原版逐条实现（见 §3.3 顺序）。
+
+## 3. 当前设计
+
+### 3.1 包结构
+
+```
+nakama-server/internal/party/
+├── types.go            # CharRef/ID 类型、常量、错误码、事件、Facts、Result、快照
+├── clock.go            # Clock 接口与真实时钟
+├── manager.go          # Manager：全部命令、Expire、Snapshot、Stats、不变量检查
+├── manager_test.go     # 功能/边界/时钟/快照测试
+└── concurrent_test.go  # 通道同步启动的并发竞争测试（每场景50轮）
+```
+
+模块路径 `github.com/heroiclabs/nakama-project-template/internal/party`（`internal/`
+保证只有本模块可导入，为接入层预留边界）。
+
+### 3.2 数据模型
+
+- `CharRef string` — 成员与邀请目标的唯一键。
+- `PartyID / InviteID uint64` — 单调分配的稳定 ID。
+- `Party`：`ID`、`Members []*Member`（**加入先后序**）、`Leader CharRef`、
+  `Revision uint64`（每次成员/队长变更 +1，初始1）。
+- `Member`：`CharRef`、`State`（`Active` / `Offline`）、`SessionGen`（当前会话代次）、
+  `OfflineGen`、`OfflineSince`（time.Time）；**加入先后就是 `Members` 切片的
+  位置**（只尾部追加、删除走剪切，`members[0]` 永远是最早加入的剩余成员）。
+  **不存账号、不存名字、不存 Zone。**
+- `Invite`：`ID`、`Inviter`、`Target`、`CtxPartyID`（发起时邀请人的队伍，0=无队）、
+  `ExpiresAt`、`Hidden`（目标屏蔽了邀请者）。
+- 反向索引 `partyByMember map[CharRef]*Party`（同一角色至多一队的强制点）、
+  计数 `pendingByInviter map[CharRef]int`（含隐藏，O(1) 上限检查）。
+- 状态只经一个互斥区修改（§4）。
+
+### 3.3 命令、错误与校验顺序
+
+命令（全部为 `Manager` 方法，返回 `Result`）：
+
+| 命令 | 语义 |
+| --- | --- |
+| `Invite(actor, target, InviteFacts, reqID)` | 发出邀请（限速→目标校验→建单） |
+| `Respond(actor, inviter, accept, RespondFacts, reqID)` | 接受/拒绝；**先消费邀请再校验**（同原版） |
+| `Leave(actor, reqID)` | 主动退队 |
+| `Kick(actor, target, reqID)` | 队长踢人（允许踢离线成员） |
+| `TransferLeader(actor, target, reqID)` | 队长转让 |
+| `OnZoneSwitch(actor)` | **no-op**：切区不离队（显式建模，返回 OK、零事件） |
+| `OnChatDisconnect(actor)` | **no-op**：仅聊天断线不离队（同上） |
+| `OnOffline(actor, sessionGen, reqID)` | 真实离线：进宽限、占名额，返回 `Ticket`（含代次与到期时刻） |
+| `OnReconnect(actor, sessionGen, reqID)` | 重连：取消宽限，恢复 Active |
+| `ExpireOffline(ticket)` | **迟到的超时回调**：代次/状态不匹配即 `ErrStaleTicket`，绝不移除已重连角色 |
+| `Expire()` | 命令式清扫：过期邀请、宽限到期（按离队处理）、去重表与限速桶清理；返回待投递事件 |
+| `Snapshot(actor)` | 只读视图：队伍（ID/Revision/队长/资历序成员+在线态）+ 收到的未决邀请 |
+| `Stats()` | 计数（建队/邀请/接受/拒绝/过期/踢出/限速/隐藏/离线/重连…） |
+
+错误码（枚举，逻辑不依赖文案）：`OK`、`ErrRateLimited`、`ErrTargetUnavailable`
+（不存在/敌对/离线/邀请者屏蔽目标——**同一码**）、`ErrSelfInvite`、
+`ErrInviterPartyFull`、`ErrTargetInOwnParty`、`ErrTargetInOtherParty`、
+`ErrAlreadyInvited`、`ErrTooManyPending`、`ErrNoInvitation`（无邀请/隐藏/屏蔽复检）、
+`ErrInviteStale`（原组队上下文失效/邀请者不存在）、`ErrAlreadyInParty`、
+`ErrPartyFull`、`ErrNotInParty`、`ErrNotLeader`、`ErrNotMember`、`ErrKickSelf`、
+`ErrAlreadyLeader`、`ErrAlreadyOffline`、`ErrAlreadyOnline`、`ErrStaleTicket`、
+`ErrNotDue`（回调早于到期）、`ErrRequestConflict`（同请求 ID 不同内容）。
+
+**Invite 校验顺序**（对齐原版，超限不泄露目标状态）：
+去重 → 限速桶 → 目标存在/在世/同阵营（统一不可用）→ 自邀 → 邀请者队伍满 →
+目标已在队（区分“在你的队/在别的队”）→ 重复邀请 → 未决上限 → 建单（Hidden=
+目标屏蔽邀请者时静默：**邀请者仍收到 OK、零事件投递给目标**）。
+
+**Respond 校验顺序**（同原版的“先消费再校验”，失败的接受也消耗邀请；唯一
+不消费的出口是“邀请者不在世界”——一次瞬时的在场缺口不能毁掉邀请，D9）：
+去重 → 找到未决且非隐藏的邀请（否则 `ErrNoInvitation`）→ 拒绝分支
+（消费 + `InviteCancelled(Declined)` 给邀请者 + OK）→ 邀请者角色不存在
+（消费 + `ErrInviteStale`）→ 邀请者不在世界（**不消费** + `ErrNoInvitation`）
+→ **消费** → 双向屏蔽复检（命中=消费后 `ErrNoInvitation`，静默）→
+接受者已在队 → 同阵营 → **Ctx 校验** → 容量 → 执行。
+拒绝的事件只发给邀请者（接受者自己的提示框由接入层在 RPC 返回时本地关闭，
+不发回声事件）。
+
+### 3.4 事件（结构化，核心零文案）
+
+`Event{Kind, PartyID, Revision, InviteID, Inviter, Target, Subject, NewLeader,
+Reason, Recipients []CharRef}` —— 每条事件标明**接收角色、队伍 ID、版本、类型**；
+由命令返回（`Result.Events`），调用方**解锁之后**再投递（核心不发网）。
+
+- `InviteCreated` → 仅目标（隐藏邀请不产生）
+- `InviteCancelled` + `Reason ∈ {Declined, Expired, JoinedParty, Left,
+  Kicked, OfflineExpired, PartyDisbanded}`（入队撤销用 `JoinedParty`；
+  成员关系终止撤销复用该次终止自己的原因）：
+  - `Declined` → 邀请者（“X 拒绝了”）；
+  - `Expired` → 邀请者 + 可见时的目标（隐藏只通知邀请者，同原版）；
+  - `JoinedParty` → 被加入者本人（其未决邀请全部失效；建队时也作用于
+    邀请者，且两者的**已发出**邀请一并失效，D5）；
+  - `Left`/`Kicked`/`OfflineExpired`/`PartyDisbanded` → 每份邀请的目标
+    （邀请人的成员关系终止，D5）。
+- `MemberJoined` → 全体成员（含新成员）；`MemberLeft` + `Reason ∈ {Left, Kicked,
+  OfflineExpired}` → 变更后的剩余成员（`Kicked` 时**含被踢者**，由调用方跳过离线者）；
+  `LeaderChanged` → 全体；`PartyDisbanded` → 解散时的剩余成员；
+  `MemberOffline` / `MemberReconnected` → 其余成员。
+- 需要推 `PARTY_ROSTER` 的时机（接入层）：`MemberJoined/MemberLeft/LeaderChanged/
+  PartyDisbanded`；邀请类事件推 `PARTY_INVITATION`。
+
+### 3.5 时钟与过期
+
+`Clock interface { Now() time.Time }`，构造时注入（默认真实时钟）。单测注入假时钟
+并 `Advance`，**不 sleep**。语义：邀请在 `now >= ExpiresAt`（创建+60s）时过期
+（恰好60 秒即过期，59.999 秒仍在）；离线席位在 `now >= OfflineSince+300s` 时按
+离队处理（299 秒重连存活、300 秒到期）。两条过期路径：
+`Expire()` 周期扫描（接入层一个 ticker 驱动整个 Manager）与
+`ExpireOffline(ticket)` 迟到回调（代次校验，见 §4）。
+
+### 3.6 快照只读性
+
+`Snapshot` 返回值类型全部为值类型 + 每次新建的 slice（`[]MemberSnapshot`、
+`[]InviteSnapshot`），**不含 map、不含账号 ID、不含内部指针**；调用方修改返回值
+后再次快照/内部状态必须不变（有专门测试 `TestSnapshotIsolation`）。
+
+## 4. 并发模型
+
+- **单进程单互斥区**：`Manager.mu` 覆盖每条命令的完整校验+变更，一个短临界区
+  跨队伍覆盖所有不变量（`partyByMember` 是“同一角色至多一队”的唯一强制点——
+  两个队伍争抢同一人必须在同一个锁下裁决，不能按单队加锁）。
+- **临界区内无 IO**：不发网、不读库、不格式化文案、不 sleep。外部事实（阵营、
+  在世、屏蔽、邀请者是否存在）由调用者在**进入临界区之前**解析进 `Facts` 传入；
+  事件在返回值里带回，由调用者**解锁之后**投递。
+- **测试替身**：`Facts` 即替身契约——将来由接入层（Nakama RPC）负责：从社交存储
+  （账号屏蔽批量读，复用聊天的 `ReadSocialBatch` 模式）、在场表（`chatPresenceOf`
+  模式）与角色存储（存在性/阵营）在**每次调用前即时**取数并填入 `Facts`；
+  文档在 §7 标注该职责。核心只消费事实，不判断事实的新鲜度（调用者责任）。
+- **零常驻 goroutine**：不为邀请/离线起定时器；全部过期走 `Expire()` 扫描与
+  `ExpireOffline` 回调（调用方持有 ticket，可选）。
+- **会话代次**：`OnOffline(actor, gen)` 记录当时的 `SessionGen` 并返回
+  `Ticket{CharRef, Gen, DueAt}`；`OnReconnect` 提当代次并恢复 Active；
+  迟到的 `ExpireOffline(ticket)` 在“已重连 / 代次已推进 / 已移除”时返回
+  `ErrStaleTicket` **不产生任何变更**——旧超时回调永远无法移除已重新上线的角色。
+- **不变量检查**：`checkInvariants()`（仅测试用）在每个用例收尾校验：
+  队伍 2..5 人、队长在名单内、资历序递增、`partyByMember` 与名单双向一致、
+  同一 CharRef 至多一队、未决邀请的 (邀请者,目标) 对唯一、在队者不持有未决邀请、
+  计数器与实际一致、Revision 单调。
+
+## 5. 已实现功能（对照任务书20项）
+
+1. ✅ `Manager`（单进程，等价于任务书的 PartyManager）
+2. ✅ 成员数据模型（CharRef 键、状态、代次；加入序=切片位置）
+3. ✅ 邀请（含限速、上限、隐藏、Ctx）
+4. ✅ 接受与拒绝（原子复验：身份/阵营/屏蔽/上下文/容量/在队状态）
+5. ✅ 邀请 60 秒超时（恰好 60s 边界语义）
+6. ✅ 每邀请人最多 5 份未决（含隐藏）
+7. ✅ 每队最多 5 人（邀请时与接受时双重检查）
+8. ✅ 同阵营与账号屏蔽规则（统一不可用码 + 隐藏邀请 + 接受时双向复检）
+9. ✅ 队长权限（踢人/转让仅队长）
+10. ✅ 踢出队员（含踢离线成员）
+11. ✅ 转让队长（自转让/非成员/非队长各有明确错误）
+12. ✅ 队长退出后自动继任（最早加入的剩余成员）
+13. ✅ 成员不足 2 人自动解散（清反向索引、发事件）
+14. ✅ 断线后 5 分钟保留（占名额，到期按离队）
+15. ✅ 重连恢复与旧回调失效（代次 Ticket + `ErrStaleTicket`）
+16. ✅ 跨 Zone 切换保留队伍（`OnZoneSwitch` no-op；核心根本不含 Zone 字段）
+17. ✅ 请求幂等与队伍版本号（RequestID 去重重放 + 冲突检测 + Revision）
+18. ✅ 业务事件（§3.4，含接收角色/队伍 ID/版本/类型，解锁后投递）
+19. ✅ 可注入时钟（单测不等待 60s/300s）
+20. ✅ 状态只读快照（深拷贝、无内部别名，有污染测试）
+
+## 6. 未实现与限制（诚实清单）
+
+- **单 Nakama 节点临时队伍**：状态全在进程内存，**进程重启即全部解散**
+  （重连的玩家会拿到“不在队伍中”的空快照）。
+- **多实例部署不支持**：两个 Nakama runtime 各持一份 Manager 会把同一角色裁决进
+  不同队伍；横向扩容前必须把队伍状态外置（数据库/单点会话）。本阶段明确按
+  **单节点**交付。
+- 不含：Nakama RPC 绑定、WebSocket 推送、`PARTY_ROSTER/INVITATION/STATUS` 线格式、
+  名字→CharRef 解析、限速提示文案与洪水 strike、2Hz 状态、队伍聊天频道、
+  经验/任务共享、Godot `PartyState/HUD` 接线、持久化。
+- 核心不存显示名/账号：接入层必须能在投递时解析（聊天层 `chatRefFacts` 同款缓存）。
+- `Expire()` 的调用频率由接入层保证（建议 1s ticker）；本核心不自证调用周期。
+
+## 7. 后续接入步骤（M6-2C.2，待聊天验收合入后）
+
+1. **Nakama RPC**：`party_invite/respond/leave/kick/leader/...` 处理器 →
+   会话取 CharRef → **调用前**解析 `Facts`（社交存储批量读屏蔽、在场表判在世、
+   角色存储判存在与阵营——全部在临界区外）→ 调 `Manager` → 把 `Result.Events`
+   在解锁后编码成 `0x4D/0x4E` 推送、按错误码渲染系统行文案。
+2. **过期驱动**：runtime 挂一个 1s ticker 调 `Expire()`，事件批量投递；
+   `OnOffline/OnReconnect` 由会话断开/重连钩子调用（区分聊天断线与真实离线：
+   聊天 socket 断 → `OnChatDisconnect`；Zone 会话消失 → `OnOffline`）。
+3. **重连恢复**：重连成功后客户端拉 `Snapshot` → 解析名字 → 重建
+   `PartyState`（名册 + 未决邀请 + Revision，旧 Revision 的迟到推送丢弃）。
+4. **Go Zone**：后续经验/任务共享读取队伍时，同样经 Facts/快照边界，不在 Tick 内。
+5. **Godot**：`PartyState` 已按名册/邀请/状态分好工，接线只差消息源；
+   `/invitar` `/salir` `/expulsar` `/lider` → 对应 RPC。
+6. 聊天验收恢复后：按任务书完成其余回归与发布，将最新 main 合入本分支复跑，
+   再开始 M6-2C.2 实际接入。
+
+## 8. 测试与证据
+
+全部为纯 Go 单测（假时钟、无 sleep、无 PostgreSQL/Nakama/图形客户端），
+2026-12-19 在 `nakama-server/` 执行：
+
+```bash
+gofmt -l internal/party                      # 输出为空 = 格式干净
+go vet ./internal/party                      # 通过
+go test -count=1 ./internal/party            # ok ...0.447s，35 个用例全过
+go test -count=1 ./...                       # api 无测试；主包 ok 3.031s；internal/party ok
+go test -race -count=1 ./internal/party      # 本机 CGO_ENABLED=0、无 gcc → 用既有
+                                             # golang:1.23 镜像的一次性 docker run
+                                             # --rm（未启动/重启任何服务）
+                                             # → ok ...1.040s，0 DATA RACE
+```
+
+**35 =29 功能 +6 并发**（`manager_test.go` / `concurrent_test.go`）：
+
+- **生命周期与边界**：正常邀请/接受/拒绝、恰好60 秒过期（59.999s 未过期、
+  60.000s 过期）、隐藏邀请（到期只通知邀请者）、限速（突发3、第4次拒、
+  2 秒后恢复；被拒尝试也耗令牌——与原版一致）、未决上限5（含隐藏槽）、
+  统一不可用码（不存在/离线/敌对/自屏蔽同码）、自邀/在你的队/在别的队/
+  重复邀请/满队各有专码。
+- **接受时复验**：邀请与接受之间发生屏蔽（双向：静默+消费）、已在队
+  （公共 API 下由不变量保证不可达——测试直接构造状态钉住该分支与专码）、
+  满员（消费）、邀请者角色消失=Stale、邀请者离线=**不消费**（重连后原
+  邀请仍可用）、幂等（同 ID 静默重放零事件、新 ID=邀请已消费、同 ID 异
+  载荷=Conflict）。
+- **队长与解散**：继任顺序（最早加入的剩余成员）、踢人权限链
+  （非队长/踢自己/非成员/不在队各有专码）、只剩一人解散并清反向索引、
+  转让规则（自转让/非成员/非队长/老队长失效）、解散重建后旧邀请零污染、
+  邀请人退队与入队都会撤销其发出的邀请（Reason 对齐 D5）、无关邀请
+  不受影响（只清该清的）。
+- **会话模型**：切区与仅聊天断线=显式 no-op、断线299 秒重连存活 / 恰好
+  300 秒到期、队长离线宽限期内保留队长、宽限到期才继任、迟到回调
+  （旧代次 Ticket=StaleTicket、未到期=NotDue、过期后重连=NotInParty）、
+  重复 Offline/Reconnect 各有专码。
+- **快照与计数**：调用方恶意改写快照后内部状态不变（名册与邀请两视图、
+  切片互不别名）、Stats 计数与实时仪表核对。
+- **并发（`concurrent_test.go`：每场景50 轮、通道同步启动、逐轮检查
+  双方返回值 + 事件 + 全量成员 + 反向索引不变量）**：
+  1. 四人队最后一个名额双人抢——恰一人 OK、一人 `ErrPartyFull`、恰一个
+     `MemberJoined`、终态5 人；
+  2. 两队**同时邀请**同一角色（两份邀请都成立）再**同时接受**——恰一人
+     OK、败者 `ErrNoInvitation`（其邀请随胜者入队被清）、胜者队伍3 人、
+     败者队伍原样；
+  3. 同一邀请重复接受——同 ID=一次真实 + 一次静默重放（零事件）；
+     新 ID=一次真实 + 一次 `ErrNoInvitation`；两种到达顺序都覆盖；
+  4. 邀请人退出 vs 接受——两种串行化分别断言终态（先接受：入队后
+     退出、继任正确；先退出：邀请已撤、`ErrNoInvitation`）；
+  5. 解散 vs 接受——先接受则终态 {A,X}，先解散则零残留零邀请；
+  6. 转让 vs 退出——两种串行化的 leader（C 或 B）与事件、快照一致，
+     终态恒为 {B,C}。
