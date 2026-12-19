@@ -32,6 +32,11 @@ type fDir struct {
 	realm   map[party.CharRef]int
 	blocks  map[[2]string]bool // account → account (both directions tested)
 	names   map[party.CharRef]string
+	// slow-lookup takeover hook (H1): bump gen[bumpRef] on the Nth
+	// Realm call so a test can land a session switch mid-command
+	realmCalls      int
+	bumpAtRealmCall int
+	bumpRef         party.CharRef
 }
 
 func newFDir() *fDir {
@@ -61,7 +66,15 @@ func (d *fDir) Owned(user string, ref party.CharRef) bool {
 func (d *fDir) InWorld(ref party.CharRef) bool      { return d.inWorld[ref] }
 func (d *fDir) SessionGen(ref party.CharRef) uint64 { return d.gen[ref] }
 func (d *fDir) Zone(ref party.CharRef) string       { return d.zone[ref] }
+
+// Realm optionally bumps a session generation on the Nth call, so a test
+// can land a takeover in the middle of a command's fact lookup (H1
+// slow-query recheck).
 func (d *fDir) Realm(ref party.CharRef) (int, bool) {
+	d.realmCalls++
+	if d.bumpAtRealmCall > 0 && d.realmCalls == d.bumpAtRealmCall {
+		d.gen[d.bumpRef]++
+	}
 	r, ok := d.realm[ref]
 	return r, ok
 }

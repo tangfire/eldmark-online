@@ -27,6 +27,12 @@ import (
 	"time"
 )
 
+// NoPartyID is the sentinel party id of an explicit PARTYLESS snapshot:
+// the server tells a member-less receiver "you have no party" with a
+// valid message (never a zero-value struct), so the client can drop an
+// old roster (M6-2C-NIGHT-02 H2).
+const NoPartyID = "0"
+
 // Message type names on the wire.
 const (
 	TypeInvitation          = "party_invitation"

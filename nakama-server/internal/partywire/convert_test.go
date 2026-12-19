@@ -76,16 +76,36 @@ func TestConvertInvitationCarriesNameAndTTL(t *testing.T) {
 	}
 }
 
-func TestConvertSnapshotRefusesPartyless(t *testing.T) {
-	if _, ok := Snapshot(party.Snapshot{InParty: false}, nil, nil, 0, time.Now()); ok {
-		t.Fatal("a partyless snapshot must not be produced")
+// A partyless receiver gets an EXPLICIT empty snapshot (H2): a valid
+// message with the NoPartyID sentinel, an authoritative empty member
+// list (never a nil/zero value) and the pending invitations — the
+// client uses it to drop an old roster.
+func TestConvertSnapshotPartylessIsExplicit(t *testing.T) {
+	empty := Snapshot(party.Snapshot{InParty: false}, nil, nil, 0, time.Now())
+	if empty.Type != TypeSnapshot || empty.PartyID != NoPartyID || empty.Revision != "0" {
+		t.Fatalf("partyless snapshot = %+v, want a valid NoPartyID message", empty)
 	}
-	snap, ok := Snapshot(party.Snapshot{
+	if empty.Members == nil || len(empty.Members) != 0 {
+		t.Fatalf("members = %#v, want a non-nil empty list (JSON [])", empty.Members)
+	}
+	if empty.Status == nil || len(empty.Status) != 0 {
+		t.Fatalf("status = %#v, want a non-nil empty list", empty.Status)
+	}
+	// …and it carries the receiver's still-pending invitations
+	withInvite := Snapshot(party.Snapshot{
+		Invites: []party.InviteSnapshot{{ID: 9, Inviter: "cr_c",
+			ExpiresAt: time.Now().Add(time.Second)}},
+	}, map[party.CharRef]string{"cr_c": "Carol"}, nil, 0, time.Now())
+	if len(withInvite.Invites) != 1 || withInvite.Invites[0].InviteID != "9" {
+		t.Fatalf("invites = %+v", withInvite.Invites)
+	}
+
+	snap := Snapshot(party.Snapshot{
 		InParty: true,
 		Party: &party.PartySnapshot{ID: 5, Revision: 3, Leader: "cr_a",
 			Members: []party.MemberSnapshot{{CharRef: "cr_a", Online: true}}},
 	}, map[party.CharRef]string{"cr_a": "Alice"}, nil, 0, time.Now())
-	if !ok || snap.PartyID != "5" || snap.Revision != "3" || snap.StatusSeq != "0" {
+	if snap.PartyID != "5" || snap.Revision != "3" || snap.StatusSeq != "0" {
 		t.Fatalf("snapshot = %+v", snap)
 	}
 	if len(snap.Members) != 1 || snap.Members[0].Name != "Alice" {

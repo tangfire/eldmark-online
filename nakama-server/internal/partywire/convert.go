@@ -104,35 +104,44 @@ func Event(ev party.Event, names map[party.CharRef]string, inviteTTL time.Durati
 }
 
 // Snapshot builds the reconnect payload from the core's snapshot plus
-// the freshest status frame the sender has ("" seq = none yet). Returns
-// ok=false when the receiver is not in a party — there is nothing to
-// restore and the client keeps its empty state.
+// the freshest status frame the sender has ("" seq = none yet).
+//
+// A receiver WITHOUT a party still gets a valid message (M6-2C-NIGHT-02
+// H2): the explicit partless snapshot carries PartyID NoPartyID, an
+// authoritative EMPTY member list (so an old roster is dropped) and the
+// still-pending invitations. A zero-value struct is never a success
+// result.
 func Snapshot(snap party.Snapshot, names map[party.CharRef]string,
-	status []StatusMember, statusSeq uint64, now time.Time) (PartySnapshot, bool) {
-	if !snap.InParty || snap.Party == nil {
-		return PartySnapshot{}, false
-	}
+	status []StatusMember, statusSeq uint64, now time.Time) PartySnapshot {
 	out := PartySnapshot{
 		Type:      TypeSnapshot,
-		PartyID:   U64(uint64(snap.Party.ID)),
-		Revision:  U64(snap.Party.Revision),
-		Leader:    string(snap.Party.Leader),
-		Members:   make([]RosterMember, 0, len(snap.Party.Members)),
+		PartyID:   NoPartyID,
+		Revision:  U64(0),
+		Leader:    "",
+		Members:   make([]RosterMember, 0),
 		Invites:   make([]PartyInvitation, 0, len(snap.Invites)),
-		Status:    append([]StatusMember(nil), status...),
-		StatusSeq: U64(statusSeq),
+		Status:    make([]StatusMember, 0),
+		StatusSeq: U64(0),
 	}
-	for _, m := range snap.Party.Members {
-		name := names[m.CharRef]
-		if name == "" {
-			name = string(m.CharRef)
+	if snap.InParty && snap.Party != nil {
+		out.PartyID = U64(uint64(snap.Party.ID))
+		out.Revision = U64(snap.Party.Revision)
+		out.Leader = string(snap.Party.Leader)
+		out.Members = make([]RosterMember, 0, len(snap.Party.Members))
+		for _, m := range snap.Party.Members {
+			name := names[m.CharRef]
+			if name == "" {
+				name = string(m.CharRef)
+			}
+			out.Members = append(out.Members, RosterMember{
+				Ref: string(m.CharRef), Name: name, Online: m.Online,
+			})
 		}
-		out.Members = append(out.Members, RosterMember{
-			Ref: string(m.CharRef), Name: name, Online: m.Online,
-		})
+		out.Status = append([]StatusMember(nil), status...)
+		out.StatusSeq = U64(statusSeq)
 	}
 	for _, inv := range snap.Invites {
 		out.Invites = append(out.Invites, Invitation(inv, names[inv.Inviter], now))
 	}
-	return out, true
+	return out
 }

@@ -43,8 +43,9 @@ func TestReceiverRosterOrdering(t *testing.T) {
 	mustApply(t, r, rosterMsg("7", "6", "cr_a", "cr_a", "cr_b", "cr_c"), Applied)
 	// an OLD roster (reordered): dropped, state untouched
 	mustApply(t, r, rosterMsg("7", "5", "cr_z", "cr_z"), Dropped)
-	// a version jump: not applied, snapshot requested
-	if pid := mustApply(t, r, rosterMsg("7", "9", "cr_a"), Resync); pid != "7" {
+	// a version jump: not applied, snapshot requested (the probe carries
+	// members — an EMPTY roster is the leaver clear message, not a jump)
+	if pid := mustApply(t, r, rosterMsg("7", "9", "cr_a", "cr_a"), Resync); pid != "7" {
 		t.Fatalf("resync party = %q", pid)
 	}
 	roster, ok := r.Roster("7")
@@ -185,11 +186,18 @@ func TestReceiverTombstones(t *testing.T) {
 	if _, ok := r.Roster("7"); ok {
 		t.Fatal("a disbanded party must not report a live roster")
 	}
-	// only a snapshot brings it back
+	// H4: a snapshot for the DISBANDED id is stale forever — party ids
+	// are never reused, so even a newer revision cannot revive it
 	mustApply(t, r, PartySnapshot{Type: TypeSnapshot, PartyID: "7", Revision: "4",
+		Leader: "cr_a", Members: []RosterMember{{Ref: "cr_a", Name: "A"}}}, Dropped)
+	if _, ok := r.Roster("7"); ok {
+		t.Fatal("a snapshot revived the disbanded party")
+	}
+	// a genuinely rebuilt party arrives under a NEW id and recovers
+	mustApply(t, r, PartySnapshot{Type: TypeSnapshot, PartyID: "8", Revision: "1",
 		Leader: "cr_a", Members: []RosterMember{{Ref: "cr_a", Name: "A"}}}, Applied)
-	if _, ok := r.Roster("7"); !ok {
-		t.Fatal("snapshot did not revive the party")
+	if _, ok := r.Roster("8"); !ok {
+		t.Fatal("the rebuilt party (new id) did not recover")
 	}
 }
 

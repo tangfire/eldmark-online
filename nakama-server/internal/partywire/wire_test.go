@@ -106,21 +106,15 @@ func goldenMessages() []struct {
 		})},
 		{"status_2", PartyStatus{Type: TypeStatus, PartyID: "3", Seq: "41", Members: statusTwo}},
 		{"status_5", PartyStatus{Type: TypeStatus, PartyID: "7", Seq: "97", Members: statusFive}},
-		{"snapshot_2", func() any {
-			snap, ok := Snapshot(party.Snapshot{
-				InParty: true,
-				Party: &party.PartySnapshot{
-					ID: 3, Revision: 12, Leader: "cr_alice", Members: two,
-				},
-				Invites: []party.InviteSnapshot{{
-					ID: 11, Inviter: "cr_carol", ExpiresAt: wireNow.Add(55 * time.Second),
-				}},
-			}, names, statusTwo, 41, wireNow)
-			if !ok {
-				panic("snapshot fixture")
-			}
-			return snap
-		}()},
+		{"snapshot_2", Snapshot(party.Snapshot{
+			InParty: true,
+			Party: &party.PartySnapshot{
+				ID: 3, Revision: 12, Leader: "cr_alice", Members: two,
+			},
+			Invites: []party.InviteSnapshot{{
+				ID: 11, Inviter: "cr_carol", ExpiresAt: wireNow.Add(55 * time.Second),
+			}},
+		}, names, statusTwo, 41, wireNow)},
 	}
 }
 

@@ -106,6 +106,36 @@ func (s *Service) owned(a Actor) error {
 	return nil
 }
 
+// guard is the uniform precondition of every GAMEPLAY command: the
+// session owns the bound character, the character is present, and the
+// session generation EQUALS the directory's current one. A stale
+// connection (an older generation after a reconnect or takeover) may
+// never act — M6-2C-NIGHT-02 H1. Actor.Gen is filled by the RPC layer
+// from the trusted server-side session, never from a client payload.
+func (s *Service) guard(a Actor) error {
+	if err := s.owned(a); err != nil {
+		return err
+	}
+	if !s.dir.InWorld(a.Ref) {
+		return ErrNotInWorld
+	}
+	if a.Gen != s.dir.SessionGen(a.Ref) {
+		return ErrWrongSession
+	}
+	return nil
+}
+
+// recheckGen runs AFTER the (possibly slow) fact queries: a session
+// takeover that lands while the caller was reading storage invalidates
+// the command before it can touch the Manager ("slow query, then
+// re-verify" — the old connection must not change party state).
+func (s *Service) recheckGen(a Actor) error {
+	if a.Gen != s.dir.SessionGen(a.Ref) {
+		return ErrWrongSession
+	}
+	return nil
+}
+
 // deliver pushes the result's events AFTER the unlock (the core built
 // them inside the critical section; the adapter never sends while the
 // lock is held). Failed commands still carry their lazy-cleanup events
@@ -126,7 +156,20 @@ func (s *Service) deliver(a Actor, res party.Result) {
 	}
 	for _, ev := range res.Events {
 		learn(ev.Inviter, ev.Target, ev.Subject, ev.NewLeader)
-		msg, ok := partywire.Event(ev, names, party.InviteTTL, s.clk.Now())
+		// An invitation's countdown comes from its CREATION deadline: a
+		// delayed push must not hand out a fresh60 s (M6-2C-NIGHT-02 H3).
+		// If the invitation is already gone (cancelled/consumed while
+		// this push waited), the message is skipped — the receiver's
+		// retired-id set is the second layer.
+		ttl := time.Duration(party.InviteTTL)
+		if ev.Kind == party.EventInviteCreated {
+			exp, found := s.inviteDeadline(ev.InviteID, ev.Target)
+			if !found {
+				continue
+			}
+			ttl = exp.Sub(s.clk.Now())
+		}
+		msg, ok := partywire.Event(ev, names, ttl, s.clk.Now())
 		if !ok {
 			continue
 		}
@@ -145,6 +188,18 @@ func (s *Service) deliver(a Actor, res party.Result) {
 			}
 		}
 	}
+}
+
+// inviteDeadline looks up the creation deadline of an invitation in the
+// target's current view (post-command state, outside the core lock).
+func (s *Service) inviteDeadline(id party.InviteID, target party.CharRef) (time.Time, bool) {
+	snap := s.mgr.Snapshot(target)
+	for _, inv := range snap.Invites {
+		if inv.ID == id {
+			return inv.ExpiresAt, true
+		}
+	}
+	return time.Time{}, false
 }
 
 func rostered(k party.EventKind) bool {
@@ -180,16 +235,16 @@ func (s *Service) rosterMessage(recipient party.CharRef, pid party.PartyID) part
 // Invite sends an invitation after resolving every world fact outside
 // the lock (existence, presence, realm, both block directions).
 func (s *Service) Invite(a Actor, target party.CharRef, requestID string) (party.Result, error) {
-	if err := s.owned(a); err != nil {
+	if err := s.guard(a); err != nil {
 		return party.Result{}, err
-	}
-	if !s.dir.InWorld(a.Ref) {
-		return party.Result{}, ErrNotInWorld
 	}
 	tRealm, tExists := s.dir.Realm(target)
 	iRealm, iExists := s.dir.Realm(a.Ref)
 	if !iExists {
 		return party.Result{}, ErrNotInWorld // the actor vanished mid-call
+	}
+	if err := s.recheckGen(a); err != nil {
+		return party.Result{}, err // the session switched during the lookup
 	}
 	f := party.InviteFacts{
 		TargetExists:        tExists,
@@ -207,16 +262,16 @@ func (s *Service) Invite(a Actor, target party.CharRef, requestID string) (party
 // Respond accepts or declines the invitation named by inviteID.
 func (s *Service) Respond(a Actor, inviter party.CharRef, inviteID party.InviteID,
 	accept bool, requestID string) (party.Result, error) {
-	if err := s.owned(a); err != nil {
+	if err := s.guard(a); err != nil {
 		return party.Result{}, err
-	}
-	if !s.dir.InWorld(a.Ref) {
-		return party.Result{}, ErrNotInWorld
 	}
 	iRealm, iExists := s.dir.Realm(inviter)
 	aRealm, aExists := s.dir.Realm(a.Ref)
 	if !aExists {
 		return party.Result{}, ErrNotOwned
+	}
+	if err := s.recheckGen(a); err != nil {
+		return party.Result{}, err // the session switched during the lookup
 	}
 	f := party.RespondFacts{
 		InviterExists:      iExists,
@@ -234,7 +289,7 @@ func (s *Service) Respond(a Actor, inviter party.CharRef, inviteID party.InviteI
 // Leave leaves the actor's party, optionally bound to the party id the
 // client displayed (a late button from a dead membership is refused).
 func (s *Service) Leave(a Actor, expectParty party.PartyID, requestID string) (party.Result, error) {
-	if err := s.owned(a); err != nil {
+	if err := s.guard(a); err != nil {
 		return party.Result{}, err
 	}
 	res := s.mgr.Leave(a.Ref, expectParty, requestID)
@@ -245,7 +300,7 @@ func (s *Service) Leave(a Actor, expectParty party.PartyID, requestID string) (p
 // Kick removes target from the actor's party (captain only, in core).
 func (s *Service) Kick(a Actor, target party.CharRef, expectParty party.PartyID,
 	requestID string) (party.Result, error) {
-	if err := s.owned(a); err != nil {
+	if err := s.guard(a); err != nil {
 		return party.Result{}, err
 	}
 	res := s.mgr.Kick(a.Ref, target, expectParty, requestID)
@@ -256,7 +311,7 @@ func (s *Service) Kick(a Actor, target party.CharRef, expectParty party.PartyID,
 // TransferLeader hands the captaincy over (captain only, in core).
 func (s *Service) TransferLeader(a Actor, target party.CharRef, expectParty party.PartyID,
 	requestID string) (party.Result, error) {
-	if err := s.owned(a); err != nil {
+	if err := s.guard(a); err != nil {
 		return party.Result{}, err
 	}
 	res := s.mgr.TransferLeader(a.Ref, target, expectParty, requestID)
@@ -267,16 +322,18 @@ func (s *Service) TransferLeader(a Actor, target party.CharRef, expectParty part
 // ZoneSwitch is the explicit no-op: a zone change never leaves the party
 // (SOC-22) and pushes nothing.
 func (s *Service) ZoneSwitch(a Actor) (party.Result, error) {
-	if err := s.owned(a); err != nil {
+	if err := s.guard(a); err != nil {
 		return party.Result{}, err
 	}
 	return s.mgr.OnZoneSwitch(a.Ref), nil
 }
 
-// Offline records a real disconnect. The caller's generation must not be
-// older than the directory's current one: a late notice from a dead
-// session is refused before it can touch the core (defense in depth on
-// top of the core's own stale-generation rule).
+// Offline records a real disconnect. LIFECYCLE command (M6-2C-NIGHT-02
+// H1): it deliberately does NOT require presence or generation equality —
+// the actor is going offline — but a notice from a generation OLDER than
+// the directory's current one is refused before it can touch the core
+// (a newer generation may lead the directory: the offline notice of the
+// session presence has not registered yet).
 func (s *Service) Offline(a Actor, requestID string) (party.Result, error) {
 	if err := s.owned(a); err != nil {
 		return party.Result{}, err
@@ -306,7 +363,7 @@ func (s *Service) Reconnect(a Actor, requestID string) (party.Result, error) {
 // Snapshot is the reconnect pull: the core's read-only view plus the
 // wire message for the caller (no events — a read pushes nothing).
 func (s *Service) Snapshot(a Actor) (party.Snapshot, partywire.PartySnapshot, error) {
-	if err := s.owned(a); err != nil {
+	if err := s.guard(a); err != nil {
 		return party.Snapshot{}, partywire.PartySnapshot{}, err
 	}
 	snap := s.mgr.Snapshot(a.Ref)
@@ -319,7 +376,7 @@ func (s *Service) Snapshot(a Actor) (party.Snapshot, partywire.PartySnapshot, er
 	} else {
 		names = map[party.CharRef]string{}
 	}
-	wire, _ := partywire.Snapshot(snap, names, nil, 0, s.clk.Now())
+	wire := partywire.Snapshot(snap, names, nil, 0, s.clk.Now())
 	return snap, wire, nil
 }
 
@@ -329,7 +386,7 @@ func (s *Service) Snapshot(a Actor) (party.Snapshot, partywire.PartySnapshot, er
 // hides the line even between party members). The WebSocket itself is
 // M6-2C.2; this is the routing contract.
 func (s *Service) PartyChat(a Actor, text string) ([]party.CharRef, error) {
-	if err := s.owned(a); err != nil {
+	if err := s.guard(a); err != nil {
 		return nil, err
 	}
 	snap := s.mgr.Snapshot(a.Ref)

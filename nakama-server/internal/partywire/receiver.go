@@ -72,6 +72,11 @@ type Receiver struct {
 	pendingResync map[string]bool
 	eventKeys     map[string]bool
 	eventOrder    []string
+	// retired are invitation ids that were cancelled (or dropped by an
+	// authoritative snapshot): a delayed duplicate of the create message
+	// can never resurrect them (M6-2C-NIGHT-02 H3). Bounded FIFO.
+	retired      map[uint64]bool
+	retiredOrder []uint64
 }
 
 // NewReceiver builds an empty receiver.
@@ -81,6 +86,7 @@ func NewReceiver() *Receiver {
 		invites:       map[uint64]PartyInvitation{},
 		pendingResync: map[string]bool{},
 		eventKeys:     map[string]bool{},
+		retired:       map[uint64]bool{},
 	}
 }
 
@@ -138,6 +144,9 @@ func (r *Receiver) Apply(data []byte) (Outcome, string) {
 		if !ok || m.From == "" {
 			return Dropped, ""
 		}
+		if r.retired[id] {
+			return Dropped, "" // cancelled before: a late create never resurrects it
+		}
 		if _, dup := r.invites[id]; dup {
 			return Dropped, "" // redelivered invitation
 		}
@@ -156,6 +165,7 @@ func (r *Receiver) Apply(data []byte) (Outcome, string) {
 			return Dropped, "" // unknown or already retired id: no-op
 		}
 		delete(r.invites, id)
+		r.retireInvite(id)
 		return Applied, ""
 	case TypeSnapshot:
 		var m PartySnapshot
@@ -175,6 +185,9 @@ func (r *Receiver) applyRoster(m PartyRoster) Outcome {
 	}
 	v := r.parties[m.PartyID]
 	if v == nil {
+		if len(m.Members) == 0 {
+			return Dropped // nothing to clear (and a baseline is never empty)
+		}
 		// Baseline: the first roster for this party fixes the revision
 		// (a fresh receiver cannot distinguish "first" from "late").
 		r.track(m.PartyID)
@@ -184,8 +197,21 @@ func (r *Receiver) applyRoster(m PartyRoster) Outcome {
 		return Applied
 	}
 	if v.left {
-		// A tombstone: only a snapshot may bring the party back.
+		// A tombstone: only a snapshot may bring the party back — and a
+		// snapshot for a disbanded id never does (party ids are never
+		// reused; a rebuilt party has a NEW id).
 		return Dropped
+	}
+	if len(m.Members) == 0 {
+		// The authoritative clear for a leaver/kicked member: applies at
+		// ANY revision (including the revision-0 clear message), because
+		// "you have no party" is terminal for this receiver, not a
+		// versioned update (M6-2C-NIGHT-02 H2).
+		v.left = true
+		v.members = nil
+		v.leader = ""
+		delete(r.pendingResync, m.PartyID)
+		return Applied
 	}
 	switch {
 	case rev < v.revision:
@@ -245,6 +271,9 @@ func (r *Receiver) applyEvent(partyID, revision, key string) Outcome {
 		v.left = true
 		v.members = nil
 		v.leader = ""
+		// no resync can ever revive this id (party ids are never
+		// reused): drop any outstanding request for it
+		delete(r.pendingResync, partyID)
 	}
 	return Applied
 }
@@ -266,17 +295,50 @@ func (r *Receiver) applyStatus(m PartyStatus) Outcome {
 		return Dropped // old or duplicated frame (latest wins)
 	}
 	v.statusSeq = seq
-	v.status = append([]StatusMember(nil), m.Members...)
+	// Only members the CURRENT roster knows may appear: a frame that
+	// still carries a departed character must not re-introduce them
+	// (M6-2C-NIGHT-02 H5). The frame itself still advances the seq —
+	// newer data for the remaining members wins.
+	known := make(map[string]bool, len(v.members))
+	for _, mem := range v.members {
+		known[mem.Ref] = true
+	}
+	filtered := make([]StatusMember, 0, len(m.Members))
+	for _, sm := range m.Members {
+		if known[sm.Ref] {
+			filtered = append(filtered, sm)
+		}
+	}
+	v.status = filtered
 	return Applied
 }
 
 func (r *Receiver) applySnapshot(m PartySnapshot) Outcome {
 	rev, ok := ParseID(m.Revision)
-	if !ok || m.PartyID == "" {
+	if !ok {
 		return Dropped
 	}
+	if m.PartyID == NoPartyID {
+		// The explicit partyless snapshot: drop every live party view
+		// (an old roster must not survive), take the invitations as the
+		// server's authoritative list and clear every resync request.
+		for id, v := range r.parties {
+			v.left = true
+			v.members = nil
+			v.leader = ""
+			_ = id
+		}
+		r.pendingResync = map[string]bool{}
+		r.replaceInvites(m.Invites)
+		return Applied
+	}
 	v := r.parties[m.PartyID]
-	if v != nil && !v.left && rev < v.revision {
+	if v != nil && v.left {
+		// A disbanded/left party id is never reused: a late snapshot for
+		// it can only be stale (M6-2C-NIGHT-02 H4).
+		return Dropped
+	}
+	if v != nil && rev < v.revision {
 		return Dropped // a snapshot older than what we hold
 	}
 	r.track(m.PartyID)
@@ -297,16 +359,45 @@ func (r *Receiver) applySnapshot(m PartySnapshot) Outcome {
 	delete(r.pendingResync, m.PartyID)
 
 	// the snapshot's invitations are the server's view of what this
-	// receiver holds: authoritative replace
-	if m.Invites != nil {
-		r.invites = map[uint64]PartyInvitation{}
-		for _, inv := range m.Invites {
-			if id, ok := ParseID(inv.InviteID); ok {
-				r.invites[id] = inv
-			}
+	// receiver holds: authoritative replace; everything it dropped is
+	// retired so a delayed create cannot resurrect it (H3)
+	r.replaceInvites(m.Invites)
+	return Applied
+}
+
+// replaceInvites adopts the server's list as authoritative and retires
+// every invitation that was live locally but absent from it.
+func (r *Receiver) replaceInvites(list []PartyInvitation) {
+	keep := make(map[uint64]bool, len(list))
+	for _, inv := range list {
+		if id, ok := ParseID(inv.InviteID); ok && !r.retired[id] {
+			keep[id] = true
 		}
 	}
-	return Applied
+	for id := range r.invites {
+		if !keep[id] {
+			r.retireInvite(id)
+		}
+	}
+	r.invites = map[uint64]PartyInvitation{}
+	for _, inv := range list {
+		if id, ok := ParseID(inv.InviteID); ok && !r.retired[id] {
+			r.invites[id] = inv
+		}
+	}
+}
+
+// retireInvite marks an invitation id as dead forever (bounded FIFO).
+func (r *Receiver) retireInvite(id uint64) {
+	if r.retired[id] {
+		return
+	}
+	r.retired[id] = true
+	r.retiredOrder = append(r.retiredOrder, id)
+	for len(r.retiredOrder) > eventDedupCap {
+		delete(r.retired, r.retiredOrder[0])
+		r.retiredOrder = r.retiredOrder[1:]
+	}
 }
 
 // Roster returns the receiver's mirror of one party.
