@@ -80,6 +80,10 @@ type Receiver struct {
 	// offers are transient share prompts keyed by offer id (a missed one
 	// is simply re-offered by the sender; no snapshot carries them).
 	offers map[string]QuestShareOfferMsg
+	// resyncs counts Resync OUTCOMES (revision gaps, status-before-
+	// roster) — the client-side "pull a snapshot" pressure gauge
+	// (M6-2C-NIGHT-02 S). A counter, never a per-party label.
+	resyncs uint64
 }
 
 // NewReceiver builds an empty receiver.
@@ -94,9 +98,21 @@ func NewReceiver() *Receiver {
 	}
 }
 
+// Resyncs counts how often Apply demanded a snapshot (bounded counter,
+// no party ids — M6-2C-NIGHT-02 S).
+func (r *Receiver) Resyncs() uint64 { return r.resyncs }
+
 // Apply feeds one wire payload into the state machine. partyID (the
 // second result) names the party a Resync applies to ("" when none).
 func (r *Receiver) Apply(data []byte) (Outcome, string) {
+	out, pid := r.apply(data)
+	if out == Resync {
+		r.resyncs++
+	}
+	return out, pid
+}
+
+func (r *Receiver) apply(data []byte) (Outcome, string) {
 	env, err := DecodeEnvelope(data)
 	if err != nil {
 		return Malformed, ""

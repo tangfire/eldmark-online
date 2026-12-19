@@ -233,6 +233,9 @@ func TestSettlerRetriesServerErrors(t *testing.T) {
 	if atomic.LoadInt32(&settles) != 2 {
 		t.Fatalf("settle attempts = %d, want2 (5xx then retry)", settles)
 	}
+	if s.Retries() != 1 {
+		t.Fatalf("Retries = %d, want1 (the injected 5xx)", s.Retries())
+	}
 }
 
 func TestSubmitNeverBlocksAndDropsWhenFull(t *testing.T) {

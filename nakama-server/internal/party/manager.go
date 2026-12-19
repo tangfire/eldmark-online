@@ -180,6 +180,7 @@ func (m *Manager) replay(operator CharRef, requestID, fingerprint string, now ti
 		delete(m.dedup, key)
 		return Result{}, false
 	}
+	m.stats.Replays++ // a replay attempt reached the dedup table
 	if e.fingerprint != fingerprint {
 		return Result{Code: ErrRequestConflict}, true
 	}

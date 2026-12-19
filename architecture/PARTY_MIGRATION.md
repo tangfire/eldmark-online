@@ -821,3 +821,31 @@ leader_changed 指向现队长等）。失败输出 **seed + 步骤 + 完整操�
   报 BLOCKED。
 - 实机项：§1 双 Zone 演示、§2 限速探针实跑、聊天 attempt10 图形验收。
 - `-race` 补跑（需 cgo/容器，环境放开后）。
+
+## 18. 可观测性计数（M6-2C-NIGHT-02 S，故障注入可断言）
+
+全部为**有界固定标签计数**：没有按玩家 ID 的无限标签，不打印消息正文。
+测试通过故障注入断言数值（partyapp/metrics_test.go、manager_test、
+receiver_test、reward_test）。
+
+| 类别 | 指标 | 位置 | 断言方式（故障注入） |
+|---|---|---|---|
+| 过期 | `party.Stats.Expired` / `PendingCurrent` | internal/party | 冻结时钟推进 InviteTTL 后 Sweep |
+| 拒绝 | `partyapp.Stats{NotOwned,NotInWorld,WrongSession,Directory,NotInParty}` | internal/partyapp | 旧代次/目录注入失败/离线/他人账号/无队伍 |
+| 重放 | `party.Stats.Replays`（命中去重表即计，含指纹冲突） | internal/party/manager | 同 request_id 二次调用 |
+| 重试 | `Settler.Retries()`（重试梯每次再入） | go-zone-server/internal/reward | 脚本 Nakama 首次答 5xx |
+| 名册补拉 | `Receiver.Resyncs()`（Resync 结果计数） | internal/partywire | 版本跳跃名册 |
+| 状态合并 | `zoneStatusTable.Stats{Applied,Merged,DroppedOldGen,DroppedReorder,…}` | party_status.go | 旧实例报告/乱序时间戳（已有断言） |
+| 推送失败 | `streamPush.FailureCount()` / `StatusStats.PushFailures` / `Settler.Dropped()` | party_rpc.go / party_status.go / reward.go | 坏收件人/关停后计数不变/满队丢弃（已有断言） |
+
+**帮助复现真实问题的组合**：
+- 客户端"队伍卡死/不更新" → `Receiver.Resyncs` 持续增长 + `PendingCurrent`
+  高 = 名册补拉风暴（快照拉取跟不上或被拒）。
+- 旧连接还能操作 → `WrongSession` 增长但 `Kicks/Accepted` 不动 = H1 护栏
+  在工作；若 `WrongSession=0` 而陈旧操作生效 = 代次语义回归。
+- 推送"有人收到有人没收到" → `PushFailures`/`FailureCount` 与
+  `OmittedMembers`（无样本省略）区分传输失败与省略。
+- 奖励丢失 → `Settler.Dropped`（满队）与 `Retries`（重试耗尽前的
+  压力）+ `SettledGrants`（幂等证据）三者对照。
+- 限速误判 → 拒绝计数在 partyapp/chat 各自独立（聊天 code8 不进
+  partyapp.Stats），不会混读。

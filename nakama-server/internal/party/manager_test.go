@@ -490,6 +490,9 @@ func TestRespondIdempotencyAndConflict(t *testing.T) {
 	if m.Stats().Accepted != 1 {
 		t.Fatalf("stats = %+v, want exactly one accept", m.Stats())
 	}
+	if m.Stats().Replays != 1 {
+		t.Fatalf("Replays = %d, want1 (the repeated request id)", m.Stats().Replays)
+	}
 	mustCode(t, m.Respond("cr_B", "cr_A", inv.InviteID, true, respondFacts(1), nextReq("acc2")),
 		ErrNoInvitation, "a new request id finds the invitation consumed")
 
@@ -499,6 +502,10 @@ func TestRespondIdempotencyAndConflict(t *testing.T) {
 	mustOK(t, m.Respond("cr_D", "cr_C", inv2.InviteID, true, respondFacts(1), reqC), "accept C")
 	mustCode(t, m.Respond("cr_D", "cr_C", inv2.InviteID, false, respondFacts(1), reqC),
 		ErrRequestConflict, "same id, different payload")
+	// both replay attempts (the served one and the conflict) are counted
+	if got := m.Stats().Replays; got != 2 {
+		t.Fatalf("Replays = %d, want2 (served + conflict)", got)
+	}
 }
 
 // --- captain, kick, transfer, dissolution -------------------------------------

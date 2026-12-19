@@ -404,6 +404,9 @@ type Snapshot struct {
 // the session and idempotency counters of this implementation).
 type Stats struct {
 	PartiesCreated uint64
+	// Replays counts idempotent request_id hits (the original outcome
+	// re-served with NO re-delivery) — M6-2C-NIGHT-02 S.
+	Replays        uint64
 	PartiesCurrent int
 	Invitations    uint64
 	Accepted       uint64

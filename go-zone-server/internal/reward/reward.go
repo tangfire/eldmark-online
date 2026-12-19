@@ -127,6 +127,7 @@ type Settler struct {
 	done    chan struct{}
 	once    sync.Once
 	dropped atomic.Int64
+	retries atomic.Int64
 
 	mu    sync.Mutex
 	token string
@@ -157,6 +158,11 @@ func (s *Settler) Stop() {
 // queue can lose an item, and this counter is how tests and operators
 // see it; M6-2C-NIGHT-02 N).
 func (s *Settler) Dropped() int64 { return s.dropped.Load() }
+
+// Retries counts re-attempts after a retryable failure (network/5xx/
+// re-auth/NOT_FOUND) — the observability half of the retry ladder
+// (M6-2C-NIGHT-02 S). Bounded label: one counter, never per item.
+func (s *Settler) Retries() int64 { return s.retries.Load() }
 
 // postItem is one queued HTTP RPC call.
 type postItem struct {
@@ -245,6 +251,7 @@ func (s *Settler) post(item postItem) {
 			status == http.StatusNotFound
 		if retryable {
 			if attempt < len(backoff) {
+				s.retries.Add(1)
 				time.Sleep(backoff[attempt])
 				continue
 			}

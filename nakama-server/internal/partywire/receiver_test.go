@@ -55,6 +55,9 @@ func TestReceiverRosterOrdering(t *testing.T) {
 	if pending := r.ResyncPending(); len(pending) != 1 || pending[0] != "7" {
 		t.Fatalf("pending resync = %v", pending)
 	}
+	if got := r.Resyncs(); got != 1 {
+		t.Fatalf("Resyncs = %d, want1 (the version jump)", got)
+	}
 
 	// the snapshot recovers and clears the flag (even from a tombstone)
 	mustApply(t, r, PartySnapshot{Type: TypeSnapshot, PartyID: "7", Revision: "10",

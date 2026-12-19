@@ -20,6 +20,7 @@ package partyapp
 import (
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/heroiclabs/nakama-project-template/internal/party"
@@ -91,6 +92,18 @@ type Actor struct {
 	Gen  uint64
 }
 
+// Stats are the adapter's refusal counters (M6-2C-NIGHT-02 S): fixed
+// reasons only — never a player id, never a message body — so a test can
+// fault-inject and assert HOW a command was refused without leaking
+// identity into metrics.
+type Stats struct {
+	NotOwned     uint64 // bound character belongs to another account
+	NotInWorld   uint64 // presence says the character is absent
+	WrongSession uint64 // stale/taken-over session generation (H1)
+	Directory    uint64 // a directory lookup FAILED (fail closed, J)
+	NotInParty   uint64 // a party-only command from a partyless actor
+}
+
 // Service wires a real party.Manager to the directory and the push sink.
 type Service struct {
 	mgr  *party.Manager
@@ -98,8 +111,44 @@ type Service struct {
 	push PushSink
 	clk  party.Clock
 
+	stNotOwned     atomic.Uint64
+	stNotInWorld   atomic.Uint64
+	stWrongSession atomic.Uint64
+	stDirectory    atomic.Uint64
+	stNotInParty   atomic.Uint64
+
 	sweepMu    sync.Mutex
 	sweepHooks []func(now time.Time) // periodic work on the ONE lifecycle
+}
+
+// Stats snapshots the refusal counters (lock-free read; bounded labels).
+func (s *Service) Stats() Stats {
+	return Stats{
+		NotOwned:     s.stNotOwned.Load(),
+		NotInWorld:   s.stNotInWorld.Load(),
+		WrongSession: s.stWrongSession.Load(),
+		Directory:    s.stDirectory.Load(),
+		NotInParty:   s.stNotInParty.Load(),
+	}
+}
+
+// refuse counts one refusal by its FIXED reason and returns the error
+// unchanged, so every command path becomes observable with a single
+// return-site wrap (no per-player labels, no payload logging).
+func (s *Service) refuse(err error) error {
+	switch err {
+	case ErrNotOwned:
+		s.stNotOwned.Add(1)
+	case ErrNotInWorld:
+		s.stNotInWorld.Add(1)
+	case ErrWrongSession:
+		s.stWrongSession.Add(1)
+	case ErrDirectory:
+		s.stDirectory.Add(1)
+	case ErrNotInParty:
+		s.stNotInParty.Add(1)
+	}
+	return err
 }
 
 // NewService builds the adapter (clock nil = the manager's real clock
@@ -129,7 +178,7 @@ func (s *Service) PartyOf(ref party.CharRef) (party.PartySnapshot, bool) {
 
 func (s *Service) owned(a Actor) error {
 	if !s.dir.Owned(a.User, a.Ref) {
-		return ErrNotOwned
+		return s.refuse(ErrNotOwned)
 	}
 	return nil
 }
@@ -146,13 +195,13 @@ func (s *Service) guard(a Actor) error {
 	}
 	inWorld, err := s.dir.InWorld(a.Ref)
 	if err != nil {
-		return ErrDirectory
+		return s.refuse(ErrDirectory)
 	}
 	if !inWorld {
-		return ErrNotInWorld
+		return s.refuse(ErrNotInWorld)
 	}
 	if a.Gen != s.dir.SessionGen(a.Ref) {
-		return ErrWrongSession
+		return s.refuse(ErrWrongSession)
 	}
 	return nil
 }
@@ -163,7 +212,7 @@ func (s *Service) guard(a Actor) error {
 // re-verify" — the old connection must not change party state).
 func (s *Service) recheckGen(a Actor) error {
 	if a.Gen != s.dir.SessionGen(a.Ref) {
-		return ErrWrongSession
+		return s.refuse(ErrWrongSession)
 	}
 	return nil
 }
@@ -293,26 +342,26 @@ func (s *Service) Invite(a Actor, target party.CharRef, requestID string) (party
 	}
 	tRealm, tExists, err := s.dir.Realm(target)
 	if err != nil {
-		return party.Result{}, ErrDirectory
+		return party.Result{}, s.refuse(ErrDirectory)
 	}
 	iRealm, iExists, err := s.dir.Realm(a.Ref)
 	if err != nil {
-		return party.Result{}, ErrDirectory
+		return party.Result{}, s.refuse(ErrDirectory)
 	}
 	if !iExists {
-		return party.Result{}, ErrNotInWorld // the actor vanished mid-call
+		return party.Result{}, s.refuse(ErrNotInWorld) // vanished mid-call
 	}
 	targetInWorld, err := s.dir.InWorld(target)
 	if err != nil {
-		return party.Result{}, ErrDirectory
+		return party.Result{}, s.refuse(ErrDirectory)
 	}
 	targetBlocks, err := s.dir.Blocks(target, a.Ref)
 	if err != nil {
-		return party.Result{}, ErrDirectory // never read as "not blocked"
+		return party.Result{}, s.refuse(ErrDirectory) // never "not blocked"
 	}
 	inviterBlocks, err := s.dir.Blocks(a.Ref, target)
 	if err != nil {
-		return party.Result{}, ErrDirectory
+		return party.Result{}, s.refuse(ErrDirectory)
 	}
 	if err := s.recheckGen(a); err != nil {
 		return party.Result{}, err // the session switched during the lookup
@@ -338,26 +387,26 @@ func (s *Service) Respond(a Actor, inviter party.CharRef, inviteID party.InviteI
 	}
 	iRealm, iExists, err := s.dir.Realm(inviter)
 	if err != nil {
-		return party.Result{}, ErrDirectory
+		return party.Result{}, s.refuse(ErrDirectory)
 	}
 	aRealm, aExists, err := s.dir.Realm(a.Ref)
 	if err != nil {
-		return party.Result{}, ErrDirectory
+		return party.Result{}, s.refuse(ErrDirectory)
 	}
 	if !aExists {
-		return party.Result{}, ErrNotOwned
+		return party.Result{}, s.refuse(ErrNotOwned)
 	}
 	inviterInWorld, err := s.dir.InWorld(inviter)
 	if err != nil {
-		return party.Result{}, ErrDirectory
+		return party.Result{}, s.refuse(ErrDirectory)
 	}
 	actorBlocks, err := s.dir.Blocks(a.Ref, inviter)
 	if err != nil {
-		return party.Result{}, ErrDirectory
+		return party.Result{}, s.refuse(ErrDirectory)
 	}
 	inviterBlocks, err := s.dir.Blocks(inviter, a.Ref)
 	if err != nil {
-		return party.Result{}, ErrDirectory
+		return party.Result{}, s.refuse(ErrDirectory)
 	}
 	if err := s.recheckGen(a); err != nil {
 		return party.Result{}, err // the session switched during the lookup
@@ -428,7 +477,7 @@ func (s *Service) Offline(a Actor, requestID string) (party.Result, error) {
 		return party.Result{}, err
 	}
 	if a.Gen < s.dir.SessionGen(a.Ref) {
-		return party.Result{}, ErrWrongSession
+		return party.Result{}, s.refuse(ErrWrongSession)
 	}
 	res := s.mgr.OnOffline(a.Ref, a.Gen, requestID)
 	s.deliver(a, res)
@@ -442,7 +491,7 @@ func (s *Service) Reconnect(a Actor, requestID string) (party.Result, error) {
 		return party.Result{}, err
 	}
 	if a.Gen < s.dir.SessionGen(a.Ref) {
-		return party.Result{}, ErrWrongSession
+		return party.Result{}, s.refuse(ErrWrongSession)
 	}
 	res := s.mgr.OnReconnect(a.Ref, a.Gen, requestID)
 	s.deliver(a, res)
@@ -487,7 +536,7 @@ func (s *Service) PartyChatRecipients(a Actor) ([]party.CharRef, error) {
 	}
 	snap := s.mgr.Snapshot(a.Ref)
 	if !snap.InParty {
-		return nil, ErrNotInParty
+		return nil, s.refuse(ErrNotInParty)
 	}
 	var recips []party.CharRef
 	for _, m := range snap.Party.Members {
@@ -496,11 +545,11 @@ func (s *Service) PartyChatRecipients(a Actor) ([]party.CharRef, error) {
 		}
 		ab, err := s.dir.Blocks(a.Ref, m.CharRef)
 		if err != nil {
-			return nil, ErrDirectory // a failed lookup never means "unblocked"
+			return nil, s.refuse(ErrDirectory) // never means "unblocked"
 		}
 		ba, err := s.dir.Blocks(m.CharRef, a.Ref)
 		if err != nil {
-			return nil, ErrDirectory
+			return nil, s.refuse(ErrDirectory)
 		}
 		if ab || ba {
 			continue // account-level block wins over membership
