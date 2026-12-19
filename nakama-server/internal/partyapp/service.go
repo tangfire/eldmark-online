@@ -108,6 +108,15 @@ func NewService(mgr *party.Manager, dir Directory, push PushSink, clk party.Cloc
 // (Expire) and snapshots — deliberately narrow.
 func (s *Service) Manager() *party.Manager { return s.mgr }
 
+// PartyIDs and Party are the read-only roster access the2 Hz status
+// builder needs (M6-2C-NIGHT-02 M).
+func (s *Service) PartyIDs() []party.PartyID { return s.mgr.PartyIDs() }
+
+// Party returns one party's snapshot by id (false = no such party).
+func (s *Service) Party(pid party.PartyID) (party.PartySnapshot, bool) {
+	return s.mgr.Party(pid)
+}
+
 func (s *Service) owned(a Actor) error {
 	if !s.dir.Owned(a.User, a.Ref) {
 		return ErrNotOwned

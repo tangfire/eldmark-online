@@ -1022,6 +1022,40 @@ func (m *Manager) Snapshot(actor CharRef) Snapshot {
 	return snap
 }
 
+// Party returns the read-only view of ONE party by id (the2 Hz status
+// builder needs a roster without an actor; M6-2C-NIGHT-02 M).
+func (m *Manager) Party(pid PartyID) (PartySnapshot, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p := m.parties[pid]
+	if p == nil {
+		return PartySnapshot{}, false
+	}
+	ps := PartySnapshot{
+		ID: p.id, Revision: p.revision, Leader: p.leader,
+		Members: make([]MemberSnapshot, 0, len(p.members)),
+	}
+	for _, mem := range p.members {
+		ps.Members = append(ps.Members, MemberSnapshot{
+			CharRef: mem.charRef, Online: mem.state == Active,
+		})
+	}
+	return ps, true
+}
+
+// PartyIDs lists the live parties (ascending, deterministic) for the
+// status scheduler's dynamic membership.
+func (m *Manager) PartyIDs() []PartyID {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ids := make([]PartyID, 0, len(m.parties))
+	for id := range m.parties {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return ids
+}
+
 // Stats returns a copy of the counters plus the live gauges.
 func (m *Manager) Stats() Stats {
 	m.mu.Lock()

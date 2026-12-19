@@ -56,6 +56,14 @@ func (s *StatusScheduler) Add(id string, now time.Time) {
 	s.order = append(s.order, id)
 }
 
+// PartyIDs returns the scheduled party ids (insertion order copy) so a
+// caller can diff the live set without reaching into the struct.
+func (s *StatusScheduler) PartyIDs() []string {
+	out := make([]string, len(s.order))
+	copy(out, s.order)
+	return out
+}
+
 // Remove drops a party (disbanded / the receiver left).
 func (s *StatusScheduler) Remove(id string) {
 	delete(s.next, id)

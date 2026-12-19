@@ -20,6 +20,7 @@ import (
 	"github.com/heroiclabs/nakama-common/runtime"
 	"github.com/heroiclabs/nakama-project-template/internal/party"
 	"github.com/heroiclabs/nakama-project-template/internal/partyapp"
+	"github.com/heroiclabs/nakama-project-template/internal/partywire"
 	"google.golang.org/protobuf/encoding/protojson"
 	"time"
 )
@@ -182,6 +183,15 @@ func InitModule(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runti
 		// the /g party channel routes through the SAME Service (single
 		// delivery path: chat_send sends, the party core only routes)
 		partyChatService = partySvc
+		// the2 Hz cross-zone status loop: pulls the live zones' published
+		// samples, merges latest-wins, pushes the staggered frames
+		// (M6-2C-NIGHT-02 M)
+		if _, started := startPartyStatusTicker(ctx, partyStatusDeps{
+			svc: partySvc, table: newZoneStatusTable(), push: push,
+			key: []byte(zoneCfg.TicketKey), every: partywire.StatusInterval,
+		}); !started {
+			logger.Warn("party status ticker already running")
+		}
 	}
 
 	if err := initializer.RegisterRpc(rpcIdFindMatch, rpcFindMatch(marshaler, unmarshaler)); err != nil {
