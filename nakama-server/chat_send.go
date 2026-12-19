@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -68,68 +69,150 @@ func nextChatMessageID() string {
 	return fmt.Sprintf("%x-%d", time.Now().UnixNano(), chatMsgSeq.Add(1))
 }
 
-// --- request_id dedup (bounded) -------------------------------------------------
+// --- request_id single-flight (bounded) ---------------------------------------
+//
+// M6-2B.1 §2.1: a request_id identifies ONE intent. The registry below
+// merges "check" and "register" into one atomic step so a concurrent
+// retry can never race past the first attempt's dedup store:
+//
+//   - owner: the first arrival for (account, CharRef, request_id) runs
+//     the pipeline (rate, route, delivery) EXACTLY once and records the
+//     outcome;
+//   - waiter: concurrent retries block on the entry and REPLAY the
+//     owner's outcome — same message id, no second token, no second
+//     StreamSend, and never a re-resolution (a later name-index change
+//     cannot re-address the same intent);
+//   - known-not-delivered outcomes (a business rejection) are dropped
+//     from the map after the waiters wake, so a later retry with the
+//     same id may run again; successful and UNCERTAIN outcomes stay for
+//     the replay window (uncertain must NEVER re-send: the first
+//     StreamSend may have gone out);
+//   - the map is hard-bounded: completed entries expire after5 min,
+//     running entries are never evicted, and a saturated in-flight set
+//     returns a retryable error.
 
-type chatDedupEntry struct {
-	MessageID string
-	At        time.Time
+type chatFlightState uint8
+
+const (
+	chatFlightRunning   chatFlightState = iota
+	chatFlightDone                      // delivered (msgID) or known-failed (err, unlisted)
+	chatFlightUncertain                 // StreamSend failed: outcome unknown, replays must not re-send
+)
+
+type chatFlight struct {
+	done        chan struct{}
+	fingerprint string
+	state       chatFlightState
+	msgID       string
+	err         error
+	at          time.Time
 }
 
 var (
-	chatDedupMu    sync.Mutex
-	chatDedup      = map[string]chatDedupEntry{}
-	chatDedupLimit = 4096
+	chatFlightMu            sync.Mutex
+	chatFlights             = map[string]*chatFlight{}
+	chatFlightLimit         = 4096
+	chatFlightInflightLimit = 128
+	chatFlightTTL           = 5 * time.Minute
 )
 
-// resetChatDedup clears the dedup cache (tests start clean; production
-// never calls this).
+// resetChatDedup clears the flight registry (tests start clean;
+// production never calls this). Name kept for the existing fixtures.
 func resetChatDedup() {
-	chatDedupMu.Lock()
-	chatDedup = map[string]chatDedupEntry{}
-	chatDedupMu.Unlock()
+	chatFlightMu.Lock()
+	chatFlights = map[string]*chatFlight{}
+	chatFlightMu.Unlock()
 }
 
-// chatDedupKey scopes retries per account (a stolen request_id from
-// another account must not short-circuit anything).
-func chatDedupKey(uid, requestID string) string { return uid + "\x00" + requestID }
-
-// chatDedupHit returns the FIRST delivery's message id for a replayed
-// request (bounded: entries older than5 min or beyond the cap are
-// dropped on insert).
-func chatDedupHit(key string) (string, bool) {
-	chatDedupMu.Lock()
-	defer chatDedupMu.Unlock()
-	e, ok := chatDedup[key]
-	if !ok || time.Since(e.At) > 5*time.Minute {
-		return "", false
-	}
-	return e.MessageID, true
+// chatDedupKey scopes retries per account AND character (a stolen
+// request_id from another account or character must not short-circuit
+// anything) — M6-2B.1 §2.1.
+func chatDedupKey(uid, charRef, requestID string) string {
+	return uid + "\x00" + charRef + "\x00" + requestID
 }
 
-func chatDedupStore(key, messageID string) {
-	chatDedupMu.Lock()
-	defer chatDedupMu.Unlock()
-	if len(chatDedup) >= chatDedupLimit {
-		cutoff := time.Now().Add(-5 * time.Minute)
-		for k, e := range chatDedup {
-			if e.At.Before(cutoff) {
-				delete(chatDedup, k)
+// chatFlightFingerprint pins the request's business content: the same
+// id with a different channel/target/text is a client bug and gets an
+// explicit conflict instead of a silent reuse.
+func chatFlightFingerprint(req chatSendRequest) string {
+	return strconv.Itoa(req.Channel) + "\x00" + req.Target + "\x00" + req.Text
+}
+
+// chatFlightBegin is the atomic check-and-register. owner=true means the
+// caller MUST call chatFlightFinish exactly once; owner=false means the
+// caller waits on entry.done and replays the recorded outcome.
+func chatFlightBegin(key, fingerprint string) (entry *chatFlight, owner bool, err error) {
+	chatFlightMu.Lock()
+	defer chatFlightMu.Unlock()
+	if f, ok := chatFlights[key]; ok {
+		if time.Since(f.at) > chatFlightTTL && f.state != chatFlightRunning {
+			delete(chatFlights, key) // expired: a fresh attempt may run
+		} else {
+			if f.fingerprint != fingerprint {
+				return nil, false, runtime.NewError(
+					"chat_send: request_id reused with different content", 3)
 			}
+			return f, false, nil // replay (running → wait, finished → reuse)
 		}
-		// Still full (all fresh): drop an arbitrary fifth of the map so
-		// the bound is hard, not advisory.
-		if len(chatDedup) >= chatDedupLimit {
-			dropped := 0
-			for k := range chatDedup {
-				delete(chatDedup, k)
-				dropped++
-				if dropped >= chatDedupLimit/5 {
-					break
-				}
+	}
+	inflight := 0
+	for _, f := range chatFlights {
+		if f.state == chatFlightRunning {
+			inflight++
+		}
+	}
+	if inflight >= chatFlightInflightLimit || len(chatFlights) >= chatFlightLimit {
+		return nil, false, runtime.NewError(
+			"chat_send: too many in-flight requests, retry", 8)
+	}
+	f := &chatFlight{done: make(chan struct{}), fingerprint: fingerprint, at: time.Now()}
+	chatFlights[key] = f
+	return f, true, nil
+}
+
+// chatFlightFinish records the owner's outcome FIRST, then closes the
+// wait channel (waiters observe the fields through the close). Known
+// failures leave the map so the same id may run again; successes and
+// uncertain outcomes stay inside the bounded replay window.
+func chatFlightFinish(key string, f *chatFlight, state chatFlightState, msgID string, callErr error) {
+	chatFlightMu.Lock()
+	f.state = state
+	f.msgID = msgID
+	f.err = callErr
+	f.at = time.Now()
+	if state == chatFlightDone && callErr != nil {
+		if chatFlights[key] == f {
+			delete(chatFlights, key)
+		}
+	}
+	if len(chatFlights) > chatFlightLimit {
+		cutoff := time.Now().Add(-chatFlightTTL)
+		for k, e := range chatFlights {
+			if e.state != chatFlightRunning && e.at.Before(cutoff) {
+				delete(chatFlights, k)
 			}
 		}
 	}
-	chatDedup[key] = chatDedupEntry{MessageID: messageID, At: time.Now()}
+	chatFlightMu.Unlock()
+	close(f.done)
+}
+
+// chatFlightReplay returns the owner's recorded outcome to a waiter.
+func chatFlightReplay(f *chatFlight) (string, error) {
+	<-f.done
+	switch f.state {
+	case chatFlightUncertain:
+		return "", runtime.NewError(
+			"chat_send: delivery result uncertain (retry with a new request_id)", 13)
+	default: // chatFlightDone
+		if f.err != nil {
+			return "", f.err // known not delivered: the same answer
+		}
+		out, _ := json.Marshal(map[string]any{
+			"accepted": true, "message_id": f.msgID, "dedup": true,
+		})
+		return string(out), nil
+	}
 }
 
 // --- zone peers query --------------------------------------------------------------
@@ -193,7 +276,7 @@ var chatSendWindowHook func()
 // admission, sanitize, repetition, and the filtered route.
 // ticketKey signs the zone peers query.
 func rpcChatSend(io socialIO, stream chatStreamIO, ticketKey []byte) nakamaRpcFunc {
-	return func(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runtime.NakamaModule, payload string) (string, error) {
+	return func(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runtime.NakamaModule, payload string) (out string, err error) {
 		if chatSendEnterHook != nil {
 			chatSendEnterHook()
 		}
@@ -212,28 +295,49 @@ func rpcChatSend(io socialIO, stream chatStreamIO, ticketKey []byte) nakamaRpcFu
 			}
 		}
 
-		// Bounded request_id dedup BEFORE any charge: a client retrying
-		// after a timeout must not burn tokens or re-deliver.
-		dedupKey := ""
-		if req.RequestID != "" {
-			dedupKey = chatDedupKey(uid, req.RequestID)
-			if msgID, ok := chatDedupHit(dedupKey); ok {
-				out, _ := json.Marshal(map[string]any{
-					"accepted": true, "message_id": msgID, "dedup": true,
-				})
-				return string(out), nil
-			}
-		}
-		if chatSendWindowHook != nil {
-			chatSendWindowHook()
-		}
-
-		// The actor (and its per-character buckets) — the payload's
-		// actor_ref is re-resolved against the session, never trusted.
+		// M6-2B.1 §2.1 order: confirm the session's character FIRST
+		// (the flight key carries the CharRef), THEN the request_id
+		// single-flight — a concurrent retry waits here instead of
+		// racing into a second delivery — and only the owner spends the
+		// token and runs the pipeline.
 		st, err := resolveOwnRef(ctx, io, uid, req.ActorRef)
 		if err != nil {
 			return "", mapSocialErr(err)
 		}
+		var flight *chatFlight
+		flightKey := ""
+		deliveredID := ""
+		deliveryUncertain := false
+		if req.RequestID != "" {
+			flightKey = chatDedupKey(uid, st.CharRef, req.RequestID)
+			f, owner, ferr := chatFlightBegin(flightKey, chatFlightFingerprint(req))
+			if ferr != nil {
+				return "", ferr
+			}
+			if !owner {
+				if chatSendWindowHook != nil {
+					chatSendWindowHook() // the waiter enters the window too
+				}
+				return chatFlightReplay(f)
+			}
+			flight = f
+			defer func() {
+				switch {
+				case deliveryUncertain:
+					chatFlightFinish(flightKey, flight, chatFlightUncertain, "", nil)
+				case err != nil:
+					// Known not delivered: recorded for the waiters,
+					// then dropped so the same id may run again.
+					chatFlightFinish(flightKey, flight, chatFlightDone, "", err)
+				default:
+					chatFlightFinish(flightKey, flight, chatFlightDone, deliveredID, nil)
+				}
+			}()
+			if chatSendWindowHook != nil {
+				chatSendWindowHook()
+			}
+		}
+
 		rates := chatRates.forCharacter(st.CharRef)
 		now := chatRates.now()
 		isWhisper := req.Channel == chatChannelWhisper
@@ -384,8 +488,10 @@ func rpcChatSend(io socialIO, stream chatStreamIO, ticketKey []byte) nakamaRpcFu
 		target = dedupePresences(target)
 		if err := chatStreamSend(stream, string(data), target); err != nil {
 			logger.Error("chat_send delivery: %v", err)
-			return "", runtime.NewError("chat_send: delivery failed, retry", 13)
+			deliveryUncertain = true // the push may have gone out: never re-send this id
+			return "", runtime.NewError("chat_send: delivery failed, retry with a new request_id", 13)
 		}
+		deliveredID = deliver.MessageID
 		{
 			sessions := make([]string, 0, len(target))
 			for _, p := range target {
@@ -402,13 +508,10 @@ func rpcChatSend(io socialIO, stream chatStreamIO, ticketKey []byte) nakamaRpcFu
 				other.touchInterlocutor(st.CharRef, now)
 			}
 		}
-		if dedupKey != "" {
-			chatDedupStore(dedupKey, deliver.MessageID)
-		}
-		out, _ := json.Marshal(map[string]any{
+		out = string(mustJSON(map[string]any{
 			"accepted": true, "message_id": deliver.MessageID,
-		})
-		return string(out), nil
+		}))
+		return out, nil
 	}
 }
 
@@ -464,4 +567,15 @@ func dedupePresences(in []runtime.Presence) []runtime.Presence {
 		out = append(out, p)
 	}
 	return out
+}
+
+// mustJSON marshals a response map (the result shape never fails for
+// these literals; a failure still returns valid empty JSON so the RPC
+// contract holds).
+func mustJSON(v map[string]any) []byte {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return []byte(`{"accepted":false}`)
+	}
+	return b
 }
