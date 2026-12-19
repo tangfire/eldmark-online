@@ -459,3 +459,72 @@ progression.md §6.2 旧表述（"900 tick 内 ≥10% 伤害即得全额"）的�
 命令：`go test -count=1 ./internal/game/ ./internal/reward/`（ok）、
 `go vet ./...`、`go build ./...` 均绿；e2e 回归见
 `test-results/m6-2c-night/run01/zone-e2e.txt`。
+
+## 10. 击杀奖励意图与主动分享任务（M6-2C.1c）
+
+### 10.1 从冻结名单到奖励意图（go-zone-server/internal/reward/kill_intents.go）
+
+- `World.KillMembers(CreditResult)`：把 §9 的冻结名单映射成
+  `reward.KillMember[]`——每个合格 CharRef 必须在**本 Zone 实体**上找到
+  且带旧存档键 `(UserID, CharacterID)`（join ticket 写入）；**找不到实体或
+  旧键为空 = 显式 error**，绝不静默跳过或错发（未知映射整单中止）。
+- `BuildKillIntents(npcLife, npcName, tick, members, key)`：
+  - **事件键** `kill:<npc_life>:<tick>`（npc_life=`zone#net#gen`）——重生换
+    代次、跨实例、**进程重启（要求 InstanceID 每次启动唯一，M6-2C.2 接线
+    负责注入 boot id）** 都不会撞键；
+  - **单人发奖键** `<event_id>:<character_id>`——同一击杀的重试必须复用
+    同一批键与同一份冻结名单；
+  - 每人一份已签名 `Grant`（复用 zone `Sign` ↔ nakama `VerifySettle`，
+    既有跨仓金向量已钉住编码）+ 一份签名 `kill_npc` `GameplayEvent`
+    （参与者=冻结名单顺序）——**不发明新发奖器、不改现有单人结算**。
+- **共享金向量** `testdata/kill_rewards_v1.json`（与 chat_sanitize.json
+  同目录模式）：游戏侧 `TestGoldenKillRewardVector` 用真实贡献计算+真实
+  身份映射**生成/校验**（`-update-kill-vector` 重建）；nakama 侧
+  `kill_vector_test.go` 读同一文件，用**现有** `VerifySettle/
+  VerifyGameplay/mutateCharacter/appendSettled/AddXP/AddGold/ApplyEvent`
+  与 fakeStore 消费：验签 → 首次发放 → 整单重放（全 duplicate 零写入）→
+  乱序发放同终态 →8 并发同键恰1次生效 → **第一步成功第二步失败后整单重
+  试收敛**（已发者 duplicate、漏发者补齐、无人双倍）→ 任务事件双方各推进
+  一次、重放零推进。
+- **幂等窗口（诚实边界）**：`settledCap=128`、`appliedEventsCap=128`——
+  超过128条更新的旧键可能被挤出而重新生效；两次发放之间进程崩溃由 zone
+  侧重试+同键收敛（测试是其软件级模型，非杀进程实验）；存储级原子性由
+  Nakama OCC 单对象变更承担。
+
+### 10.2 主动分享任务（nakama-server/quest_share.go）
+
+对照 social.md §3.3 / quests.md §2.5 的纯规则（无 IO、now 全部入参）：
+
+- `QuestShareBoard.Offer(from, questID, zone, party, now)`：发送者必须
+  **在队伍里且持有该任务为 active**（未完成）；`party` 为发起时刻名册、
+  `zone` 为发起者实例。返回 offer + **应推送的接收者**：同实例、
+  `CanAccept` 通过（未接/未完成/前置齐）——"reaches whoever meets the
+  requirements and has not done it"。**每发起人每3秒一次**（恰好3.0s 放行），
+  被拒尝试不消耗冷却；新 offer **顶替**同发起人的旧 offer（旧 id 立即死亡，
+  名册有界）。`offer_id = share:<from>:<seq>`，有效期60s（原版未规定
+  offer 生命周期——本切片取值，同邀请 TTL，已记录为选择）。
+- `QuestShareBoard.Respond(offerID, responder, party, now)`：目标**主动
+  同意**才开始。响应时**四项复核**：offer 仍有效（过期→懒删除 +
+  `ErrShareOfferExpired`，到期判定为严格 `now > ExpiresAt`）、响应者仍在
+  传入名册（离队→`ErrShareNotInParty`）、仍在 offer 的实例（切区→
+  `ErrShareWrongZone`）、任务对其仍可接（已完成→`ErrQuestCompleted`、
+  已接→`ErrQuestActive`、前置不满足→`ErrQuestPrereq`）；重复响应→
+  `ErrShareAlreadyResponded`（零副作用）。**接受即在其自己的进度上从
+  stage0 开始**（`Accept` 建空 Progress——发送者的计数与奖励永不复制），
+  完成与领取走既有 `ApplyEvent/Claim`（本人交任务、拿 def 自己的奖励）。
+- 日界：响应前做与 accept RPC 相同的 `resetExpiredDaily`——昨天的 daily
+  被清掉后按今天 period 重新接（跨日测试钉住 period 与空进度）。
+- 有界无 goroutine：`Expire(now)` 周期清扫 + 响应时懒删（与组队核心同
+  一纪律）。
+
+### 10.3 测试
+
+- zone：`kill_intents_test`（键的代次/实例/时间区分、空名单/未知映射/
+  重复接收者报错、签名与顺序）、`kill_members_test`（映射成功+灰标、
+  实体缺失/旧键缺失显式报错）、`kill_vector_test`（金向量生成与漂移检测）。
+- nakama：`kill_vector_test`（验签、发放/重放/乱序/并发/部分失败收敛/
+  任务计数——上文10.1）、`quest_share_test`（接收者筛选与3秒冷却边界、
+  stage0 不复制、四项复核各零副作用、重复响应、过期双路径与清扫、
+  跨日重接）。
+- 命令：两模块 `go vet ./...`、`go build ./...`、`go test -count=1 ./...`
+  全绿（zone e2e 回归见 `test-results/m6-2c-night/run01/zone-e2e.txt`）。
