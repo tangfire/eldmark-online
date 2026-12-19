@@ -310,10 +310,13 @@ Godot 侧直接用现有 `ChatText`（PCRE2 表）。Go 侧按同一管线移植
 - **快照在 Join/Leave 内发布**（而非只在 Step 末）：READY 通知的 roster 必须已含
   新加入者，否则快速 `chat_bind` 与首个周期 beat 竞态、看到空世界。
 - **单设备语义是模板基线**（session_events.go 的 SessionStart Kick）：同账号第二个
-  socket 连接会强制下线较早的那个。聊天按此语义收敛——被踢方收到 code101 通知或
-  在连接后8秒内被关闭 → **不自动重连**（回抢会踢掉新主人形成互踢），系统行提示；
-  意外断线仍走有界退避重连（5次后放弃并提示）。验收中同账号第二角色的窗口
-  因此是**先后串行**：旧连接先主动放手、新连接完成后再放开旧的。
+  socket 连接会强制下线较早的那个。聊天按此语义收敛——被踢方收到 code101 通知
+  → **不自动重连**（回抢会踢掉新主人形成互踢），系统行提示；意外断线仍走有界
+  退避重连（5次后放弃并提示）。M6-2B.1 §2.2 起分类只认**通知邻近的关闭**
+  （`is_revocation`：关闭时刻距 kick 通知 <3s），曾用过的"连接后8秒内断开即视为
+  被踢"启发式已删除——它会把正常早断当成顶号、阻断合法重连（详见 §13）。
+  验收中同账号第二角色的窗口因此是**先后串行**：旧连接先主动放手、
+  新连接完成后再放开旧的。
 - **`/r` 与活动私聊按 CharRef 寻址**：名字索引是"后写者胜"，同名角色出现后
   按名字回复会落到另一个人；投递 JSON 本就带 `sender/target.char_ref`，
   客户端记住 CharRef（显示仍用名字），服务端 `resolveWhisperTarget` 原生支持 `cr_` 前缀。
@@ -327,6 +330,52 @@ Godot 侧直接用现有 `ChatText`（PCRE2 表）。Go 侧按同一管线移植
 - **投递目标可见性**：`chat_send` 成功后记录 StreamSend 的目标 session 列表
   （验收期定位过"送达了但发送方客户端没记录"——根因是切区重建会话对象后
   驱动的 `chat_received` 连接失效，现随会话重建幂等重连）。
+
+## 13. M6-2B.1 as-built（聊天投递一致性与切区路由，m6-2b1-chat-consistency）
+
+执行依据根目录 M6-2B1-CHAT-CONSISTENCY.md；四个问题先锁红
+（`test-results/m6-2b1/red_before_fix.log`，6 FAIL）再修复
+（`green_after_fix.log`，95 PASS/0 FAIL）。要点：
+
+- **同 request_id 并发重试单飞**（chat_send.go）：注册表键 = (uid, CharRef,
+  request_id)，owner 跑一次完整管线（扣限流令牌、路由、投递），waiter 阻塞在
+  `entry.done` 上复用同一结果；指纹（频道|目标|正文）冲突返回明确 code3；
+  三态 running / done(msgID) / done(err) / uncertain——StreamSend 失败为
+  **投递结果不确定**，绝不再发，复跑得到 code13（换新 request_id 重试）。
+  界：4096 总量、128 inflight、5min TTL，进行中的项永不淘汰。
+- **在场顺序不靠时间戳**（chat.go + go-zone-server presence.go）：上报载荷带
+  `gen`（Zone 进程实例，ConfigurePresence 时 UnixMilli，重启必更大）与 `seq`
+  （实例内单调名册序号，每次 beat 递增）；Nakama 在动任何记录前整表把关——
+  旧实例、重复、倒序整表拒绝（空表也不能删/续）。跨区接管走控制面：
+  join_zone 签票写 `chatCharAuth`（签票≠入区），只有授权 Zone 的名册首次
+  认领才算正式接管；旧区迟到报告抢不回，A→B→A 需 B 再签票。HMAC 规范串
+  两端黄金向量钉死（`chatpresence|zone|addr|ts|gen|seq|refs`）。
+- **私聊准入**：目标必须有新鲜 `chatPresenceOf` 记录（离区即统一"不在线"，
+  收件端零正文）；Zone 候选名单 ∩ 在场 ∩ 绑定 ∩ 屏蔽；慢查询 queryChatPeers
+  返回后**再核发送者绑定会话**（防换角色 socket）。
+- **同名按名字首发只在唯一时**：名字路径只扫**活名册**（名字索引不参与），
+  `chatRefFacts` 缓存（名字/服务器/uid 不变，每 ref 永久一次存储读）；
+  同服+未屏蔽过滤（不泄露敌对/屏蔽）；0 个→统一 not-found，1 个→投递，
+  >1 个→errChatWhisperAmbiguous（提示用角色码或好友列表，code3）。
+  旧测试"同名 Twin 投最后登记者"改为"同名必须显式寻址"。
+- **公共频道链接过滤接入真 RPC**：sanitize 之后 `chatHasLink(cleaned)` →
+  say/zone 拒绝（code3、零推送）；私聊按原版豁免（正向对照）。
+- **状态竞态**（chat_filter.go）：chatTalkState 五个方法全部自带锁；
+  chatPruneRates 先快照 ref 再按 registry→state 锁序逐个复核 isIdle；
+  锁序 registry→state 成文，state 方法永不再取 registry 锁。
+- **断线分类**：模板在 SessionStart Kick 时同步发通知、goroutine 250ms 后再断
+  （Close() 会取消发送队列，同 tick 断开会丢通知）；ChatLink
+  `is_revocation(kick_notice_ms, now)` 只认 3s 窗口内的通知邻近关闭——
+  8s 连接时长启发式已删；非通知关闭=暂态 → 有界退避重连（5 次后提示）。
+- **客户端 message_id 会话内去重**：NetMessages.ChatMessage +message_id
+  （仅客户端，不入网）、ChatLink `_seen_ids` 上限256、开链清空；
+  验收按 回调数/唯一 ID 数/UI 展示数 三方对账。
+- **每发送一次绑定索引 + 一批屏蔽读**：`ReadSocialBatch`/`readBlocksBatch`
+  （真实存储=一次 nk.StorageRead），queryChatPeers 后建一次
+  `chatBindingIndex`（发送者复核 + 全部收件人共用）。实测 n=1/16/64 →
+  block_reads=1、binding_lists=2、pushes=1、elapsed≈1.06/1.07/1.62ms。
+- **60Hz Tick 无远程 IO**：Zone 侧 /chat_peers 只读原子快照；聊天查询全部在
+  Nakama RPC goroutine，Tick 零等待（回归见 TEST_RESULTS §M6-2B1）。
 
 ## 12. TickFire 边界
 
