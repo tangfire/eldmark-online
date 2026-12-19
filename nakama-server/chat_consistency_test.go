@@ -459,3 +459,70 @@ func upsertPresenceIn(f *chatSendFixture, ref, sid string) bool {
 		1, uint64(100+presenceTestSeq.Add(1)))
 	return chatPresenceOf(ref) != nil
 }
+
+// TestChatPruneRacesConcurrentSends is the -race partner of M6-2B.1
+// §2.1: the rate-state pruner runs WHILE both directions hammer the
+// same two characters (registry → state lock order; no state method
+// ever takes the registry lock). Delivery counts are not asserted —
+// the frozen clock legitimately rate-limits most sends — the point is
+// that pruning concurrent with sends and with the cross-character
+// touchInterlocutor writes is memory-safe, and the storm leaves a
+// well-formed state behind.
+func TestChatPruneRacesConcurrentSends(t *testing.T) {
+	withFakeClock(t, func(func(time.Duration)) {
+		f := newChatSendFixture(t, func(string, int) (bool, []string) {
+			return false, nil
+		})
+		upsertPresenceIn(f, f.boris.CharRef, "sock-boris")
+
+		stop := make(chan struct{})
+		var pruner sync.WaitGroup
+		pruner.Add(1)
+		go func() {
+			defer pruner.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					chatPruneRates()
+				}
+			}
+		}()
+
+		perSide := 20
+		var senders sync.WaitGroup
+		launch := func(uid, sid, actor, other, prefix string) {
+			for i := 0; i < perSide; i++ {
+				senders.Add(1)
+				go func(i int) {
+					defer senders.Done()
+					_, _, _ = f.sendAs(t, uid, sid, map[string]any{
+						"request_id": fmt.Sprintf("%s-%d", prefix, i),
+						"actor_ref":  actor,
+						"channel":    chatChannelWhisper,
+						"text":       fmt.Sprintf("%s-%d", prefix, i),
+						"target":     other,
+					})
+				}(i)
+			}
+		}
+		launch("u-ana", "sock-ana", f.ana.CharRef, f.boris.CharRef, "p-a")
+		launch("u-boris", "sock-boris", f.boris.CharRef, f.ana.CharRef, "p-b")
+		senders.Wait()
+		close(stop)
+		pruner.Wait()
+
+		// The storm left a coherent registry: a fresh send still gets a
+		// well-formed answer (success or a rate rejection — never a
+		// panic or a malformed response).
+		_, code, msg := f.send(t, map[string]any{
+			"request_id": "after-storm", "actor_ref": f.ana.CharRef,
+			"channel": chatChannelWhisper, "text": "still here",
+			"target": f.boris.CharRef,
+		})
+		if code != 0 && code != 8 {
+			t.Fatalf("post-storm send: code=%d msg=%s (want0 or the rate code8)", code, msg)
+		}
+	})
+}
