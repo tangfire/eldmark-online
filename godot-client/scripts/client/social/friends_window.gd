@@ -238,7 +238,8 @@ func _render(data: Dictionary) -> void:
 			[[L10n.t("Cancel", &"friends"), "remove"]])
 	_render_section(_friends_box, data.get("friends", []),
 			L10n.t("No friends yet", &"friends"),
-			[[L10n.t("Remove", &"friends"), "remove"]])
+			[[SocialTarget.TEXT_WHISPER, "whisper"],
+			[L10n.t("Remove", &"friends"), "remove"]])
 	_render_section(_blocked_box, data.get("blocked", []),
 			L10n.t("Nobody blocked", &"friends"),
 			[[L10n.t("Unblock", &"friends"), "unblock"]])
@@ -331,6 +332,17 @@ func _on_block_pressed() -> void:
 
 func _on_row_action(action: String, ref: String) -> void:
 	if ref.is_empty() or _actor_ref.is_empty():
+		return
+	if action == "whisper":
+		# M6-2B.1 §2.3: the friends list addresses the REAL CharRef —
+		# a same-name player can never receive it by accident. The
+		# window closes first, exactly like the reticle menu.
+		var chat = null
+		if _online != null and is_instance_valid(_online) and _online.get("_hud") != null:
+			chat = _online._hud.get_chat()
+		if chat != null and is_instance_valid(chat):
+			close()
+			chat.open("/s %s " % ref)
 		return
 	var ids: Dictionary = {
 		"accept": "social_accept",

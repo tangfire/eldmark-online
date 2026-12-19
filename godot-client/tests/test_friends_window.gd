@@ -6,8 +6,24 @@ extends TestCase
 ## through L10n and the offline fallback.
 
 ## The slice of OnlineMain the window touches.
+class FakeChat extends Node:
+	var opened: String = ""
+
+	func open(prefill: String) -> void:
+		opened = prefill
+
+
+class FakeHud extends Node:
+	var chat: FakeChat = FakeChat.new()
+
+	func get_chat() -> FakeChat:
+		return chat
+
+
 class FakeOnline extends Node:
 	var display_name: String = "Ana"
+	var _hud: FakeHud = FakeHud.new()
+
 
 	func get_display_name() -> String:
 		return display_name
@@ -268,3 +284,30 @@ func test_profile_without_ref_shows_unavailable() -> void:
 	assert_eq(_calls_of("social_list").size(), 0, "list skipped without a ref")
 	assert_true(_window.get_status_text().contains("Not available"),
 			"status: " + _window.get_status_text())
+
+
+# --- whisper from a friend row (M6-2B.1 §2.3) ---------------------------------
+
+func test_whisper_row_binds_the_charref() -> void:
+	_scripts["get_profile"] = _profile_response()
+	_scripts["social_list"] = _list_response()
+	_window.open()
+	var boxes: Dictionary = _window.get_section_boxes()
+	var btn := _find_action_button(boxes["friends"], "whisper")
+	assert_true(btn != null, "friend rows offer a whisper action")
+	btn.pressed.emit()
+	var want := "/s " + REF_CYRA + " "
+	assert_eq(_online._hud.chat.opened, want,
+			"the prefill addresses the real CharRef: " + _online._hud.chat.opened)
+
+
+## Finds a row button by its social_action metadata (the action KEY, not
+## the localized label — the same seam the production rows set).
+func _find_action_button(box: Node, action: String) -> Button:
+	for row in box.get_children():
+		if not (row is Container):
+			continue
+		for child in row.get_children():
+			if child is Button and str(child.get_meta("social_action", "")) == action:
+				return child
+	return null
