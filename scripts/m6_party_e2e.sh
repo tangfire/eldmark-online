@@ -46,8 +46,18 @@ check "party share RPCs registered" \
   grep -q "questShareRPCHandlers" "$ROOT/nakama-server/main.go"
 check "party status ticker wired" \
   grep -q "startPartyStatusTicker" "$ROOT/nakama-server/main.go"
-check "presence-expiry hook wired" \
-  grep -q "SetChatPresenceExpiredHook\|newPresenceExpiryHook" "$ROOT/nakama-server/party_directory.go"
+# T: the hook must be REGISTERED in InitModule, not merely defined —
+# grepping the definition file is what let the unwired hook pass before.
+check "presence-expiry hook registered in main.go" \
+  grep -q "SetChatPresenceExpiredHook(" "$ROOT/nakama-server/main.go"
+check "reconnect hook registered in main.go" \
+  grep -q "partyReconnectHook = func" "$ROOT/nakama-server/main.go"
+check "reconnect hook driven from chat_bind" \
+  grep -q "partyReconnectHook(uid" "$ROOT/nakama-server/chat.go"
+check "client pulls the snapshot after bind" \
+  grep -q "request_snapshot()" "$CLIENT/scripts/client/chat_link.gd"
+check "client reads the ApiRpc payload/status_code" \
+  grep -q "status_code" "$CLIENT/scripts/client/party/party_link.gd"
 check "client party link present" test -f "$CLIENT/scripts/client/party/party_link.gd"
 check "client party state Go layer" \
   grep -q "apply_roster_json" "$CLIENT/scripts/client/party/party_state.gd"

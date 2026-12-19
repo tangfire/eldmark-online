@@ -17,6 +17,9 @@ signal party_message_received(data: Dictionary)
 ## The server refused an ASYNC send (rate/limit/not-bound/zone retry) —
 ## the HUD renders it as a system line.
 signal send_rejected(text: String)
+## A party/share refusal or offer to render as a chat system line — the
+## same channel the original used to answer party commands (T).
+signal party_system_line(message: String)
 
 ## Bumped on every (re)open; callbacks carrying an older value are dropped.
 var generation: int = 0
@@ -118,6 +121,10 @@ func open(session: NakamaSession, client: NakamaClient, nakama_node) -> void:
 	print("[ChatLink] connected gen=%d" % generation)
 	if party_link == null:
 		party_link = PartyLink.new()
+		if not party_link.command_failed.is_connected(_on_party_command_failed):
+			party_link.command_failed.connect(_on_party_command_failed)
+		if not party_link.share_offer_received.is_connected(_on_share_offer):
+			party_link.share_offer_received.connect(_on_share_offer)
 	# no actor yet: chat_bind() arms the commands with the confirmed ref
 	party_link.bind(_socket, generation, "", party_state)
 	# Subscribe to the chat stream's topic: server-side presence alone
@@ -136,6 +143,27 @@ func open(session: NakamaSession, client: NakamaClient, nakama_node) -> void:
 	print("[ChatLink] open ok gen=%d link=%d sid=%s" % [generation, get_instance_id(), session.user_id])
 	# The bind follows once the zone confirms the character in-world
 	# (OnlineMain calls bind after the spawn / after a zone switch).
+
+
+## Renders a party/share refusal as a system line. The automatic
+## snapshot restore stays silent: a server with the party feature off
+## answers not-found on every login, which is not a user action.
+func _on_party_command_failed(rpc: String, _code: int, message: String) -> void:
+	if rpc == "party_snapshot":
+		return
+	if str(message).strip_edges().is_empty():
+		return
+	party_system_line.emit(message)
+
+
+## A quest share offer arrived: surface it (the accept prompt UI is
+## pending — PARTY_MIGRATION §17 — so the offer must at least be seen).
+func _on_share_offer(offer: Dictionary) -> void:
+	var from_name := str(offer.get("from_name", offer.get("from", "")))
+	var quest := str(offer.get("quest_id", ""))
+	if from_name.is_empty() or quest.is_empty():
+		return
+	party_system_line.emit("%s te ofrece la misión %s" % [from_name, quest])
 
 
 ## Closes the socket and invalidates every pending callback.
@@ -193,6 +221,11 @@ func bind(actor_ref: String, zone_id: String, attempt: int = 0) -> void:
 		return
 	_bound = true
 	print("[ChatLink] bound zone=%s" % zone_id)
+	# reconnect restore: the server never pushes the party state on bind,
+	# so pull the authoritative snapshot (roster + pending invitations —
+	# M6-2C §7.3; without this every reconnect kept stale/lost state).
+	if party_link != null and party_link.active:
+		party_link.request_snapshot()
 
 
 ## Sends one already-sanitized line through [param channel] (whisper target

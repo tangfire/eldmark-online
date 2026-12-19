@@ -131,19 +131,6 @@ func send_share_response(offer_id: String, accept: bool) -> bool:
 	})
 
 
-## Sends one party chat line (channel3 — the shared chat pipeline: the
-## same sanitize, rate bucket, request_id single-flight and message id).
-func send_chat_line(text: String, request_id: String) -> bool:
-	if _socket == null:
-		return false
-	var payload := {
-		"channel":3,
-		"text": text,
-		"request_id": request_id,
-	}
-	_rpc_async("chat_send", payload)
-	return true
-
 
 # --- dispatch (S→C) ----------------------------------------------------------------
 
@@ -201,19 +188,33 @@ func _rpc_async(rpc: String, body: String, my_generation: int) -> void:
 	if res == null:
 		command_failed.emit(rpc, -1, "no answer")
 		return
-	# Nakama answers either a Dictionary payload or an exception object
-	# (the server's runtime.Error with its numeric code).
+	# The socket addon answers with an ApiRpc object: failures carry the
+	# server's runtime.Error code in status_code (there is NO "code"
+	# property — reading one always yielded -1), successes carry the
+	# RPC's JSON as a payload STRING (never a Dictionary).
 	if res is NakamaAsyncResult and res.is_exception():
 		var exc = res.get_exception()
 		var code := -1
-		if "code" in exc:
-			code = int(exc.code)
+		if "status_code" in exc:
+			code = int(exc.status_code)
 		command_failed.emit(rpc, code, str(exc.message))
 		return
-	if typeof(res) == TYPE_DICTIONARY:
-		var answered: Dictionary = res
-		if answered.get("ok", false):
-			command_ok.emit(rpc, answered)
-		else:
-			command_failed.emit(rpc, int(answered.get("code", -1)),
-				str(answered.get("error", "")))
+	var parsed: Variant = null
+	if "payload" in res:
+		parsed = JSON.parse_string(str(res.payload))
+	if typeof(parsed) != TYPE_DICTIONARY:
+		command_failed.emit(rpc, -1, "unreadable answer")
+		return
+	var answered: Dictionary = parsed
+	# party_snapshot answers with the WIRE MESSAGE itself (§16): reduce
+	# it into the state instead of treating it as a bare ack.
+	var atype := str(answered.get("type", ""))
+	if atype.begins_with("party_") or atype.begins_with("quest_share_"):
+		dispatch(answered)
+		command_ok.emit(rpc, answered)
+		return
+	if answered.get("ok", false):
+		command_ok.emit(rpc, answered)
+	else:
+		command_failed.emit(rpc, int(answered.get("code", -1)),
+			str(answered.get("error", "")))

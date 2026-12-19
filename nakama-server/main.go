@@ -22,6 +22,7 @@ import (
 	"github.com/heroiclabs/nakama-project-template/internal/partyapp"
 	"github.com/heroiclabs/nakama-project-template/internal/partywire"
 	"google.golang.org/protobuf/encoding/protojson"
+	"strconv"
 	"time"
 )
 
@@ -205,6 +206,20 @@ func InitModule(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runti
 			}
 		}
 		partySvc.AddSweepHook(shareExpiryHook(push, shareBoard))
+		// The two session-lifecycle hooks (M6-2C-NIGHT-02 T): a presence
+		// record that ages out offlines the seat, and the chat_bind that
+		// follows a reconnect restores it. Both were built and tested in
+		// J/K but never registered here — without them a disconnect left
+		// the seat Active forever and a reconnect never brought it back.
+		SetChatPresenceExpiredHook(newPresenceExpiryHook(partySvc, partySessions))
+		partyReconnectHook = func(user, ref, sessionID string, gen uint64) {
+			// requestID carries the generation: every bind issues a new
+			// one, so the idempotency table can never replay a stale
+			// answer across an offline→reconnect cycle.
+			_, _ = partySvc.Reconnect(partyapp.Actor{User: user,
+				Ref: party.CharRef(ref), Gen: gen},
+				"bind:"+sessionID+":"+strconv.FormatUint(gen, 10))
+		}
 		if _, started := startPartyStatusTicker(ctx, partyStatusDeps{
 			svc: partySvc, table: newZoneStatusTable(), push: push,
 			key: []byte(zoneCfg.TicketKey), every: partywire.StatusInterval,

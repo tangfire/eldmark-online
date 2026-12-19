@@ -149,3 +149,46 @@ func test_party_link_dispatch_classification() -> void:
 			"chat messages are not the party link's")
 	link.reset()
 	assert_true(not link.active, "reset drops the binding")
+
+
+func test_empty_roster_is_the_terminal_clear() -> void:
+	var state: PartyState = PartyState.new()
+	state.apply_roster_json({"type": "party_roster", "party_id": "7",
+			"revision": "4", "leader": "cr_a",
+			"members": [{"ref": "cr_a", "name": "A", "online": true}]})
+	assert_eq(state.party_id, "7", "a live roster carries the id")
+	# the leaver's authoritative clear: empty members = no party, and the
+	# stale id must not survive (a dead membership must not offer /salir)
+	state.apply_roster_json({"type": "party_roster", "party_id": "7",
+			"revision": "0", "leader": "", "members": []})
+	assert_eq(state.get_member_count(), 0, "the clear removed the members")
+	assert_eq(state.party_id, "", "an empty roster clears the party id")
+	# a nil "members" (Go nil slice → JSON null) is the same terminal clear
+	state.apply_roster_json({"type": "party_roster", "party_id": "7",
+			"revision": "4", "leader": "cr_a", "members": null})
+	assert_eq(state.get_member_count(), 0, "a null member list clears too")
+	assert_eq(state.party_id, "", "a null member list clears the id too")
+	# the partless snapshot sentinel ("0") must not survive either
+	state.apply_snapshot_json({"type": "party_snapshot", "party_id": "0",
+			"revision": "0", "leader": "", "members": [], "invites": []})
+	assert_eq(state.party_id, "", "the NoPartyID sentinel reads as partyless")
+
+
+func test_go_invitation_survives_the_tick_pruner() -> void:
+	var state: PartyState = PartyState.new()
+	state.apply_invitation_json({"type": "party_invitation",
+			"invite_id": "5", "from": "cr_a", "from_name": "A",
+			"ttl_seconds": 60})
+	assert_eq(state.get_invitations().size(), 1, "the invitation is stored")
+	# the tick pruner must NOT touch it: a Go invitation has expire_tick0
+	# and any positive server tick used to prune it on the very next frame
+	assert_eq(state.prune_expired(999999), 0,
+			"the tick pruner skips wall-clock invitations")
+	assert_eq(state.get_invitations().size(), 1, "it is still there")
+	# the wall pruner owns it — before the deadline nothing goes…
+	assert_eq(state.prune_expired_wall(Time.get_ticks_msec() + 1000), 0,
+			"alive before the deadline")
+	# …and after it the card retires
+	assert_eq(state.prune_expired_wall(Time.get_ticks_msec() + 61000), 1,
+			"the wall pruner retires it past the deadline")
+	assert_eq(state.get_invitations().size(), 0, "it is gone")

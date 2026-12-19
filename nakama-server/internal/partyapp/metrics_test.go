@@ -6,7 +6,13 @@ package partyapp
 // the observability that lets a real incident be reproduced from
 // numbers alone.
 
-import "testing"
+import (
+	"strings"
+	"testing"
+
+	"github.com/heroiclabs/nakama-project-template/internal/party"
+	"github.com/heroiclabs/nakama-project-template/internal/partywire"
+)
 
 func TestStatsCountRefusalsByFixedReason(t *testing.T) {
 	svc, dir, _, _ := newSvc(t)
@@ -68,5 +74,23 @@ func TestStatsCountRefusalsByFixedReason(t *testing.T) {
 	// refusals never touched party state or pushed anything
 	if s := svc.Manager().Stats(); s.PartiesCreated != 1 || s.Kicks != 0 {
 		t.Fatalf("refusals mutated the core: %+v", s)
+	}
+}
+
+// The leaver's terminal clear must serialize as "members":[] — a nil
+// slice would emit "members":null and break the client's JSON reducer
+// (M6-2C-NIGHT-02 T). Partyless recipients only: a live roster always
+// carries its members.
+func TestPartlessRosterEncodesEmptyArray(t *testing.T) {
+	svc, _, _, _ := newSvc(t)
+	wire, err := partywire.Marshal(svc.rosterMessage("cr_A", party.PartyID(7)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(wire), `"members":[]`) {
+		t.Fatalf("partless roster = %s, want an explicit empty members array", wire)
+	}
+	if strings.Contains(string(wire), "null") {
+		t.Fatalf("partless roster carries a null: %s", wire)
 	}
 }

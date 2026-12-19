@@ -133,6 +133,9 @@ func refresh() -> void:
 	var server_tick: int = _client.get_estimated_server_tick() if is_instance_valid(_client) else 0
 	if server_tick > 0:
 		_party.prune_expired(server_tick)
+	# Go-mode invitations countdown on the wall clock (the tick pruner
+	# skips them): without this the prompt outlived the server's card.
+	_party.prune_expired_wall(Time.get_ticks_msec())
 	var invitation: PartyState.Invitation = _party.get_current_invitation()
 	visible = invitation != null
 	if invitation == null:
@@ -150,6 +153,10 @@ func get_seconds_left() -> int:
 	var invitation: PartyState.Invitation = _party.get_current_invitation() if _party != null else null
 	if invitation == null:
 		return 0
+	# Go-mode invitations carry a wall-clock deadline (receipt time), not
+	# a server tick: reading the tick showed a permanent "0 seconds".
+	if invitation.expire_at_msec > 0:
+		return maxi(ceili(float(invitation.expire_at_msec - Time.get_ticks_msec()) / 1000.0), 0)
 	var server_tick: int = _client.get_estimated_server_tick() if is_instance_valid(_client) else 0
 	return maxi(ceili(float(invitation.expire_tick - server_tick) * SECONDS_PER_TICK), 0)
 

@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -449,4 +450,60 @@ func TestPartyRPCInviteByName(t *testing.T) {
 	if code != partyCodeUnavailable {
 		t.Fatalf("unknown name: code=%d, want %d", code, partyCodeUnavailable)
 	}
+}
+
+// T: the full disconnect→reconnect seat lifecycle over the PRODUCTION
+// chain — presence expiry offlines the seat (J's hook), a fresh
+// chat_bind (the single activation point) restores it through the
+// reconnect hook InitModule registers. Without the wiring, the seat
+// stayed Active forever after a disconnect and never came back after a
+// reconnect (both acceptance step6 behaviours).
+func TestChatBindRestoresOfflineSeat(t *testing.T) {
+	f := newPartyRPCFixture(t)
+	aRef, bRef := f.alice.CharRef, f.bob.CharRef
+
+	// form {alice, bob} through the real handlers
+	mustRPC(t, f, rpcIDPartyInvite, "u-alice", "sock-alice",
+		`{"actor_ref":"`+aRef+`","target_ref":"`+bRef+`","request_id":"i1"}`)
+	mustRPC(t, f, rpcIDPartyRespond, "u-bob", "sock-bob",
+		`{"actor_ref":"`+bRef+`","target_ref":"`+aRef+`","invite_id":"1","accept":true,"request_id":"r1"}`)
+
+	// Bob's zone session dies: the sweeper's hook offlines the seat
+	dropChatPresence(bRef)
+	newPresenceExpiryHook(f.svc, f.sessions)([]string{bRef})
+	snap := f.svc.Manager().Snapshot(party.CharRef(bRef))
+	if !snap.InParty || snap.Party.Members[1].Online {
+		t.Fatalf("after expiry: inParty=%v online=%v, want an offlined seat",
+			snap.InParty, snap.Party.Members[1].Online)
+	}
+
+	// InitModule's reconnect wiring, installed exactly as main.go does
+	prev := partyReconnectHook
+	partyReconnectHook = func(user, ref, sessionID string, gen uint64) {
+		_, _ = f.svc.Reconnect(partyapp.Actor{User: user, Ref: party.CharRef(ref),
+			Gen: gen}, "bind:"+sessionID+":"+strconv.FormatUint(gen, 10))
+	}
+	t.Cleanup(func() { partyReconnectHook = prev })
+
+	// Bob comes back: presence reappears, his socket rebinds
+	seedChatPresence(t, bRef, "z1")
+	fn := rpcChatBind(f.store, f.stream)
+	ctx := context.WithValue(context.Background(), runtime.RUNTIME_CTX_USER_ID, "u-bob")
+	ctx = context.WithValue(ctx, runtime.RUNTIME_CTX_SESSION_ID, "sock-bob")
+	payload := `{"char_ref":"` + bRef + `"}`
+	if _, err := fn(ctx, silentLogger{}, nil, nil, payload); err != nil {
+		t.Fatalf("chat_bind: %v", err)
+	}
+
+	snap = f.svc.Manager().Snapshot(party.CharRef(bRef))
+	if !snap.InParty || !snap.Party.Members[1].Online {
+		t.Fatalf("after rebind: inParty=%v online=%v, want the seat restored",
+			snap.InParty, snap.Party.Members[1].Online)
+	}
+	if got := f.svc.Manager().Stats().Reconnected; got != 1 {
+		t.Fatalf("Reconnected = %d, want1 (the bind drove the restore)", got)
+	}
+	// No immediate push by design: MemberReconnected rides the2 Hz status
+	// frame's online flag (partywire.Event's documented default) — the
+	// other member sees Bob within one frame, covered by the M suite.
 }

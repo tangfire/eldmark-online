@@ -39,6 +39,14 @@ func bindPartySession(user, ref, sessionID string) uint64 {
 	return partySessions.Bind(user, party.CharRef(ref), sessionID)
 }
 
+// partyReconnectHook is the reconnect half of the party session
+// lifecycle (M6-2C-NIGHT-02 T): set in InitModule when the party RPC
+// surface is live, it drives Service.Reconnect on every successful
+// chat_bind — a seat offlined by a presence gap comes back the moment
+// its session rebinds (the exact inverse of newPresenceExpiryHook).
+// nil = party features off (no parties can exist either).
+var partyReconnectHook func(user, ref, sessionID string, gen uint64)
+
 // sessionBind tracks one character's CURRENT generation and the single
 // session it was issued to (at most one live session per character —
 // every Bind replaces the issued map, which is what makes an earlier

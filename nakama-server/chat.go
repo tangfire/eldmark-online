@@ -488,7 +488,13 @@ func rpcChatBind(io socialIO, stream chatStreamIO) nakamaRpcFunc {
 		// party session registry advances the generation here, so any
 		// earlier connection's party Actor becomes stale (M6-2C-NIGHT-02
 		// J/K — the takeover's single choke point).
-		bindPartySession(uid, st.CharRef, sessionID)
+		gen := bindPartySession(uid, st.CharRef, sessionID)
+		// ... and the reconnect half of the lifecycle: a seat offlined
+		// by a presence gap is restored by this same activation (nil
+		// while ELDMARK_PARTY_RPC=off — no parties exist then either).
+		if partyReconnectHook != nil {
+			partyReconnectHook(uid, st.CharRef, sessionID, gen)
+		}
 		out, _ := json.Marshal(map[string]any{"ok": true, "zone": rec.ZoneID})
 		return string(out), nil
 	}

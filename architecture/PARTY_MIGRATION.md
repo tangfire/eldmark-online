@@ -812,13 +812,21 @@ leader_changed 指向现队长等）。失败输出 **seed + 步骤 + 完整操�
   快照恢复（推送永不回滚已提交命令）；目录查询失败=整命令拒绝
   （ErrDirectory），绝不读成否定事实。
 
-##17. 待引擎/实机验证清单（本轮仅静态完成）
+##17. 待引擎/实机验证清单（T 后更新：本轮仅静态完成）
 
 - `godot-client`：party_link/party_state JSON 层/HUD 与弹窗路由/
-  `/g` 通道、`tests/test_party_link.gd`（金向量回放）、
-  `tools/rate_burst_probe.gd`（含手写 HMAC）——**均未经过 Godot 导入
+  `/g` 通道、`tests/test_party_link.gd`（金向量回放 + T 新增的空名册
+  清除/墙钟邀请用例）、`tools/rate_burst_probe.gd`（含手写 HMAC）、
+  **T 修复的五处客户端路径**（快照拉取、ApiRpc 响应解析、邀请墙钟
+  剪枝与倒计时、空名册清 id、系统行转发）——**均未经过 Godot 导入
   与执行**；`tools/party_probe.gd`（组队旅程探针）未写 → e2e 真实模式
   报 BLOCKED。
+- **未完成功能**：任务分享的**接受弹窗 UI**不存在——分享提议现在以
+  聊天系统行可见（`"X te ofrece la misión Y"`），但尚无接受/拒绝控件
+  （`PartyLink.send_share_response` 已就绪，等 UI 接线）。
+- **文案待定**：Go 模式组队/分享 RPC 的系统行显示服务端英文原文
+  （`"party: target not found or ambiguous"` 等，§16 错误码表）；
+  二进制路径的西班牙语系统行未做码表映射。
 - 实机项：§1 双 Zone 演示、§2 限速探针实跑、聊天 attempt10 图形验收。
 - `-race` 补跑（需 cgo/容器，环境放开后）。
 
@@ -849,3 +857,26 @@ receiver_test、reward_test）。
   压力）+ `SettledGrants`（幂等证据）三者对照。
 - 限速误判 → 拒绝计数在 partyapp/chat 各自独立（聊天 code8 不进
   partyapp.Stats），不会混读。
+
+## 19. 逆向核查（M6-2C-NIGHT-02 T）发现与修复
+
+按"玩家点击 → UI → RPC → Manager → 回包 → 接收器"逐环核查，九个
+缺陷全部为**写了但从未接线**或**响应形状错配**；修复均通过 Go 测试/
+vet/静态 grep 验证（GDScript 侧仅静态检查，待引擎执行）。
+
+| # | 缺陷 | 证据（修复前） | 修复 | 验证 |
+|---|---|---|---|---|
+| 1 | `SetChatPresenceExpiredHook` 从未在 InitModule 注册 → 掉线永不变灰、席位永不清理 | `grep SetChatPresenceExpiredHook(` main.go 无命中；e2e 旧 grep 只查定义文件 | main.go 注册 + e2e grep 改查 main.go 注册点 | dry-run OK；nakama 全量绿 |
+| 2 | `svc.Reconnect` 无任何生产调用方 → 重连后席位永远 Offline 直到5分钟被踢 | `grep "\.Reconnect("` 仅测试 | chat_bind 成功后经 `partyReconnectHook` 驱动（requestID 含代次防重放冲突）| 新测试 `TestChatBindRestoresOfflineSeat`（过期→离线→重绑→恢复+Reconnected=1）|
+| 3 | 客户端从不调用 `request_snapshot()` → 重连后名册/未决邀请不恢复 | `grep request_snapshot` 仅定义 | chat_link.bind 成功后拉取 | e2e grep OK（引擎待跑）|
+| 4 | `_rpc_async` 把 ApiRpc 对象当 Dictionary → **成功响应永远丢弃**（快照永远不落地）；异常码读不存在的 `code` 字段恒为 -1 | addon `rpc_async` 返回 `ApiRpc{payload: String}`；`NakamaException` 无 `code` | 解析 `res.payload` 字符串、`party_*` 类型走 dispatch、异常读 `status_code` | 静态检查 + e2e grep |
+| 5 | `send_chat_line` 死代码且**参数个数/类型双错**（2 参 vs 3 参、Dictionary vs String）→ 整个 party_link.gd 编译失败 | `grep _rpc_async(` 对照签名 | 删除（队伍聊天走 chat_link.send/channel3 既定单路径）| 无残留引用 |
+| 6 | Go 模式邀请被 tick 剪枝**下一帧即删**（expire_tick=0 ≤ server_tick）、倒计时恒0、`prune_expired_wall` 写了从没人调 | `grep prune_expired_wall` 仅定义 | tick 剪枝跳过0代次；refresh 同时跑墙钟剪枝；秒数走墙钟分支 | 静态 + `test_party_link.gd` 新用例 |
+| 7 | 接受/拒绝后本地邀请卡不退休（服务端对消耗的邀请不发 cancel，拒绝只回显给邀请者） | `respond()` Go 分支只发送不删除 | 发送成功即本地 cancel（与二进制路径同契约）| 静态检查 |
+| 8 | 空名册不清 `party_id`（离队者留旧 id、无队快照留哨兵"0" → HUD `/salir` 发必败请求）；`members:null`（Go nil 切片）会让 reducer 迭代 null | `rosterMessage` 部分支 Members=nil → `"members":null` | 服务端显式 `[]`（新 Go 测试钉死）+ 客户端 null 守卫 + 空名册清 id | `TestPartlessRosterEncodesEmptyArray` + 静态用例 |
+| 9 | 组队命令失败**静默**（`command_failed` 无任何监听）→ 邀请被拒时玩家看不到任何反馈 | `grep command_failed` 监听者为0 | 转发为聊天系统行（原版即经系统频道应答）；自动快照拉取静默（关功能服务器不刷屏）；分享提议同样显示 | e2e grep OK（引擎待跑）|
+
+复核过、确认**不是**缺陷的项：全部9个 RPC 均已注册（开关下）、
+`rpcChatProbe` 为有意登记的集成探针、无硬编码假值（血量/耐力默认值
+被 `has_status` 门控）、`MemberReconnected` 不即时推送是**设计**
+（经2Hz状态帧 online 旗标，M 套件覆盖）。

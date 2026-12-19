@@ -226,11 +226,14 @@ func remove_invitation(inviter: String) -> bool:
 
 
 ## Removes the invitations whose expiry tick has passed ([param server_tick] is the estimated server
-## tick). Returns how many it removed.
+## tick). Go-mode invitations carry no tick (they countdown on the wall
+## clock — [method prune_expired_wall] owns those), so a zero tick must
+## never match: it used to prune every Go invitation on the next frame.
+## Returns how many it removed.
 func prune_expired(server_tick: int) -> int:
 	var removed: int = 0
 	for invitation: Invitation in _invitations.duplicate():
-		if invitation.expire_tick <= server_tick:
+		if invitation.expire_tick > 0 and invitation.expire_tick <= server_tick:
 			_invitations.erase(invitation)
 			removed += 1
 	if removed > 0:
@@ -297,8 +300,13 @@ func apply_roster_json(msg: Dictionary) -> void:
 	for member: Member in _members:
 		if not member.char_ref.is_empty():
 			previous[member.char_ref] = member
+	# "members" may arrive as null (a Go nil slice marshals as null): an
+	# empty list is the authoritative clear either way (T).
+	var list: Variant = msg.get("members", [])
+	if list == null:
+		list = []
 	var fresh: Array[Member] = []
-	for entry: Dictionary in msg.get("members", []):
+	for entry: Dictionary in list:
 		var ref := str(entry.get("ref", ""))
 		if ref.is_empty():
 			continue
@@ -311,7 +319,10 @@ func apply_roster_json(msg: Dictionary) -> void:
 		fresh.append(member)
 	_members = fresh
 	leader_ref = str(msg.get("leader", ""))
-	party_id = str(msg.get("party_id", ""))
+	# an empty roster is terminal: you have no party, so the id must not
+	# survive (a stale id would make the HUD offer /salir from a dead
+	# membership, and a partless snapshot carries the sentinel "0")
+	party_id = str(msg.get("party_id", "")) if not fresh.is_empty() else ""
 	_leader_id = 0 # net ids are display-only in Go mode
 	_status_seq = -1 # a new roster invalidates the old status stream
 	roster_changed.emit()

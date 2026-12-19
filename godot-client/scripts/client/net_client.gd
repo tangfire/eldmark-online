@@ -620,12 +620,15 @@ func attach_chat_link(link: ChatLink) -> void:
 		chat_link.send_rejected.disconnect(_on_chat_send_rejected)
 		if chat_link.party_message_received.is_connected(_on_party_link_data):
 			chat_link.party_message_received.disconnect(_on_party_link_data)
+		if chat_link.party_system_line.is_connected(_on_party_system_line):
+			chat_link.party_system_line.disconnect(_on_party_system_line)
 	chat_link = link
 	if chat_link != null:
 		chat_link.message_received.connect(_on_chat_link_message)
 		chat_link.send_rejected.connect(_on_chat_send_rejected)
 		chat_link.party_state = _party # the link dispatches into OUR state
 		chat_link.party_message_received.connect(_on_party_link_data)
+		chat_link.party_system_line.connect(_on_party_system_line)
 
 
 ## The Go-mode party link sharing the chat socket (null before the link
@@ -640,6 +643,15 @@ func _on_party_link_data(data: Dictionary) -> void:
 	var link := get_party_link()
 	if link != null:
 		link.dispatch(data)
+
+
+## Party/share refusals and offers surface through the SAME system-line
+## pipeline the chat box already renders (the original answered party
+## commands through the chat's system channel too).
+func _on_party_system_line(message: String) -> void:
+	if str(message).strip_edges().is_empty():
+		return
+	chat_send_rejected.emit(message)
 
 
 func _on_chat_link_message(message: NetMessages.ChatMessage) -> void:

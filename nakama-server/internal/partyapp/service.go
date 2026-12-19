@@ -322,6 +322,10 @@ func (s *Service) rosterMessage(recipient party.CharRef, pid party.PartyID) part
 		return partywire.PartyRoster{
 			Type: partywire.TypeRoster, PartyID: partywire.U64(uint64(pid)),
 			Revision: "0", Leader: "",
+			// explicit empty array: a nil slice would marshal as
+			// "members":null and break JSON reducers on the client
+			// (M6-2C-NIGHT-02 T — the leaver's terminal clear)
+			Members: []partywire.RosterMember{},
 		}
 	}
 	names := make(map[party.CharRef]string, len(snap.Party.Members))
