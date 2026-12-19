@@ -1233,7 +1233,12 @@ func _run_zone_switch_return(with_reward: bool) -> bool:
 		_errors.append("el compañero nunca llegó a la zona de origen")
 		return false
 	_zone_switch_return_peer = true
-	return _errors.is_empty()
+	# Every failure of THIS leg already returned false above; the final
+	# verdict must not re-judge errors recorded earlier by the
+	# "recorded, not fatal" legs (discipline/limits) — aborting here
+	# would starve the rest of the matrix of its evidence (the report
+	# verdict stays errors-based either way, M6-2B.1 §3.2).
+	return true
 
 
 ## Profile/quest equality across the return, with the reward deltas
