@@ -791,3 +791,33 @@ leader_changed 指向现队长等）。失败输出 **seed + 步骤 + 完整操�
   RPC → partyapp.Service → party.Manager → 解锁后 partywire → 定向推送。
 - **单节点约束不变**（§6/§12.3）：队伍状态仅本进程内存、重启全解散、
   多实例不支持；聊天 presence 的 Zone gen 体系独立于队伍状态。
+
+
+##16. RPC面参考（M6-2C-NIGHT-02 K/O，对照真实代码）
+
+| RPC | 请求(JSON) | 权限 | 成功响应 | 主要失败码 |
+| --- | --- | --- | --- | --- |
+| `party_invite` | actor_ref, target_ref 或 target_name, request_id | 会话属主+在场+代次相等 | {ok, invite_id} |40非本人/41不在世/42旧会话/43目录失败/51限速/52不可用/57重复/58未决超限 |
+| `party_respond` | actor_ref, invite_id(**必填**), accept, request_id | 同上 | {ok, party_id, revision} |59无邀请(含过期/隐藏/ID不符)/60上下文失效/61已在队/62满员/72请求冲突 |
+| `party_leave` | actor_ref, party_id(可选绑定), request_id | 同上 | {ok, party_id} |63不在队/74绑定不符 |
+| `party_kick` / `party_transfer` | actor_ref, target_ref, party_id, request_id | 同上+队长(核心判) | {ok, revision} |64非队长/65非成员/66踢自己/67已是队长 |
+| `party_snapshot` | actor_ref | 同上 | partywire.PartySnapshot（无队=NoPartyID 显式空快照，带未决邀请）|40/41/42/43 |
+| `quest_share_offer` | actor_ref, quest_id | 同上+本队成员 | {ok, offer_id} |94不在队/95冷却/9任务不可接 |
+| `quest_share_respond` | actor_ref, offer_id, accept | 同上+本队成员+在场 | {ok} |90无此 offer/91过期/92已应答/93异区/99前置等 |
+| `chat_send`(channel3) | actor_ref, channel=3, text, request_id | 绑定+在场+限速 | {message_id} |8限速/9不在队(原版文案"No estás en un grupo.")/13绑定列表失败 |
+
+- **降级行为**：`ELDMARK_PARTY_RPC=off` → 组队/分享 RPC 不注册、
+  channel3 回答原版"Ese canal aún no está disponible."、心跳响应无
+  party_rosters 键（旧形状逐字节不变）；推送失败=计数+日志，状态由
+  快照恢复（推送永不回滚已提交命令）；目录查询失败=整命令拒绝
+  （ErrDirectory），绝不读成否定事实。
+
+##17. 待引擎/实机验证清单（本轮仅静态完成）
+
+- `godot-client`：party_link/party_state JSON 层/HUD 与弹窗路由/
+  `/g` 通道、`tests/test_party_link.gd`（金向量回放）、
+  `tools/rate_burst_probe.gd`（含手写 HMAC）——**均未经过 Godot 导入
+  与执行**；`tools/party_probe.gd`（组队旅程探针）未写 → e2e 真实模式
+  报 BLOCKED。
+- 实机项：§1 双 Zone 演示、§2 限速探针实跑、聊天 attempt10 图形验收。
+- `-race` 补跑（需 cgo/容器，环境放开后）。
