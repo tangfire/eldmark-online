@@ -696,3 +696,73 @@ leader_changed 指向现队长等）。失败输出 **seed + 步骤 + 完整操�
   **`-race` 本机不可用**（CGO_ENABLED=0、无 gcc），任务边界禁止今晚
   启动 Docker → **标注待跑**（聊天验收恢复后可用既有 golang:1.23
   镜像一次性补跑，同阶段 A 的做法）。
+
+## 14. 源码坐标、整合预检与 M6-2C.2 接入清单（M6-2C.1g）
+
+### 14.1 关键源码坐标
+
+| 主题 | 位置 |
+| --- | --- |
+| 组队核心（命令/不变量/清扫） | `nakama-server/internal/party/{types,manager,clock}.go` |
+| 时序合同（60s/300s/幂等/绑定/代次） | `party/manager.go` 的 sweepInvitesLocked/sweepSeatsLocked、Respond(inviteID)、Leave/Kick/Transfer(expectParty)、ExpireOffline 四元组校验；`timing_regression_test.go` |
+| 贡献与资格 | `go-zone-server/internal/game/contribution.go`（窗口/阈值/两阶段治疗/扩展校验/§2.3 等级差） |
+| 奖励意图与身份映射 | `go-zone-server/internal/reward/kill_intents.go`、`game/kill_members.go`；共享向量 `testdata/kill_rewards_v1.json` |
+| 任务分享 | `nakama-server/quest_share.go`（Offer/Respond/Expire + 四项复核） |
+| 同步协议/接收端/2Hz | `nakama-server/internal/partywire/{wire,receiver,scheduler,convert}.go`；金向量 `partywire/testdata/party_wire_v1.json` |
+| 命令适配层 | `nakama-server/internal/partyapp/service.go`（Directory/PushSink 两接口） |
+| 离线联调 | `nakama-server/party_offline_e2e_test.go`（证据 stage-e-offline-journey.txt） |
+| 随机/性能 | `party/randomized_test.go`、`party/benchmark_test.go`、`partywire/benchmark_test.go`（§13） |
+
+### 14.2 整合预检（只读，m6/party-core × fix/chat-delivery-consistency）
+
+- 相对共同祖先：party 侧改动 **35 个文件**、聊天侧 **25 个文件**，
+  **文件交集 = 0**（party 动 internal/{party,partyapp,partywire}、
+  game/world、game/npc、reward 新文件；聊天动 chat*/session_events/
+  social_store/main/zone_rpc/net_messages.gd）→ **合并无文件级冲突**。
+- 接口级对接点（非冲突，属接线设计）：
+  1. **真实在线目录**：`partyapp.Directory` 需由 Nakama presence
+     （聊天分支 `session_events.go`/`chat.go` 的会话生命周期）+ 角色存储
+     实现；`SessionGen` 必须与聊天使用**同一可信会话代次源**（两边不得
+     各自从客户端数字推导）。
+  2. **屏蔽批量读**：`Directory.Blocks` 走聊天已有的账号屏蔽存储
+     （`social_store.go` 的读取模式），保持账号级语义。
+  3. **CharRef ↔ 旧存档键**：正向（发奖）已由 `game.KillMembers` 经
+     zone 实体完成；反向（Nakama 侧按 CharRef 查记录）已有
+     `progression_store.ResolveCharRef` —— 接线时两方向都走既有索引，
+     未知映射显式报错（与 kill_intents 同一合同）。
+  4. **Godot net_id 兼容**：客户端 `net_messages.gd` 的二进制
+     PARTY_ROSTER/PARTY_STATUS 按本区 net_id 键控；移植 = 按
+     `partywire` 的 JSON 字段重写 encode/decode 并采用 Receiver 的
+     版本规则（D 包即蓝本）；旧协议在 M6-2C.2 停发。
+  5. **main.go 注册**：partyapp RPC、Expire ticker、realtime 扇出、
+     金向量的生产签名（ZONE_TICKET_KEY）——全部只在合并后的分支做，
+     本轮未动 main.go（聊天分支改过 main.go，合并时以其为基底）。
+
+### 14.3 M6-2C.2 正式接入顺序（建议）
+
+1. 合并 `fix/chat-delivery-consistency`（发布验收后）与本分支 → 复跑
+   两模块全量测试（文件零交集，预期干净）。
+2. `Directory` 生产实现（presence + 角色存储 + 屏蔽批量读）+ 会话
+   代次单一来源。
+3. RPC 注册 `party_invite/respond/leave/kick/leader/offline/reconnect/
+   snapshot/chat` + `Expire()` ticker（1s）+ 解锁后 partywire 扇出。
+4. Zone 侧：`NPCKillCredit` → `KillMembers` → `BuildKillIntents` 接进
+   现有 onNPCKill 旁路（**替换**单人结算为逐人 Grant，事件键不变）；
+   贡献记账已挂 applyHit，补治疗/格挡的真实机制来源。
+5. Godot：PartyState/HUD 换 partywire JSON + invite_id 回传 +2Hz
+   Receiver 规则；`/invitar` 等命令 → RPC。
+6. 复跑：两模块全量 + 聊天 E2E（attempt10 恢复后）+ 本分支新增的
+   时序/随机/金向量套件。
+
+### 14.4 本轮（A–G）验证范围与未覆盖（诚实清单）
+
+- 已验证：§8/§9.4/§10.3/§11.4/§12/§13 记录的全部命令——纯 Go 单测
+  （party49+random20seed、partyapp7、partywire19、quest_share8、
+  kill_vector/ints/members6、offline journey2）、两模块 vet/build、
+  nakama 全包、zone game/reward+e2e（C 后111.3s）、金向量双端、
+  benchmark6 项。
+- **未覆盖/待办**：`-race`（本机无 cgo、今晚禁 Docker——恢复后用
+  golang:1.23 一次性容器补跑，同阶段 A 做法）；聊天 attempt10 与
+  图形回归（按任务书暂停）；真实网络/多进程/持久化（单节点边界 §12.3）；
+  治疗与格挡的真实机制来源（现为标注 SIMULATED 的测试输入）；
+  个人掉落（物品域未建）。
