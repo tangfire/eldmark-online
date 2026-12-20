@@ -49,7 +49,20 @@ class FakeBackend:
 	var presence_payloads: Array = []
 
 	var _clients_by_ref: Dictionary = {}
-	var _zones: Dictionary = {} # ref -> zone
+	## THE presence directory (ref -> zone): FULL-REPLACE semantics,
+	## mirroring chat.go upsertChatPresence (M6-2C-05 finding4) — a
+	## report lists a zone's whole roster; anyone absent is departed.
+	var presence: Dictionary = {}
+	## join_zone's issuance intent (ref -> zone): the only authority
+	## that may take a live record over to another zone.
+	var char_auth: Dictionary = {}
+	## Per-zone instance gen/seq (mirror chatZoneInsts): a stale report
+	## is rejected as a WHOLE with applied=false — never an error.
+	var zone_gen: Dictionary = {}
+	var zone_seq: Dictionary = {}
+	## Fault injection: the next seed answers applied=false — the
+	## journey must record it as a failure (finding4).
+	var reject_next_seed: bool = false
 	var _bound: Dictionary = {} # ref -> true
 	var _party: Dictionary = {} # {id, members: Array[String], leader}
 	var _party_seq: int = 0
@@ -71,6 +84,7 @@ class FakeBackend:
 		c.zone_id = zone
 		c.character_id = "char-" + display_name
 		c.char_ref = "cr_" + label.to_lower()
+		char_auth[c.char_ref] = zone # join_zone issues the character
 		_clients_by_ref[c.char_ref] = c
 		return c
 
@@ -83,6 +97,7 @@ class FakeBackend:
 
 	func rejoin_zone(c: ProbeClient, zone: String) -> bool:
 		c.zone_id = zone
+		char_auth[c.char_ref] = zone # the join_zone issuance intent
 		return true
 
 	func reconnect_chat(c: ProbeClient) -> bool:
@@ -103,26 +118,55 @@ class FakeBackend:
 		for c: Variant in _clients_by_ref.values():
 			(c as ProbeClient).chat_open = false
 
-	func seed_presence(c: ProbeClient, payload: Dictionary) -> bool:
+	func seed_presence(c: ProbeClient, payload: Dictionary) -> Dictionary:
 		if not c.chat_open:
 			violations.append("presence-before-open:" + c.label)
 		c.log_rpc("chat_presence")
 		presence_payloads.append(payload)
 		# the signature must be built from the SAME values the payload
-		# carries (ProbeRpc.presence_sig_input is the one source)
+		# carries (ProbeRpc.presence_sig_input is the one source — ALL
+		# refs, sorted, comma-joined)
 		var refs: Variant = payload.get("char_refs", [])
-		var ref: String = ""
-		if refs is Array and (refs as Array).size() > 0:
-			ref = str((refs as Array)[0])
+		var ref_list: Array = refs if refs is Array else []
 		var expect: String = ProbeRpc.hmac_sha256_base64url(key.to_utf8_buffer(),
 				ProbeRpc.presence_sig_input(str(payload.get("zone_id", "")),
 					str(payload.get("query_addr", "")), int(payload.get("ts", 0)),
-					int(payload.get("gen", 0)), int(payload.get("seq", 0)), ref))
+					int(payload.get("gen", 0)), int(payload.get("seq", 0)), ref_list))
 		if str(payload.get("sig", "")) != expect:
 			violations.append("sig-drift:" + c.label)
-		if not ref.is_empty():
-			_zones[ref] = str(payload.get("zone_id", ""))
-		return true
+		if reject_next_seed:
+			reject_next_seed = false
+			return {"ok": true, "applied": false, "error": ""}
+		# instance gate (mirror chatZoneInsts): stale gen/seq rejects
+		# the WHOLE report with applied=false — never an error
+		var zone := str(payload.get("zone_id", ""))
+		var gen := int(payload.get("gen", 0))
+		var seq := int(payload.get("seq", 0))
+		if gen < int(zone_gen.get(zone, 0)) \
+				or (gen == int(zone_gen.get(zone, 0)) and seq <= int(zone_seq.get(zone, 0))):
+			return {"ok": true, "applied": false, "error": ""}
+		zone_gen[zone] = gen
+		zone_seq[zone] = seq
+		# FULL REPLACE (mirror chat.go upsertChatPresence): the report
+		# lists the zone's whole roster — absent members depart, and a
+		# live record of ANOTHER zone is only taken over when join_zone
+		# issued the character to THIS zone.
+		var seen: Dictionary = {}
+		for entry: Variant in ref_list:
+			var ref: String = str(entry)
+			if ref.is_empty():
+				continue
+			seen[ref] = true
+			var current: String = str(presence.get(ref, ""))
+			if current == zone:
+				continue # renew
+			if not current.is_empty() and str(char_auth.get(ref, "")) != zone:
+				continue # unauthorized takeover: silently skipped
+			presence[ref] = zone
+		for existing: Variant in presence.keys().duplicate():
+			if str(presence[existing]) == zone and not seen.has(str(existing)):
+				presence.erase(str(existing)) # departed (full replace)
+		return {"ok": true, "applied": true, "error": ""}
 
 	func rpc(c: ProbeClient, id: String, payload: String) -> Dictionary:
 		if not c.chat_open:
@@ -134,9 +178,9 @@ class FakeBackend:
 			req = parsed
 		match id:
 			"chat_bind":
-				if not _zones.has(c.char_ref):
+				if not presence.has(c.char_ref):
 					return _err(9, "chat_bind: not in the world")
-				if str(req.get("zone_id", "")) != str(_zones[c.char_ref]):
+				if str(req.get("zone_id", "")) != str(presence[c.char_ref]):
 					return _err(9, "zone not confirmed")
 				_bound[c.char_ref] = true
 				return _ok({"ok": true})
@@ -173,6 +217,14 @@ class FakeBackend:
 					_push_roster(str(m))
 				return _ok({"ok": true})
 			"party_snapshot":
+				# the real handler unmarshals a real body: {} is
+				# refused with13, and actor_ref must be THIS session's
+				# character (M6-2C-05 finding3)
+				var snap_ref := str(req.get("actor_ref", ""))
+				if snap_ref.is_empty():
+					return _err(13, "actor_ref required")
+				if snap_ref != c.char_ref:
+					return _err(13, "actor_ref is not this session's character")
 				if _party.is_empty() or not _members().has(c.char_ref):
 					return _ok({"type": "party_snapshot", "party_id": "0",
 							"revision": "0", "leader": "", "members": [],
@@ -230,12 +282,12 @@ class FakeBackend:
 				_last_offer_ms = now_ms
 				_offer_seq += 1
 				var oid: String = "share:%s:%d" % [c.char_ref, _offer_seq]
-				var sender_zone: String = str(_zones.get(c.char_ref, ""))
+				var sender_zone: String = str(presence.get(c.char_ref, ""))
 				for m: Variant in _members():
 					var mate: String = str(m)
 					if mate == c.char_ref:
 						continue
-					var same_zone: bool = str(_zones.get(mate, "")) == sender_zone
+					var same_zone: bool = str(presence.get(mate, "")) == sender_zone
 					var can: bool = same_zone and not (_quests.get(mate, []) as Array).has(q)
 					if can or (cross_zone_leak and not same_zone):
 						_push(mate, {"type": "quest_share_offer", "offer_id": oid,
@@ -354,7 +406,7 @@ class FakeBackend:
 					"health_q": int(sample.get("health", 200)),
 					"stamina": 200, "status": 0,
 					"x": 0.0, "y": 0.0, "z": 0.0,
-					"zone": str(_zones.get(ref, "")),
+					"zone": str(presence.get(ref, "")),
 					"online": true, "stale": false})
 		for m: Variant in _members():
 			_push(str(m), {"type": "party_status", "party_id": str(_party.id),
@@ -457,14 +509,12 @@ func test_presence_seq_rises_per_zone_and_signature_matches() -> void:
 			gens.append(int(p.get("gen", 0)))
 			# signature built from the SAME values the payload sends
 			var refs: Variant = p.get("char_refs", [])
-			var ref: String = ""
-			if refs is Array and (refs as Array).size() > 0:
-				ref = str((refs as Array)[0])
+			var ref_list: Array = refs if refs is Array else []
 			var expect: String = ProbeRpc.hmac_sha256_base64url(
 					TEST_KEY.to_utf8_buffer(),
 					ProbeRpc.presence_sig_input(str(p.get("zone_id", "")),
 						str(p.get("query_addr", "")), int(p.get("ts", 0)),
-						int(p.get("gen", 0)), int(p.get("seq", 0)), ref))
+						int(p.get("gen", 0)), int(p.get("seq", 0)), ref_list))
 			assert_eq(str(p.get("sig", "")), expect,
 					"zone %s seq %s: signature matches the payload" % [str(z), str(p.get("seq"))])
 		assert_true(_strictly_increasing(seqs),
@@ -632,8 +682,8 @@ func test_endpoint_answers_only_valid_requests() -> void:
 	var body: String = JSON.stringify({"ts": int(Time.get_unix_time_from_system()),
 			"sig": "probe"})
 	var ok_resp: String = await _post_request(ep, _pull_bytes(body))
-	assert_true(ok_resp.begins_with("HTTP/1.1200"),
-			"a valid pull answers200 (got %s)" % ok_resp.substr(0, 60))
+	assert_true(ok_resp.begins_with("HTTP/1.1 200 OK"),
+			"a valid pull answers a well-formed200 (got %s)" % ok_resp.substr(0, 60))
 	assert_true(ok_resp.contains("\"zone_id\":\"" + ZONE_A + "\""),
 			"the zone-shaped body")
 	assert_true(ok_resp.contains("cr_a"), "the sample rides along")
@@ -643,7 +693,7 @@ func test_endpoint_answers_only_valid_requests() -> void:
 	#2. partial body: Content-Length500, a few bytes, then FIN
 	var partial: String = await _post_request(ep, _pull_bytes(
 			"only-a-few-bytes", 500), true)
-	assert_false(partial.begins_with("HTTP/1.1200"),
+	assert_false(partial.begins_with("HTTP/1.1 200 OK"),
 			"a partial body never answers200 (got %s)" % partial.substr(0, 60))
 	assert_eq(ep.pulls, 1, "a partial pull is NOT counted")
 	assert_eq(ep.rejects, 1, "and IS rejected")
@@ -651,14 +701,14 @@ func test_endpoint_answers_only_valid_requests() -> void:
 	#3. a bad request line
 	var garbage: String = await _post_request(ep,
 			"GET / HTTP/1.1\r\nHost: probe\r\n\r\n".to_utf8_buffer())
-	assert_true(garbage.begins_with("HTTP/1.1400"),
+	assert_true(garbage.begins_with("HTTP/1.1 400 Bad Request"),
 			"a bad request line answers400 (got %s)" % garbage.substr(0, 60))
 	assert_eq(ep.pulls, 1, "still counted once")
 
 	#4. a missing Content-Length
 	var no_len: String = await _post_request(ep,
 			"POST /party_status HTTP/1.1\r\nHost: probe\r\n\r\n".to_utf8_buffer())
-	assert_true(no_len.begins_with("HTTP/1.1400"),
+	assert_true(no_len.begins_with("HTTP/1.1 400 Bad Request"),
 			"a missing Content-Length answers400 (got %s)" % no_len.substr(0, 60))
 	assert_eq(ep.pulls, 1, "still counted once")
 
@@ -666,7 +716,7 @@ func test_endpoint_answers_only_valid_requests() -> void:
 	#    unparseable →400
 	var wrong: String = await _post_request(ep,
 			_pull_bytes(body, body.length() - 5))
-	assert_true(wrong.begins_with("HTTP/1.1400"),
+	assert_true(wrong.begins_with("HTTP/1.1 400 Bad Request"),
 			"a wrong length answers400 (got %s)" % wrong.substr(0, 60))
 	assert_eq(ep.pulls, 1, "still counted once")
 	assert_eq(ep.rejects, 4, "four rejections total")
@@ -704,3 +754,61 @@ func test_channel_ids_match_the_server_constants() -> void:
 	assert_eq(ChatChannel.Id.ZONE, 1, "chatChannelZone (the rate probe's channel)")
 	assert_eq(ChatChannel.Id.WHISPER, 2, "chatChannelWhisper")
 	assert_eq(ChatChannel.Id.PARTY, 3, "chatChannelParty")
+
+# --- M6-2C-05 findings3/4: the journey's own guarantees --------------------
+
+## The journey must run EXACTLY this case list, in this order — no
+## missing case (a skipped phase can never pass), no duplicate (a
+## double-counted case can never pass), and the share/leave ordering
+## that gives every case its precondition (M6-2C-05: "按名称核对实际
+## 执行项，拒绝缺项、重复或空 offer_id 造成的假通过").
+func test_journey_case_registry_is_exact() -> void:
+	var run: Dictionary = await _ensure_run(false)
+	var journey: ProbeJourney = run["j"]
+	var names: Array = []
+	for c: Dictionary in journey.cases:
+		names.append(str(c.get("name", "")))
+	var expected: Array = ["bind_both", "invite_and_roster", "cross_zone_status",
+			"presence_renewal_keeps_both", "party_chat_echo", "reconnect_restore",
+			"same_party_before_share", "cross_zone_share_reaches_nobody",
+			"zone_return_full_roster", "share_same_zone_progress",
+			"leave_clears_both_views"]
+	assert_eq(names, expected,
+			"exactly these cases in this order (got %s)" % str(names))
+	var seen: Dictionary = {}
+	for n: Variant in names:
+		assert_false(seen.has(str(n)), "duplicate case %s" % str(n))
+		seen[str(n)] = true
+	# every case carries a real recipients list (no omitted field)
+	for c: Dictionary in journey.cases:
+		assert_true(c.has("recipients") and c.has("expect_recipients"),
+				"case %s carries its recipients" % str(c.get("name")))
+
+
+## After B returns to zone A the directory must hold BOTH characters
+## there — the old single-ref report deleted A (the audit's live
+## repro), and the OLD zone's roster must be updated too
+## (M6-2C-05 finding4).
+func test_zone_return_reports_the_full_roster() -> void:
+	var run: Dictionary = await _ensure_run(false)
+	var fake: FakeBackend = run["f"]
+	assert_eq(str(fake.presence.get("cr_a", "")), ZONE_A,
+			"A is still present in zone A after B's return (full roster)")
+	assert_eq(str(fake.presence.get("cr_b", "")), ZONE_A,
+			"B moved to zone A")
+	assert_false(str(fake.presence.get("cr_b", "")) == ZONE_B,
+			"B no longer lingers in zone B (the old zone was updated)")
+
+
+## chat_presence answers applied=false for a stale instance/sequence —
+## the journey must record that as a FAILURE, never swallow it as a
+## success (M6-2C-05 finding4).
+func test_presence_renewal_never_treats_applied_false_as_success() -> void:
+	var run: Dictionary = await _ensure_run(false)
+	var journey: ProbeJourney = run["j"]
+	var fake: FakeBackend = run["f"]
+	var before: int = journey.errors.size()
+	fake.reject_next_seed = true
+	await journey.renew_presence()
+	assert_true(journey.errors.size() > before,
+			"applied=false must be recorded as a failure (errors: %s)" % str(journey.errors))

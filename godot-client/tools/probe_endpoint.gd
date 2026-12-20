@@ -139,7 +139,7 @@ func _handle(peer: StreamPeerTCP) -> void:
 	pulls += 1
 	var body: String = JSON.stringify({"zone_id": zone_id, "gen": 1,
 			"ts": int(Time.get_unix_time_from_system()), "samples": samples})
-	var head: String = "HTTP/1.1200 OK\r\nContent-Type: application/json\r\n" + \
+	var head: String = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" + \
 			"Content-Length: %d\r\nConnection: close\r\n\r\n" % body.to_utf8_buffer().size()
 	if peer.get_status() == StreamPeerTCP.STATUS_CONNECTED:
 		peer.put_data((head + body).to_utf8_buffer())
@@ -153,7 +153,7 @@ func _handle(peer: StreamPeerTCP) -> void:
 func _reject(peer: StreamPeerTCP, reason: String) -> void:
 	rejects += 1
 	var body: String = reason
-	var head: String = "HTTP/1.1400 Bad Request\r\nContent-Type: text/plain\r\n" + \
+	var head: String = "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\n" + \
 			"Content-Length: %d\r\nConnection: close\r\n\r\n" % body.to_utf8_buffer().size()
 	if peer.get_status() == StreamPeerTCP.STATUS_CONNECTED:
 		peer.put_data((head + body).to_utf8_buffer())

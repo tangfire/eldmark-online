@@ -15,10 +15,12 @@ extends SceneTree
 ## that ACTUALLY received the corresponding message (derived from the
 ## client inboxes — never hardcoded), so the e2e validator can compare
 ## them against the expectation as SETS. Journey order: bind → invite →
-## cross-zone status → chat echo → reconnect → SAME-PARTY confirmation →
-## quest accept → cross-zone share (nobody) → B returns to A's zone →
-## same-zone share with progress → the leave LAST (its two-member party
-## dissolves, so both views end empty).
+## cross-zone status → presence renewal (both still present) → chat
+## echo → reconnect → SAME-PARTY confirmation → quest accept →
+## cross-zone share (nobody) → B returns to A's zone (both zones
+## re-reported in full, binds prove the directory) → same-zone share
+## with progress → the leave LAST (its two-member party dissolves, so
+## both views end empty).
 ##
 ## Honest scope (layered, M6-2C-04): the zone-side SAMPLER is not
 ## exercised by a headless probe — the probe self-seeds the HMAC
@@ -192,17 +194,22 @@ class RealBackend:
 		var res = await c.socket.rpc_async(id, payload)
 		return _decode(res)
 
-	func seed_presence(c: ProbeClient, payload: Dictionary) -> bool:
+	## {ok, applied, error}: applied=false (a stale instance or an
+	## out-of-order sequence) is reported, never treated as success —
+	## the journey decides how loudly to fail (M6-2C-05 finding4).
+	func seed_presence(c: ProbeClient, payload: Dictionary) -> Dictionary:
 		c.log_rpc("chat_presence")
 		if c.socket == null:
-			errors.append("%s chat_presence: no socket" % c.label)
-			return false
+			return {"ok": false, "applied": false, "error": "no socket"}
 		var res = await c.socket.rpc_async("chat_presence", JSON.stringify(payload))
 		if res == null or (res is NakamaAsyncResult and res.is_exception()):
-			errors.append("%s chat_presence: %s" % [c.label,
-					str(res.get_exception()) if res != null else "null"])
-			return false
-		return true
+			return {"ok": false, "applied": false,
+					"error": str(res.get_exception()) if res != null else "no answer"}
+		var data: Variant = ProbeRpc.payload_of(res)
+		var applied: bool = true
+		if data is Dictionary:
+			applied = bool((data as Dictionary).get("applied", true))
+		return {"ok": true, "applied": applied, "error": ""}
 
 	## A fresh join_zone ticket for another zone (the journey re-seeds
 	## presence and re-binds itself afterwards — the zone-switch order).

@@ -43,12 +43,20 @@ static func payload_of(res) -> Variant:
 
 
 ## The canonical chat_presence signature input — the ONE source of
-## truth: the sender builds BOTH the signature and the payload's seq
-## from the same values (M6-2C-04 B), so a renew can never sign seq=1
-## while sending something else.
+## truth (byte-identical to Go's SignChatPresence/PresenceSigInput):
+## ALL the roster's refs, SORTED and comma-joined, over the same
+## gen/seq the payload carries (M6-2C-04 B / M6-2C-05 finding4 — a
+## full-roster report signs its whole member list, not one ref).
 static func presence_sig_input(zone_id: String, query_addr: String,
-		ts: int, gen: int, seq: int, ref: String) -> String:
-	return "chatpresence|%s|%s|%d|%d|%d|%s" % [zone_id, query_addr, ts, gen, seq, ref]
+		ts: int, gen: int, seq: int, refs: Array) -> String:
+	var sorted: Array = refs.duplicate()
+	sorted.sort()
+	var joined: String = ""
+	for i: int in range(sorted.size()):
+		if i > 0:
+			joined += ","
+		joined += str(sorted[i])
+	return "chatpresence|%s|%s|%d|%d|%d|%s" % [zone_id, query_addr, ts, gen, seq, joined]
 
 
 ## HMAC-SHA256, base64url (RawURLEncoding) — the SAME construction the

@@ -12,7 +12,8 @@ extends RefCounted
 ## open_client(label, display_name, device, zone) -> ProbeClient (null = fatal)
 ## open_chat(client) -> bool
 ## rpc(client, rpc_id, payload_string) -> {ok, code, data, error}
-## seed_presence(client, payload: Dictionary) -> bool   # payload built HERE
+## seed_presence(client, payload: Dictionary) -> {ok,applied,error}
+##                                       # payload built HERE (full roster)
 ## status_addr(zone) -> String
 ## rejoin_zone(client, zone) -> bool                   # ticket only
 ## reconnect_chat(client) -> bool
@@ -58,6 +59,38 @@ var client_b: ProbeClient = null
 # the SAME gen (B).
 var _zone_seq: Dictionary = {}
 var _zone_gen: Dictionary = {}
+# Presence MEMBERSHIP (zone -> refs): presence is a FULL replace per
+# zone (chat.go upsert) — every report must carry the zone's whole
+# roster, or everyone absent is departed (M6-2C-05 finding4).
+var zone_members: Dictionary = {}
+
+
+## A character lives in exactly ONE zone: [param ref] joins [param zone]
+## and leaves every other zone's roster.
+func _enter_zone(ref: String, zone: String) -> void:
+	for z: Variant in zone_members.keys().duplicate():
+		var list: Array = zone_members[z]
+		list.erase(ref)
+	if not zone_members.has(zone):
+		zone_members[zone] = []
+	var members: Array = zone_members[zone]
+	if not members.has(ref):
+		members.append(ref)
+
+
+## [param ref] departs [param zone]'s roster (its report will remove it
+## from the directory — the old zone is always updated).
+func _leave_zone(ref: String, zone: String) -> void:
+	if zone_members.has(zone):
+		var list: Array = zone_members[zone]
+		list.erase(ref)
+
+
+## The party_snapshot request body — the ONE serializer every snapshot
+## pull uses (the handler unmarshals a real body: {} is refused with
+## code13, M6-2C-05 finding3).
+static func snapshot_request(actor_ref: String) -> String:
+	return JSON.stringify({"actor_ref": actor_ref})
 
 
 func setup(p_backend, opts: Dictionary) -> void:
@@ -97,6 +130,8 @@ func run() -> bool:
 		return false
 	backend.set_sample(zone_a, client_a.char_ref, 240, 10.0)
 	backend.set_sample(zone_b, client_b.char_ref, 180, -20.0)
+	_enter_zone(client_a.char_ref, zone_a)
+	_enter_zone(client_b.char_ref, zone_b)
 
 	# --- chat sockets + stream FIRST: presence and bind are RPCs on
 	#     that socket, so nothing may be sent before it exists (A) ---
@@ -104,9 +139,9 @@ func run() -> bool:
 		return false
 	if not await backend.open_chat(client_b):
 		return false
-	if not await _seed(client_a):
+	if not await _seed_or_fail(client_a):
 		return false
-	if not await _seed(client_b):
+	if not await _seed_or_fail(client_b):
 		return false
 
 	# --- bind both (presence must be in world first) ---
@@ -172,6 +207,18 @@ func run() -> bool:
 			"frames: A=%s B=%s" % [str(status_a.get("type", "none")),
 				str(status_b.get("type", "none"))])
 
+	# --- renewals keep BOTH present (full-roster reports; finding4):
+	#     after the background renewals the directory must still hold
+	#     both characters, proved through the real bind admission ---
+	await renew_presence()
+	var renew_a: bool = await _bind(client_a)
+	var renew_b: bool = await _bind(client_b)
+	_case("presence_renewal_keeps_both", renew_a and renew_b,
+			_recips_of([[renew_a, client_a.char_ref],
+				[renew_b, client_b.char_ref]]),
+			[client_a.char_ref, client_b.char_ref],
+			"rebindA=%s rebindB=%s" % [str(renew_a), str(renew_b)])
+
 	# --- party chat echo: the server echoes to the SENDER too
 	#     (chat_send.go: "StreamSend to an explicit list (echo to the
 	#     sender included)") — both sides are observed (C/E)
@@ -194,7 +241,8 @@ func run() -> bool:
 	var rebind: bool = rechat and await _bind(client_b)
 	var snap: Dictionary = {}
 	if rebind:
-		snap = await _rpc(client_b, "party_snapshot", "{}")
+		snap = await _rpc(client_b, "party_snapshot",
+				snapshot_request(client_b.char_ref))
 	var snap_ok: bool = false
 	if bool(snap.get("ok", false)):
 		var data: Variant = snap.get("data", null)
@@ -210,8 +258,10 @@ func run() -> bool:
 
 	# --- BOTH clients must hold the SAME party before any share: the
 	#     snapshots are the authority (C/E) ---
-	var snap_a: Dictionary = await _rpc(client_a, "party_snapshot", "{}")
-	var snap_b: Dictionary = await _rpc(client_b, "party_snapshot", "{}")
+	var snap_a: Dictionary = await _rpc(client_a, "party_snapshot",
+			snapshot_request(client_a.char_ref))
+	var snap_b: Dictionary = await _rpc(client_b, "party_snapshot",
+			snapshot_request(client_b.char_ref))
 	var pid_a: String = ""
 	var same_party: bool = false
 	if bool(snap_a.get("ok", false)) and bool(snap_b.get("ok", false)):
@@ -254,17 +304,34 @@ func run() -> bool:
 				str(accepted.get("error", accepted)),
 				str(offer1.get("error", offer1)), str(leak_recips)])
 
-	# --- B returns to A's zone and accepts the share ---
+	# --- B returns to A's zone: presence is a FULL replace per zone —
+	#     the OLD zone gets a roster without B, the NEW zone gets the
+	#     whole [A, B], and the binds prove the directory (finding4) ---
 	await _sleep(offer_cooldown_s) # the per-sender cooldown
 	if not await backend.rejoin_zone(client_b, zone_a):
 		errors.append("B could not return to " + zone_a)
 		return false
 	backend.clear_sample(zone_b, client_b.char_ref)
 	backend.set_sample(zone_a, client_b.char_ref, 200, 12.0)
-	if not await _seed(client_b):
+	_leave_zone(client_b.char_ref, zone_b)
+	_enter_zone(client_b.char_ref, zone_a)
+	# the OLD zone first: its roster no longer contains B
+	if not await _seed_or_fail(client_b, zone_b):
 		return false
-	if not await _bind(client_b):
+	# then the new zone's FULL roster (both characters)
+	if not await _seed_or_fail(client_b, zone_a):
 		return false
+	var back_a: bool = await _bind(client_a)
+	var back_b: bool = await _bind(client_b)
+	# negative probe: the moved character must NOT bind its old zone
+	var stale_b: Dictionary = await _bind_zone(client_b, zone_b)
+	var old_zone_clean: bool = not bool(stale_b.get("ok", false))
+	_case("zone_return_full_roster", back_a and back_b and old_zone_clean,
+			_recips_of([[back_a, client_a.char_ref],
+				[back_b, client_b.char_ref]]),
+			[client_a.char_ref, client_b.char_ref],
+			"bindA=%s bindB=%s staleB=%s" % [str(back_a), str(back_b),
+				str(stale_b.get("error", stale_b))])
 	var offer2: Dictionary = await _rpc(client_a, "quest_share_offer", JSON.stringify({
 		"actor_ref": client_a.char_ref, "quest_id": ""}))
 	var offer_msg: Dictionary = {}
@@ -328,33 +395,71 @@ func _all_pass() -> bool:
 ## Builds and sends one signed presence report for the client's CURRENT
 ## zone. The signature and the payload share the exact same
 ## gen/seq/ts values (ProbeRpc.presence_sig_input is the one source).
-func _seed(c: ProbeClient) -> bool:
-	var zone: String = c.zone_id
+## Seeds [param zone]'s FULL roster through [param carrier]'s socket:
+## presence is a full replace, so a partial report would depart
+## everyone the report omits (M6-2C-05 finding4). The gen/seq space
+## belongs to the ZONE instance (B); the signature covers every ref,
+## sorted, exactly like Go's SignChatPresence.
+func _seed_zone(carrier: ProbeClient, zone: String) -> Dictionary:
 	var addr: String = backend.status_addr(zone)
 	var ts: int = int(Time.get_unix_time_from_system())
-	# The gen/seq space belongs to the ZONE instance, not the client:
-	# renewals rise (the server rejects seq <= applied wholesale), both
-	# clients seeding the same zone share one counter, and a wall-clock
-	# gen keeps a fresh probe run a "new instance" (B).
 	if not _zone_gen.has(zone):
 		_zone_gen[zone] = int(Time.get_unix_time_from_system())
 	var gen: int = int(_zone_gen[zone])
 	var seq: int = int(_zone_seq.get(zone, 0)) + 1
 	_zone_seq[zone] = seq
-	var input: String = ProbeRpc.presence_sig_input(zone, addr, ts, gen, seq, c.char_ref)
+	var refs: Array = []
+	if zone_members.has(zone):
+		refs = (zone_members[zone] as Array).duplicate()
+	var input: String = ProbeRpc.presence_sig_input(zone, addr, ts, gen, seq, refs)
 	var sig: String = ProbeRpc.hmac_sha256_base64url(key.to_utf8_buffer(), input)
 	var payload: Dictionary = {
 		"zone_id": zone, "query_addr": addr,
-		"char_refs": [c.char_ref], "ts": ts,
+		"char_refs": refs, "ts": ts,
 		"gen": gen, "seq": seq, "sig": sig}
-	return await backend.seed_presence(c, payload)
+	return await backend.seed_presence(carrier, payload)
 
 
-## The renewal the SceneTree timer drives (presence TTL is15 s).
+## Seeds one client's CURRENT zone and enforces BOTH halves of the
+## contract: the report must be accepted (ok) AND applied — a stale
+## instance/sequence answers applied=false and is a FAILURE, never a
+## silent success (M6-2C-05 finding4).
+func _seed_or_fail(c: ProbeClient, zone: String = "") -> bool:
+	var z: String = zone if not zone.is_empty() else c.zone_id
+	var res: Dictionary = await _seed_zone(c, z)
+	if not bool(res.get("ok", false)):
+		errors.append("%s chat_presence(%s): %s" % [c.label, z,
+				str(res.get("error", res))])
+		return false
+	if not bool(res.get("applied", false)):
+		errors.append("%s chat_presence(%s): applied=false (stale instance/sequence)" % [c.label, z])
+		return false
+	return true
+
+
+## The renewal the SceneTree timer drives (presence TTL is15 s): every
+## zone WITH members re-reports its FULL roster through any present
+## member's socket; an unapplied renewal is recorded as a failure.
 func renew_presence() -> void:
-	for c: ProbeClient in [client_a, client_b]:
-		if c != null and c.chat_open and not c.char_ref.is_empty():
-			await _seed(c)
+	for zone: Variant in zone_members.keys():
+		var members: Array = zone_members[zone]
+		if members.is_empty():
+			continue # nothing present → nothing to renew
+		var carrier: ProbeClient = null
+		for ref: Variant in members:
+			if client_a != null and client_a.chat_open \
+					and client_a.char_ref == str(ref):
+				carrier = client_a
+				break
+			if client_b != null and client_b.chat_open \
+					and client_b.char_ref == str(ref):
+				carrier = client_b
+				break
+		if carrier == null:
+			continue
+		var res: Dictionary = await _seed_zone(carrier, str(zone))
+		if not bool(res.get("ok", false)) or not bool(res.get("applied", false)):
+			errors.append("presence renewal %s: %s" % [str(zone), str(res)])
 
 
 # --- plumbing ---------------------------------------------------------------
@@ -364,12 +469,19 @@ func _rpc(c: ProbeClient, id: String, payload: String) -> Dictionary:
 
 
 func _bind(c: ProbeClient) -> bool:
-	var res: Dictionary = await _rpc(c, "chat_bind", JSON.stringify({
-		"char_ref": c.char_ref, "zone_id": c.zone_id}))
+	var res: Dictionary = await _bind_zone(c, c.zone_id)
 	if not bool(res.get("ok", false)):
 		errors.append("%s chat_bind: %s" % [c.label, str(res.get("error", res))])
 		return false
 	return true
+
+
+## Binds the client to an EXPLICIT zone without logging the expected
+## failures (the negative probe: a moved character must NOT bind its
+## old zone — that refusal is the assertion, not an error).
+func _bind_zone(c: ProbeClient, zone: String) -> Dictionary:
+	return await _rpc(c, "chat_bind", JSON.stringify({
+		"char_ref": c.char_ref, "zone_id": zone}))
 
 
 func _case(name: String, ok: bool, recipients: Array, expect: Array,

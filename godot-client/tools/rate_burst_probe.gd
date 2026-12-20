@@ -86,7 +86,10 @@ func _run() -> void:
 	var ref: String = "cr_" + device_id.substr(0, 12).to_upper()
 	var ts: int = int(Time.get_unix_time_from_system())
 	var gen: int = int(Time.get_ticks_msec())
-	var sig_input: String = "chatpresence|probe_zone|127.0.0.1:1|%d|%d|1|%s" % [ts, gen, ref]
+	# the shared canonical input (all refs sorted, comma-joined — one
+	# ref here, byte-identical to Go's SignChatPresence)
+	var sig_input: String = ProbeRpc.presence_sig_input("probe_zone",
+			"127.0.0.1:1", ts, gen, 1, [ref])
 	# the shared helper the probe-journey tests execute (M6-2C-04 E):
 	# one HMAC implementation for both probes, byte-identical to Go
 	var sig: String = ProbeRpc.hmac_sha256_base64url(_key.to_utf8_buffer(), sig_input)
