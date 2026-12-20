@@ -78,3 +78,87 @@ func TestKillRewardIntentsUnknownIdentityAborts(t *testing.T) {
 		t.Fatal("an unknown identity must be an explicit error")
 	}
 }
+
+// M6-2C-03 §4.1: the Levels trace. KillRewardIntents constructs its
+// CreditRequest WITHOUT Levels — traced to its only source: the zone
+// never receives a player level (no join/auth field, no entity field),
+// and fabricating one is forbidden (PARTY_MIGRATION §9.2). The neutral
+// contract is pinned here at the CHAIN level: an unknown level
+// neutralises the modifier and the grey rule (full base XP, nobody
+// grey) while eligibility and the party extension still apply — and
+// the SAME kill with a KNOWN out-of-level-range player IS grey, which
+// proves the neutral result comes from the missing level rather than
+// from a broken rule.
+func TestKillRewardLevelsAbsentIsNeutral(t *testing.T) {
+	w := NewWorld(DefaultArena())
+	w.InstanceID = "inst-n#1700000000001"
+	alice := w.SpawnPlayer("alice", 1, Vec3{X: 1}, 0, 1)
+	alice.CharRef, alice.UserID, alice.CharacterID = "cr_alice", "u_a", "c_a"
+	bob := w.SpawnPlayer("bob", 1, Vec3{X: 2}, 0, 2)
+	bob.CharRef, bob.UserID, bob.CharacterID = "cr_bob", "u_b", "c_b"
+	npc := w.SpawnNpc("Bandit Swordsman", BanditSwordsman(), Vec3{X: 5}, 0, 3)
+
+	atk := &AttackDef{Name: "light", BaseDamage: 90}
+	w.applyHit(bob, npc, atk, 100)
+	w.applyHit(alice, npc, atk, 110)
+	for !npc.Dead {
+		w.applyHit(alice, npc, atk, 111)
+	}
+	killTick := uint32(111)
+	parties := [][]string{{"cr_alice", "cr_bob"}}
+
+	//1. the production call: NO Levels → unknown = neutral
+	res, ok := w.NPCKillCredit(npc, killTick, CreditRequest{
+		BaseXP: 40, BaseGold: 2, Parties: parties,
+	})
+	if !ok {
+		t.Fatal("kill not evaluable")
+	}
+	if len(res.Gray) != 0 {
+		t.Fatalf("gray = %v, want none (an unknown level is neutral)", res.Gray)
+	}
+	for _, ref := range res.Eligible {
+		if res.XP[ref] != 40 {
+			t.Fatalf("XP[%s] = %d, want the full base40 (no level modifier)", ref, res.XP[ref])
+		}
+	}
+	eligible := map[string]bool{}
+	for _, ref := range res.Eligible {
+		eligible[ref] = true
+	}
+	if !eligible["cr_alice"] || !eligible["cr_bob"] {
+		t.Fatalf("eligible = %v, want both contributors (extension unaffected)", res.Eligible)
+	}
+
+	//2. contrast: the SAME kill with a known player eight levels above
+	// the NPC IS grey (npc-player <= -8) — proving the neutral result
+	// above came from the MISSING level, not from a broken rule
+	hi := npc.Npc.Def.Level + 8
+	res2, ok := w.NPCKillCredit(npc, killTick, CreditRequest{
+		BaseXP: 40, BaseGold: 2, Parties: parties,
+		Levels: map[string]int{"cr_alice": hi},
+	})
+	if !ok {
+		t.Fatal("kill not evaluable with levels")
+	}
+	if res2.XP["cr_alice"] != 0 {
+		t.Fatalf("grey XP[alice] = %d, want0 (player level %d vs npc %d)",
+			res2.XP["cr_alice"], hi, npc.Npc.Def.Level)
+	}
+	if len(res2.Gray) != 1 || res2.Gray[0] != "cr_alice" {
+		t.Fatalf("gray = %v, want [cr_alice]", res2.Gray)
+	}
+	if res2.XP["cr_bob"] != 40 {
+		t.Fatalf("XP[bob] = %d, want40 (his level stays unknown/neutral)", res2.XP["cr_bob"])
+	}
+
+	//3. the intents chain consumes the neutral result without inventing
+	// levels either: both contributors are still paid
+	set, err := w.KillRewardIntents(npc, killTick, parties, 40, 2, []byte("key"))
+	if err != nil {
+		t.Fatalf("intents: %v", err)
+	}
+	if len(set.Grants) != 2 {
+		t.Fatalf("grants = %d, want2", len(set.Grants))
+	}
+}

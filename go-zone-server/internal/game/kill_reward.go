@@ -10,8 +10,14 @@ package game
 //
 // Failure is explicit and total: an unevaluable kill or an unknown
 // identity aborts with an error — never a partial payment, never a
-// fabricated default level (levels stay neutral when unknown, the
-// documented non-fabrication of PARTY_MIGRATION §9.2).
+// fabricated default level. THE ZONE HAS NO PLAYER-LEVEL SOURCE (traced
+// M6-2C-03 §4.1: no join/auth field, no entity field — the level lives
+// only in Nakama's CharacterState), so CreditRequest.Levels is
+// deliberately absent: unknown = neutral (no modifier, no grey), pinned
+// by TestKillRewardLevelsAbsentIsNeutral — the documented degradation
+// of PARTY_MIGRATION §9.2. Enabling -party-rewards therefore pays the
+// BASE rates for everyone until a real level source crosses the wire;
+// grey names and level-scaled XP activate only with real levels.
 
 import (
 	"fmt"
