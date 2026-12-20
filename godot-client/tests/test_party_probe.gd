@@ -746,6 +746,22 @@ func test_rpc_decoding_reads_status_code() -> void:
 	assert_true(ProbeRpc.payload_of(null) == null, "no payload → null")
 
 
+## The zone_heartbeat canonical input + HMAC must equal the GOLDEN
+## pinned in BOTH Go repos (nakama-server/zone_registry_test.go and
+## go-zone control/heartbeat_test.go) — the probe registers its own
+## zone ids with this signature (M6-2C-05 §4).
+func test_heartbeat_signature_matches_the_go_golden() -> void:
+	var key := "shared-zone-key-0123456789abcdef"
+	var input := ProbeRpc.heartbeat_sig_input("vado_gris_a", "127.0.0.1",
+			24700, 1, 32, 3, 12345, "live", 1700000000)
+	assert_eq(input,
+			"zone|vado_gris_a|127.0.0.1|24700|1|32|3|12345|live|1700000000",
+			"the cross-repo canonical input")
+	var sig := ProbeRpc.hmac_sha256_base64url(key.to_utf8_buffer(), input)
+	assert_eq(sig, "v0eiMwgEVBKexL0WP7CuwAghXqxdatPQyhrHIvvOvLg",
+			"the cross-repo golden signature")
+
+
 ## The probe/rate-probe channel ids are the SERVER's constants
 ## (nakama-server/chat_send.go: Say0 Zone1 Whisper2 Party3) — the rate
 ## probe's burst runs on ZONE (M6-2C-04 E).

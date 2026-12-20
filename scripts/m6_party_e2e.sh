@@ -334,7 +334,7 @@ timeout --kill-after=30 "$PROBE_TIMEOUT" "$GODOT" --headless \
   --host="$NAKAMA" --key="$KEY" --report="$RES/probe.json" --run-id="$RUN_ID" \
   --name-a="A$NAME_SUFFIX" --name-b="B$NAME_SUFFIX" \
   --device-a="m6pa-$RUN_ID" --device-b="m6pb-$RUN_ID" \
-  --zone-a=vado_gris_a --zone-b=vado_gris_b \
+  --zone-a=probe_a --zone-b=probe_b \
   > "$RES/probe.log" 2>&1
 PROBE_RC=$?
 tail -5 "$RES/probe.log" 2>/dev/null | tee -a "$REPORT"
@@ -425,6 +425,13 @@ if not int(rep.get("rate_refused", 0) or 0) > 0:
     fails.append("no rate refusal (the rule never fired)")
 if int(rep.get("other_refused", 0) or 0) != 0:
     fails.append("unexpected refusals: %r" % rep.get("other_refused"))
+# M6-2C-05 §6: recovery must be PROVEN (an admitted send AFTER the
+# first refusal — totals alone can't show it) and every admitted line
+# must echo back exactly once with no refused line delivered
+if rep.get("recovered_after_refusal") is not True:
+    fails.append("no admitted send after the first refusal (recovery unproven)")
+if rep.get("messages_ok") is not True:
+    fails.append("message ids/delivery mismatch (echoes or refused lines)")
 if rep.get("ok") is not True:
     fails.append("report ok != true")
 if fails:

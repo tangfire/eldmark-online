@@ -59,6 +59,17 @@ static func presence_sig_input(zone_id: String, query_addr: String,
 	return "chatpresence|%s|%s|%d|%d|%d|%s" % [zone_id, query_addr, ts, gen, seq, joined]
 
 
+## The canonical zone_heartbeat signature input — byte-identical to
+## nakama-server heartbeatSigInput / go-zone control SigInput (the
+## golden vector is pinned in BOTH Go repos and by
+## test_heartbeat_signature_matches_the_go_golden).
+static func heartbeat_sig_input(zone_id: String, host: String, port: int,
+		protocol: int, max_players: int, sessions: int, tick: int,
+		state: String, ts: int) -> String:
+	return "zone|%s|%s|%d|%d|%d|%d|%d|%s|%d" % [zone_id, host, port,
+			protocol, max_players, sessions, tick, state, ts]
+
+
 ## HMAC-SHA256, base64url (RawURLEncoding) — the SAME construction the
 ## Go side uses (hmacBase64), from tools/rate_burst_probe.gd.
 static func hmac_sha256_base64url(key: PackedByteArray, message: String) -> String:

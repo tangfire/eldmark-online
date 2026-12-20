@@ -36,6 +36,7 @@ const TOPIC: String = "eldmark"
 const REALM_VARDHEIM: int = 1
 const WATCHDOG_SECONDS: float = 600.0
 const RENEW_SECONDS: float = 5.0
+const ZONE_RENEW_SECONDS: float = 3.0
 const PUMP_SECONDS: float = 0.05
 
 var _host: String = "127.0.0.1:8450"
@@ -60,7 +61,12 @@ class RealBackend:
 	extends RefCounted
 
 	var host: String = "127.0.0.1:8450"
+	## The ZONE_TICKET_KEY: signs the probe zones' heartbeats.
+	var key: String = ""
 	var errors: PackedStringArray = []
+	var zone_a: String = ""
+	var zone_b: String = ""
+	var _zones_registered: bool = false
 	var endpoint_a: ProbeEndpoint = null
 	var endpoint_b: ProbeEndpoint = null
 	var clients: Array = []
@@ -71,11 +77,13 @@ class RealBackend:
 	## Starts BOTH status endpoints and refuses to continue unless they
 	## are listening — the pump loop must never serve a dead endpoint
 	## (M6-2C-04 E: ready BEFORE pump).
-	func start(zone_a: String, zone_b: String) -> bool:
+	func start(p_zone_a: String, p_zone_b: String) -> bool:
+		zone_a = p_zone_a
+		zone_b = p_zone_b
 		endpoint_a = ProbeEndpoint.new()
-		endpoint_a.zone_id = zone_a
+		endpoint_a.zone_id = p_zone_a
 		endpoint_b = ProbeEndpoint.new()
-		endpoint_b.zone_id = zone_b
+		endpoint_b.zone_id = p_zone_b
 		var addr_a: String = endpoint_a.start()
 		var addr_b: String = endpoint_b.start()
 		return not addr_a.is_empty() and not addr_b.is_empty() \
@@ -136,6 +144,18 @@ class RealBackend:
 					str(session.get_exception()) if session != null else "null"])
 			return null
 		c.session = session
+		# Register OUR probe-owned zone ids first (M6-2C-05 §4): the
+		# probe's ids are not in the registry, and join_zone's explicit
+		# id is strict — plus the switch intent (char auth) must name
+		# the probe's id for the presence takeover to be authorized.
+		if not _zones_registered:
+			for z: String in [zone_a, zone_b]:
+				var hb: Dictionary = await ProbeZoneReg.beat(c.client,
+						c.session, z, _host_of_status(z), _port_of_status(z), key)
+				if not bool(hb.get("ok", false)):
+					errors.append("zone_heartbeat(%s): %s" % [z, str(hb.get("error", hb))])
+					return null
+			_zones_registered = true
 		# join_zone creates-or-joins the character and hands back the
 		# zone ticket (its claims carry the CharRef — the flow the game runs)
 		var resp = await c.client.rpc_async(session, "join_zone", JSON.stringify({
@@ -254,6 +274,31 @@ class RealBackend:
 				node.queue_free()
 		_nodes.clear()
 
+	## Renew both probe zones' registry records (the registry goes
+	## "lost" after ~3 heartbeat intervals — a mid-run join_zone for
+	## the switch intent needs them live).
+	func renew_zones() -> bool:
+		if clients.is_empty() or not _zones_registered:
+			return false
+		var ok: bool = true
+		for z: String in [zone_a, zone_b]:
+			var hb: Dictionary = await ProbeZoneReg.beat(clients[0].client,
+					clients[0].session, z, _host_of_status(z), _port_of_status(z), key)
+			if not bool(hb.get("ok", false)):
+				ok = false
+				errors.append("zone_heartbeat renew(%s): %s" % [z, str(hb.get("error", hb))])
+		return ok
+
+	func _host_of_status(zone: String) -> String:
+		var addr: String = status_addr(zone)
+		var parts: PackedStringArray = addr.split(":")
+		return parts[0] if not parts.is_empty() else "127.0.0.1"
+
+	func _port_of_status(zone: String) -> int:
+		var addr: String = status_addr(zone)
+		var parts: PackedStringArray = addr.split(":")
+		return int(parts[1]) if parts.size() > 1 else 0
+
 	func _decode(res) -> Dictionary:
 		if res == null:
 			return {"ok": false, "code": -1, "error": "no answer"}
@@ -296,6 +341,7 @@ func _run() -> void:
 		return
 	_backend = RealBackend.new()
 	_backend.host = _host
+	_backend.key = _key
 	_backend.root_child = func(node: Node) -> void: root.add_child(node)
 	if not _backend.start(_zone_a, _zone_b):
 		_backend.errors.append("status endpoints refused to listen")
@@ -303,6 +349,7 @@ func _run() -> void:
 		quit(1)
 		return
 	_pump_loop()
+	_zone_renew_loop()
 	_journey = ProbeJourney.new()
 	_journey.setup(_backend, {
 		"run_id": _run_id, "key": _key,
@@ -395,3 +442,14 @@ func _renew_loop() -> void:
 		if _done or _journey == null:
 			return
 		await _journey.renew_presence()
+
+
+## The probe zones' registry records expire after ~6 s (3 x the default
+## heartbeat interval) — renew them on their own, faster cadence so a
+## mid-run join_zone (the switch intent) always finds them live.
+func _zone_renew_loop() -> void:
+	while not _done:
+		await create_timer(ZONE_RENEW_SECONDS).timeout
+		if _done or _backend == null:
+			return
+		_backend.renew_zones()
