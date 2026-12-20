@@ -964,6 +964,27 @@ func get_net_id() -> int:
 	return _net_id
 
 
+## The CharRef the chat socket is bound to (Go mode), or "" — the
+## cross-zone identity of the local player, which is what the party
+## roster keys its members by (M6-2C-03 §3).
+func get_party_char_ref() -> String:
+	if chat_link != null and is_instance_valid(chat_link):
+		return chat_link.get_bound_ref()
+	return ""
+
+
+## The zone id the local player is confirmed in (chat_bind), falling
+## back to the configured one — the key that keeps a status sample from
+## ANOTHER zone out of the local distance math.
+func get_zone_id() -> String:
+	if chat_link != null and is_instance_valid(chat_link):
+		var bound: String = chat_link.get_bound_zone()
+		if not bound.is_empty():
+			return bound
+	var config: ClientConfig = get_config()
+	return config.zone_id if config != null else ""
+
+
 ## Server tick at which the local character spawned (0 until the own SPAWN).
 func get_spawn_tick() -> int:
 	return _spawn_tick

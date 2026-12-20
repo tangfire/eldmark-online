@@ -24,15 +24,20 @@ const DEAD_COLOR: Color = Color(0.45, 0.45, 0.47, 1.0)
 const BACK_COLOR: Color = Color(0.03, 0.03, 0.04, 0.8)
 const TEXT_DEAD: String = "Caído"
 const TEXT_NO_DATA: String = "…"
+## Over the health bar of a mate the roster reports offline.
+const TEXT_OFFLINE: String = "Desconectado"
 
 var _net_id: int = 0
+var _char_ref: String = ""
 var _name: String = ""
 var _color: Color = Color.WHITE
 var _leader: bool = false
 var _own: bool = false
 var _health: float = 1.0
 var _stamina: float = 1.0
+var _stamina_known: bool = true
 var _dead: bool = false
+var _online: bool = true
 var _has_data: bool = false
 var _in_combat: bool = false
 var _far: bool = false
@@ -50,23 +55,33 @@ func _init() -> void:
 func configure(member: PartyState.Member, is_leader: bool, own: bool, distance: float,
 		name_color: Color) -> void:
 	_net_id = member.net_id
+	_char_ref = member.char_ref
 	_name = member.display_name
 	_color = name_color
 	_leader = is_leader
 	_own = own
+	_online = member.online
 	_has_data = member.has_status
 	_dead = member.is_dead()
 	_in_combat = member.is_in_combat()
 	_health = member.get_health_fraction() if _has_data else 1.0
 	_stamina = member.get_stamina_fraction() if _has_data else 1.0
+	# explicit unknown stamina (Go mode's null): the bar must not
+	# fabricate a value — it is simply not drawn (M6-2C-03 §3)
+	_stamina_known = member.stamina_known
 	_distance = distance
-	_far = _has_data and not own and distance > PartyRules.FAR_DISTANCE
-	modulate.a = DIM_ALPHA if (_dead or _far or not _has_data) else 1.0
+	_far = _has_data and not own and _online and distance < INF and distance > PartyRules.FAR_DISTANCE
+	modulate.a = DIM_ALPHA if (_dead or _far or not _has_data or not _online) else 1.0
 	queue_redraw()
 
 
 func get_net_id() -> int:
 	return _net_id
+
+
+## Cross-zone identity of the member (Go mode; "" on the binary path).
+func get_char_ref() -> String:
+	return _char_ref
 
 
 func get_name_text() -> String:
@@ -118,9 +133,20 @@ func get_distance() -> float:
 	return _distance
 
 
-## true if the frame is shown dimmed (dead, far or without data).
+## true if the frame is shown dimmed (dead, far, offline or without data).
 func is_dimmed() -> bool:
-	return _dead or _far or not _has_data
+	return _dead or _far or not _has_data or not _online
+
+
+## true if the roster reports the member offline (Go mode).
+func is_offline() -> bool:
+	return not _online
+
+
+## false when the server sent stamina as null — explicit unknown, never
+## a fabricated value.
+func is_stamina_known() -> bool:
+	return _stamina_known
 
 
 func _draw() -> void:
@@ -149,11 +175,19 @@ func _draw() -> void:
 	if _dead:
 		draw_string(font, Vector2(PADDING, health_top + HEALTH_HEIGHT - 1.0), TEXT_DEAD,
 				HORIZONTAL_ALIGNMENT_CENTER, bar_width, SMALL_FONT_SIZE, UIPalette.TEXT)
+	elif not _online:
+		draw_string(font, Vector2(PADDING, health_top + HEALTH_HEIGHT - 1.0), TEXT_OFFLINE,
+				HORIZONTAL_ALIGNMENT_CENTER, bar_width, SMALL_FONT_SIZE, UIPalette.TEXT)
 	elif not _has_data:
 		draw_string(font, Vector2(PADDING, health_top + HEALTH_HEIGHT - 1.0), TEXT_NO_DATA,
 				HORIZONTAL_ALIGNMENT_CENTER, bar_width, SMALL_FONT_SIZE, UIPalette.TEXT_DIM)
-	_draw_bar(Rect2(PADDING, health_top + HEALTH_HEIGHT + BAR_GAP, bar_width, STAMINA_HEIGHT),
-			_stamina, UIPalette.STAMINA if not _dead else DEAD_COLOR)
+	if _has_data and not _stamina_known:
+		# explicit unknown: no bar at all — an empty bar would read as
+		# "zero stamina" (M6-2C-03 §3)
+		pass
+	else:
+		_draw_bar(Rect2(PADDING, health_top + HEALTH_HEIGHT + BAR_GAP, bar_width, STAMINA_HEIGHT),
+				_stamina, UIPalette.STAMINA if not _dead else DEAD_COLOR)
 
 
 # A bar with its background and the fill up to [param fraction].

@@ -69,15 +69,50 @@ func refresh() -> void:
 		remove_child(extra)
 		extra.queue_free()
 	var own_id: int = _client.get_net_id() if is_instance_valid(_client) else 0
+	var own_ref: String = _client.get_party_char_ref() if is_instance_valid(_client) else ""
+	var own_zone: String = _client.get_zone_id() if is_instance_valid(_client) else ""
 	var own_position: Variant = _own_position()
 	var color: Color = _name_color()
 	for i: int in members.size():
 		var member: PartyState.Member = members[i]
 		var distance: float = INF
-		if own_position is Vector3 and member.has_status:
+		# Cross-zone status data must never produce a local distance: only
+		# a sample from the CONFIRMED zone (or the binary path, whose
+		# members carry no zone) measures against the local player, and
+		# an offline mate is not in the world to measure at all (§3).
+		if own_position is Vector3 and member.has_status and member.online \
+				and _same_zone(member.zone, own_zone):
 			distance = (own_position as Vector3).distance_to(member.position)
-		_frames[i].configure(member, _party.is_leader(member.net_id), member.net_id == own_id, distance, color)
+		_frames[i].configure(member, _is_leader(member),
+				_is_own(member, own_ref, own_id), distance, color)
 	_apply_visibility()
+
+
+## true for the local player: by CharRef in Go mode (net ids are
+## display-only there), by net id on the original binary path.
+func _is_own(member: PartyState.Member, own_ref: String, own_id: int) -> bool:
+	if not member.char_ref.is_empty():
+		return not own_ref.is_empty() and member.char_ref == own_ref
+	return own_id != 0 and member.net_id == own_id
+
+
+## true for the leader: the crown follows the CharRef in Go mode, the
+## net id on the binary path.
+func _is_leader(member: PartyState.Member) -> bool:
+	if _party == null:
+		return false
+	if not member.char_ref.is_empty():
+		return _party.is_leader_ref(member.char_ref)
+	return _party.is_leader(member.net_id)
+
+
+## true when a sample may be measured against the local position: the
+## binary path has no zone in the member (one zone by construction); the
+## Go path requires the sample's zone to be the CONFIRMED one.
+func _same_zone(member_zone: String, own_zone: String) -> bool:
+	if member_zone.is_empty():
+		return true
+	return not own_zone.is_empty() and member_zone == own_zone
 
 
 ## How many frames there are.
@@ -90,10 +125,18 @@ func get_frames() -> Array[PartyFrame]:
 	return _frames.duplicate()
 
 
-## The frame of member [param net_id], or null.
+## The frame of member [param net_id], or null (the binary path's key).
 func get_frame(net_id: int) -> PartyFrame:
 	for frame: PartyFrame in _frames:
 		if frame.get_net_id() == net_id:
+			return frame
+	return null
+
+
+## The frame of the member with that CharRef (Go mode), or null.
+func get_frame_by_ref(ref: String) -> PartyFrame:
+	for frame: PartyFrame in _frames:
+		if frame.get_char_ref() == ref:
 			return frame
 	return null
 

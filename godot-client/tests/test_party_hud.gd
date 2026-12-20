@@ -18,6 +18,9 @@ class FakeClient extends NetClient:
 	var fake_character: PlayerCharacter = null
 	var fake_tick: int = 1000
 	var fake_net_id: int = 0
+	## Go-mode identity of the local player (M6-2C-03 §3).
+	var fake_char_ref: String = ""
+	var fake_zone_id: String = ""
 	var sent: Array[Array] = []
 	## If true, the reply to an invitation does not go out (like NetClient outside the world or with the
 	## connection lost): it returns false without recording anything or removing the invitation.
@@ -34,6 +37,12 @@ class FakeClient extends NetClient:
 
 	func get_net_id() -> int:
 		return fake_net_id
+
+	func get_party_char_ref() -> String:
+		return fake_char_ref
+
+	func get_zone_id() -> String:
+		return fake_zone_id
 
 	func send_party_invite(target_name: String) -> bool:
 		sent.append(["invite", target_name])
@@ -313,6 +322,56 @@ func test_a_party_of_five_shows_the_right_frames() -> void:
 	character.global_position = Vector3(-200.0, 0.0, 0.0)
 	frames.advance(PartyFrames.REFRESH_SECONDS + 0.01)
 	assert_true(frames.get_frame(OWN_ID + 1).is_far(), "as the player moves away, Bruno ends up far (210 m)")
+
+
+## Go mode (M6-2C-03 §3): the frames follow the CharRef — the crown and
+## the own-frame highlight come from the ref (net ids are display-only
+## in a Go roster), an offline mate is dimmed with an explicit label, an
+## unknown stamina fabricates no bar, and a sample from ANOTHER zone
+## never produces a local distance.
+func test_go_mode_frames_follow_the_char_ref() -> void:
+	var character: PlayerCharacter = (load(CHARACTER_SCENE_PATH) as PackedScene).instantiate() as PlayerCharacter
+	_track(character)
+	character.global_position = Vector3.ZERO
+	_client.fake_character = character
+	_client.fake_char_ref = "cr_ana"
+	_client.fake_zone_id = "z1"
+	var frames: PartyFrames = _frames()
+	_party.apply_roster_json({"type": "party_roster", "party_id": "7",
+			"revision": "1", "leader": "cr_bruno",
+			"members": [
+				{"ref": "cr_ana", "name": "Ana", "online": true},
+				{"ref": "cr_bruno", "name": "Bruno", "online": true},
+				{"ref": "cr_cora", "name": "Cora", "online": true},
+				{"ref": "cr_dani", "name": "Dani", "online": false}]})
+	_party.apply_status_json({"type": "party_status", "party_id": "7", "seq": "1",
+			"members": [
+				{"ref": "cr_ana", "health_q": 255, "stamina": 200, "status": 0,
+					"x": 0.0, "y": 0.0, "z": 0.0, "zone": "z1", "online": true, "stale": false},
+				{"ref": "cr_bruno", "health_q": 128, "stamina": null, "status": 0,
+					"x": 10.0, "y": 0.0, "z": 0.0, "zone": "z1", "online": true, "stale": false},
+				{"ref": "cr_cora", "health_q": 255, "stamina": 100, "status": 0,
+					"x": 5.0, "y": 0.0, "z": 0.0, "zone": "z2", "online": true, "stale": false},
+				{"ref": "cr_dani", "health_q": 0, "stamina": 0, "status": 0,
+					"x": 20.0, "y": 0.0, "z": 0.0, "zone": "z1", "online": false, "stale": true}]})
+	assert_eq(frames.get_frame_count(), 4, "one frame per Go member")
+	var own: PartyFrame = frames.get_frame_by_ref("cr_ana")
+	assert_true(own != null and own.is_own(), "the own frame follows the CharRef")
+	assert_false(own.is_leader_shown(), "Ana does not wear the crown")
+	var bruno: PartyFrame = frames.get_frame_by_ref("cr_bruno")
+	assert_true(bruno.is_leader_shown(), "the crown follows the CharRef leader")
+	assert_false(bruno.is_stamina_known(), "Bruno's stamina is explicit unknown")
+	assert_near(bruno.get_distance(), 10.0, 1e-3, "same zone: the distance counts")
+	assert_near(bruno.modulate.a, 1.0, 1e-6, "and he is not dimmed")
+	var cora: PartyFrame = frames.get_frame_by_ref("cr_cora")
+	assert_true(is_inf(cora.get_distance()), "another zone: no local distance")
+	assert_false(cora.is_far(), "another zone is not far IN this one")
+	assert_false(cora.is_dimmed(), "and she stays opaque")
+	var dani: PartyFrame = frames.get_frame_by_ref("cr_dani")
+	assert_true(dani.is_offline(), "the roster's offline flag shows")
+	assert_true(dani.is_dimmed(), "and dims the frame")
+	assert_near(dani.modulate.a, PartyFrame.DIM_ALPHA, 1e-6, "with the dimmed opacity")
+	assert_true(frames.get_frame_by_ref("cr_nobody") == null, "no frame for an unknown ref")
 
 
 func test_frames_follow_the_roster() -> void:

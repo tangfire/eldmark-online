@@ -71,6 +71,19 @@ func is_open() -> bool:
 	return _socket != null
 
 
+## The character this socket is bound to ("" until chat_bind confirms
+## it): the cross-zone identity of the local player — what the party
+## roster keys members by (M6-2C-03 §3).
+func get_bound_ref() -> String:
+	return _actor_ref
+
+
+## The zone the bind confirmed ("" until then): the comparison key
+## against the zones the party status samples come from.
+func get_bound_zone() -> String:
+	return _zone_id
+
+
 ## (Re)creates the socket for this session. The previous socket is closed
 ## FIRST and its generation invalidated — old callbacks die with it.
 ## [param nakama_node] is deliberately UNTYPED: the retained SDK node

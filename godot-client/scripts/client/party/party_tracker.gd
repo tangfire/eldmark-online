@@ -28,10 +28,16 @@ static func collect(client: NetClient, now_msec: int = Time.get_ticks_msec()) ->
 	if party == null or not party.is_in_party():
 		return result
 	var own_id: int = client.get_net_id()
+	var own_ref: String = client.get_party_char_ref()
 	var realm: int = client.get_config().realm if client.get_config() != null else NetProtocol.Realm.NONE
 	var world: RemoteWorld = client.get_remote_world()
 	for member: PartyState.Member in party.get_members():
-		if member.net_id == own_id:
+		# the local player is skipped by CharRef in Go mode (its net id is
+		# display-only there) and by net id on the binary path (§3)
+		if not member.char_ref.is_empty():
+			if not own_ref.is_empty() and member.char_ref == own_ref:
+				continue
+		elif member.net_id == own_id:
 			continue
 		var view: RemotePlayerView = world.get_view(member.net_id) if world != null else null
 		var drawn: bool = view != null and view.is_drawn()
