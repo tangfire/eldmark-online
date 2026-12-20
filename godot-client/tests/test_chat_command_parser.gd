@@ -180,5 +180,7 @@ func test_share_command() -> void:
 	assert_eq(ChatCommandParser.parse("/COMPARTIR").kind, Kind.SHARE, "in capitals")
 	assert_eq(ChatCommandParser.parse("/Compartir").kind, Kind.SHARE, "mixed case")
 	var help: PackedStringArray = ChatCommandParser.help_lines("compartir")
+	assert_true(help.size() >= 1, "the detail exists")
 	assert_true(help[0].begins_with("/compartir"), "the detail starts with the usage")
-	assert_true(help.size() >= 2, "and explains what it shares")
+	# a single-name command is one line: "<usage> — <explanation>"
+	assert_true(help[0].contains("misión"), "and explains what it shares")

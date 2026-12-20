@@ -137,7 +137,7 @@ func test_status_sequence_drops_stale_frames() -> void:
 			"members": [{"ref": "cr_a", "health_q": 180, "stamina": null}]})
 	assert_true(not member.stamina_known, "null stamina is explicit unknown")
 	assert_eq(member.health_q, 180, "the newer frame applied")
-	// a member NOT in the roster can never appear from a status frame
+	# a member NOT in the roster can never appear from a status frame
 	state.apply_status_json({"type": "party_status", "party_id": "7", "seq": "11",
 			"members": [{"ref": "cr_intruder", "health_q": 255}]})
 	assert_true(state.get_member_by_ref("cr_intruder") == null,
