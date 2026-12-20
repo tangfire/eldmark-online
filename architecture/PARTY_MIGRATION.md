@@ -812,34 +812,47 @@ leader_changed 指向现队长等）。失败输出 **seed + 步骤 + 完整操�
   快照恢复（推送永不回滚已提交命令）；目录查询失败=整命令拒绝
   （ErrDirectory），绝不读成否定事实。
 
-##17. 待引擎/实机验证清单（03 后更新：03 轮新增项同样仅静态完成）
+##17. 待引擎/实机验证清单（04 后更新：引擎测试已跑，余下为实机项）
 
-- `godot-client`：party_link/party_state JSON 层/HUD 与弹窗路由/
-  `/g` 通道、`tests/test_party_link.gd`（金向量回放 + T 新增的空名册
-  清除/墙钟邀请用例）、`tools/rate_burst_probe.gd`（含手写 HMAC）、
-  **T 修复的五处客户端路径**（快照拉取、ApiRpc 响应解析、邀请墙钟
-  剪枝与倒计时、空名册清 id、系统行转发）——**均未经过 Godot 导入
-  与执行**。
-- **03 轮新增、同样待引擎实测**：party_state 接收器规则
-  （revision 门/resync/墓碑/邀请退役/空邀请刷新）、`active` 激活门与
-  角色+代次回调隔离、CharRef 皇冠/自己/离线/未知体力/跨区距离
-  （party_frames/party_frame/PartyTracker + NetClient 新存取器）、
-  重名拒绝与 social_menu Go 邀请、`/compartir` 入口与
-  `QuestSharePrompt`（独立 U/O 键）、`tests/test_party_link.gd`
-  （03 新增13 个用例组）、`tests/test_party_hud.gd`（Go 名册帧、
-  重名拒绝、分享弹窗）、`tests/test_social_menu.gd`（Go 邀请路由、
-  按名识别队友）、`tests/test_chat_command_parser.gd`（/compartir）、
-  **`tools/party_probe.gd`（03 已写，双客户端8用例）**——均未经过
-  Godot 导入与执行；e2e 真实模式的其余 BLOCKED 条件见
-  PARTY_ACCEPTANCE §3。
-- **未完成功能**：无（分享接受/拒绝/过期/被替换 UI 已在03 落地；
-  发起入口 `/compartir` 已接线）。
-- **文案待定**：Go 模式组队 RPC 的系统行仍显示服务端英文原文
-  （`"party: target not found or ambiguous"` 等，§16 错误码表；
-  分享错误03 轮已全部西语化）；二进制路径的西班牙语系统行未做
-  码表映射。
-- 实机项：§1 双 Zone 演示、§2 限速探针实跑、聊天 attempt10 图形验收。
-- `-race` 补跑（需 cgo/gcc——本机无 gcc，未安装任何软件）。
+**04 轮已实际执行（证据 `test-results/m6-2c-04/20261220-200043/`）**：
+- Godot 4.7.2 headless `--import` rc=0（5 次，含增量）；窗口模式（真实
+  Vulkan/RTX 渲染路径）party_hud 也14 项通过。
+- `tests/test_party_link.gd` **20 PASS**、`test_party_hud.gd` **14 PASS**
+  （headless 与窗口两跑）、`test_social_menu.gd` **14 PASS**、
+  `test_chat_command_parser.gd` **12 PASS**、`test_party_probe.gd`
+  **7 PASS** —— 03 轮的接收器规则、CharRef 帧、重名、分享弹窗、
+  /compartir、探针 A/B/C/E 断言全部在引擎内执行通过。
+- 引擎抓出并修复的静态检查盲区：`test_party_link.gd` 的 `//` 注释
+  （整文件加载失败）、`help_lines` 单名命令单行、rate probe 的
+  `Marshalls.b64_encode`（Godot4 无此函数）与 `code` 字段误读、
+  探针在 socket 前发 presence、seq 恒为1、离队先于分享、
+  HTTP 端点对残缺请求回200。
+- Go 侧：nakama vet+build+test4 包、zone vet+build+test5 包全绿
+  （含 internal/e2e112s），gofmt 触及文件干净；`-race` 仍需 gcc（未装）。
+
+**仍待实机/环境的项（准确原因）**：
+- **原生库缺失**：`addons/terrain_3d/bin/libterrain.windows.*.dll`
+  不在检出中（gdextension 指向它，src/ 只有脚本部分）→ 世界场景
+  `vado_gris.tscn` 加载失败、6 个依赖 Terrain3D 类型的测试文件
+  （test_client_settings/test_client_zone/test_terrain3d_headless/
+  test_vado_gris_scenery/test_vado_gris_zone/test_zone_map）carga
+  失败（既有问题，与本轮改动无关）；**图形客户端 client_main 开机
+  即因同一缺库无法进入世界场景**（Vulkan 启动正常，日志
+  `graphical-client-boot.log`）。补库需 scons/VS 工具链编译该
+  GDExtension——按约束未安装任何软件。
+- **真实双区 e2e BLOCKED**：端口5432/8450/24700-24701 被既有
+  `template_nk_*` 容器（27h）与残留 `/tmp/go-zone.exe` 占用；脚本
+  按设计报 `port conflict:5432 (never killed)`、锁已释放、未动任何
+  既有进程/容器/数据（`e2e-real.log`、`e2e-report-copy.txt`）。
+  端口空闲后重跑即可；探针8 用例与限速探针的真实执行随之解禁。
+- 图形会话内的人工观察项（邀请键位、皇冠视觉、离线变灰、分享弹窗、
+  输入焦点）：数据与输入路径已由窗口模式引擎测试覆盖（真实
+  push_input 过真实弹窗/帧），完整会话验收待上面两条解禁。
+- 聊天 attempt10 图形验收、限速探针实跑：同待端口解禁。
+- `CGO_ENABLED=1 go test -race`：需 gcc（本机无，未安装）。
+
+**未完成功能**：无。**文案待定**：组队 RPC 英文系统行（§16）仍待
+码表；分享错误已全西语。
 
 ## 18. 可观测性计数（M6-2C-NIGHT-02 S，故障注入可断言）
 
