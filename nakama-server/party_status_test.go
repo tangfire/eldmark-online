@@ -21,6 +21,13 @@ import (
 )
 
 func TestZoneStatusTableMergeRules(t *testing.T) {
+	// the confirmed-ownership gate (M6-2C-03 §2.3) needs live presence
+	// in the reporting zone — seed it for both sampled characters
+	resetChatPresence(t)
+	if !upsertChatPresence("z1", "127.0.0.1:1",
+		[]string{"cr_a", "cr_b"}, time.Now().Unix(), 1, 1) {
+		t.Fatal("presence seed rejected")
+	}
 	table := newZoneStatusTable()
 	now := time.Unix(1700000000, 0)
 	sample := func(ref string) []StatusSample {
@@ -148,6 +155,17 @@ func TestPartyStatusGoldenVectorConsumption(t *testing.T) {
 	samples := []StatusSample{byFixture[aRef], byFixture[bRef]}
 	for i := range samples {
 		samples[i].CharRef = []string{aRef, bRef}[i]
+	}
+	// the confirmed-ownership gate requires presence in the golden's
+	// instance: re-home both characters there (M6-2C-03 §2.3)
+	markChatCharAuth(aRef, payload.ZoneID)
+	markChatCharAuth(bRef, payload.ZoneID)
+	if !upsertChatPresence(payload.ZoneID, "127.0.0.1:9",
+		[]string{aRef, bRef}, time.Now().Unix(), 1, 1) {
+		t.Fatal("presence re-home rejected")
+	}
+	if payload.Samples[0].Seq == 0 || payload.Samples[1].Seq == 0 {
+		t.Fatalf("golden samples carry no sample sequence: %+v", payload.Samples)
 	}
 	table := newZoneStatusTable()
 	now := time.Unix(1700000000, 0)

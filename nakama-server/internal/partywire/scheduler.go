@@ -18,8 +18,31 @@ const StatusInterval = 500 * time.Millisecond
 // StatusScheduler hands out the parties due for a status frame.
 type StatusScheduler struct {
 	interval time.Duration
+	step     time.Duration // the grid: phase resolution and retries
 	next     map[string]time.Time
 	order    []string // deterministic iteration and eviction
+}
+
+// staggerSlots divides the frame interval into the grid the phases are
+// resolved on: with the ticker running at StatusGrid(interval), each
+// party's phase lands on its own grid line (up to staggerSlots parties
+// — beyond that some share a line: a graceful degradation instead of
+// the old behaviour where the tick coarser than the phase spacing
+// collapsed EVERY party onto every tick) (M6-2C-03 §2.3).
+const staggerSlots = 8
+
+// StatusGrid is the ticker period that resolves the scheduler's phases:
+// finer than the phase spacing, so the designed stagger actually
+// reaches the wire. Shared by the scheduler and the status ticker.
+func StatusGrid(interval time.Duration) time.Duration {
+	if interval <= 0 {
+		interval = StatusInterval
+	}
+	grid := interval / staggerSlots
+	if grid < time.Millisecond {
+		grid = time.Millisecond
+	}
+	return grid
 }
 
 // NewStatusScheduler spreads the given parties evenly across one
@@ -29,7 +52,7 @@ func NewStatusScheduler(ids []string, interval time.Duration, start time.Time) *
 	if interval <= 0 {
 		interval = StatusInterval
 	}
-	s := &StatusScheduler{interval: interval, next: map[string]time.Time{}}
+	s := &StatusScheduler{interval: interval, step: StatusGrid(interval), next: map[string]time.Time{}}
 	n := len(ids)
 	if n == 0 {
 		return s
@@ -43,6 +66,20 @@ func NewStatusScheduler(ids []string, interval time.Duration, start time.Time) *
 		s.order = append(s.order, id)
 	}
 	return s
+}
+
+// Retry pulls one party's next fire FORWARD by one grid step: a due
+// slot that produced nothing (its zone's samples had not landed yet)
+// must not cost a full frame interval — the next grid tick retries it
+// (M6-2C-03 §2.3). It never delays a scheduled fire.
+func (s *StatusScheduler) Retry(id string, now time.Time) {
+	cur, ok := s.next[id]
+	if !ok {
+		return
+	}
+	if t := now.Add(s.step); t.Before(cur) {
+		s.next[id] = t
+	}
 }
 
 // Add registers a new party (its first frame goes out on the next call

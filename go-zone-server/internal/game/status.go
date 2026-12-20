@@ -11,7 +11,9 @@ package game
 // remaining status bits stay0 until a real mechanic produces them.
 
 // MemberSample is one player's status line: value types only (a fresh
-// slice per call — the consumer can mutate freely).
+// slice per call — the consumer can mutate freely). Seq is the
+// response's sample sequence (same value for every sample of one
+// response) — the ordering authority for same-second pulls.
 type MemberSample struct {
 	CharRef string
 	// HealthQ is the0..255 quantized health (0 dead,1..255 alive — the
@@ -23,6 +25,8 @@ type MemberSample struct {
 	// Status is the partywire Status* bitmask; today only DEAD is set.
 	Status  int
 	X, Y, Z float64
+	// Seq is the zone's per-process sample sequence (see the type doc).
+	Seq uint64
 }
 
 // QuantizeHealth maps health/maxHealth to the0..255 wire scale
@@ -45,6 +49,9 @@ func (a *Adapter) StatusSamples() []MemberSample {
 	if snap == nil {
 		return nil
 	}
+	// one sequence number per response: the consumer orders same-second
+	// pulls by it (the request TS it echoes back is second-granular)
+	seq := a.sampleSeq.Add(1)
 	out := make([]MemberSample, 0, len(snap.Players))
 	for _, p := range snap.Players {
 		s := MemberSample{
@@ -54,6 +61,7 @@ func (a *Adapter) StatusSamples() []MemberSample {
 			X:       p.Pos.X,
 			Y:       p.Pos.Y,
 			Z:       p.Pos.Z,
+			Seq:     seq,
 		}
 		if p.Dead {
 			// bit layout mirrors partywire.Status* byte for byte:

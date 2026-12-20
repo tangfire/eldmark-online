@@ -32,6 +32,11 @@ type Adapter struct {
 	// reporter — the ONLY way the chat side touches world state
 	// (CHAT_MIGRATION §5.3: no concurrent map access, no IO in Step).
 	chatSnapshot atomic.Pointer[ChatSnapshot]
+	// sampleSeq is the per-process SAMPLE sequence stamped into every
+	// /party_status response (M6-2C-03 §2.3): two samples inside the
+	// same second are ordered by it; a restarted process gets a new
+	// instance generation and starts a fresh sequence space.
+	sampleSeq atomic.Uint64
 }
 
 // ChatPlayer is one in-world player in the published snapshot.

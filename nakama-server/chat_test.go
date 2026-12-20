@@ -150,6 +150,7 @@ type fakeStream struct {
 	kicked    []string
 	sent      [][]runtime.Presence
 	sentData  []string
+	sentAt    []time.Time // push wall-time per sentData entry (frame timing)
 	sendErr   error
 	listErr   error // scripted StreamUserList failure (party chat query error)
 	listErrAt int32 // fail from this call number onward (0 = every call)
@@ -229,6 +230,7 @@ func (f *fakeStream) StreamSend(mode uint8, subject, subcontext, label, data str
 	}
 	f.sent = append(f.sent, presences)
 	f.sentData = append(f.sentData, data)
+	f.sentAt = append(f.sentAt, time.Now())
 	return nil
 }
 

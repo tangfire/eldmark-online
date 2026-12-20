@@ -46,6 +46,11 @@ type StatusSample struct {
 	Stamina *int // explicit unknown when nil
 	Status  int
 	X, Y, Z float64
+	// Seq is the ZONE's per-process sample sequence (stamped by the
+	// sampler on every response): two samples inside the same second
+	// are ordered by it — the echo timestamp alone cannot (it is the
+	// pull's second-level TS) (M6-2C-03 §2.3).
+	Seq uint64
 }
 
 // partystatusSigInput / signPartystatus mirror the zone's
@@ -81,17 +86,18 @@ type statusEntry struct {
 // StatusStats are the observable merge/send counters (bounded, no
 // per-player labels, no message bodies — stage S).
 type StatusStats struct {
-	ApplyCalls     int
-	Applied        int // new character sample stored
-	Merged         int // existing sample replaced (latest wins)
-	DroppedOldGen  int // a previous instance's late report
-	DroppedReorder int // an older timestamp for the same character
-	FramesSent     int
-	FrameMembers   int // member lines across sent frames
-	OmittedMembers int // roster members with no sample in sent frames
-	StaleMarked    int // lines delivered with Stale=true
-	FetchErrors    int // zone pull failures (network/HTTP)
-	PushFailures   int // frames whose push hit a failure
+	ApplyCalls       int
+	Applied          int // new character sample stored
+	Merged           int // existing sample replaced (latest wins)
+	DroppedOldGen    int // a previous instance's late report
+	DroppedReorder   int // an older timestamp/sample sequence for the same character
+	DroppedWrongZone int // sample from a zone the character is not confirmed in (or no presence)
+	FramesSent       int
+	FrameMembers     int // member lines across sent frames
+	OmittedMembers   int // roster members with no sample in sent frames
+	StaleMarked      int // lines delivered with Stale=true
+	FetchErrors      int // zone pull failures (network/HTTP)
+	PushFailures     int // frames whose push hit a failure
 }
 
 // zoneStatusTable is the merge point: there is no queue — the latest
@@ -133,8 +139,25 @@ func (t *zoneStatusTable) Apply(zoneID string, gen uint64, ts int64, samples []S
 		if s.CharRef == "" {
 			continue
 		}
+		// Confirmed-ownership gate (M6-2C-03 §2.3): a sample only
+		// lands while its character is CONFIRMED in the REPORTING
+		// zone. An old zone's late report after a switch — or any
+		// report for a character with no live presence — can never
+		// overwrite the current zone's sample, position or freshness.
+		rec := chatPresenceOf(s.CharRef)
+		if rec == nil || rec.ZoneID != zoneID {
+			t.stats.DroppedWrongZone++
+			continue
+		}
 		if e, ok := t.entries[party.CharRef(s.CharRef)]; ok {
-			if e.zone == zoneID && ts < e.ts {
+			if e.zone == zoneID && e.gen == gen && s.Seq > 0 && e.sample.Seq > 0 {
+				// same zone instance: the sample sequence orders
+				// same-second reports (the pull's TS cannot)
+				if s.Seq <= e.sample.Seq {
+					t.stats.DroppedReorder++
+					continue
+				}
+			} else if e.zone == zoneID && ts < e.ts {
 				t.stats.DroppedReorder++ // an older frame loses
 				continue
 			}
@@ -145,6 +168,38 @@ func (t *zoneStatusTable) Apply(zoneID string, gen uint64, ts int64, samples []S
 		t.entries[party.CharRef(s.CharRef)] = &statusEntry{
 			sample: s, zone: zoneID, gen: gen, ts: ts, receivedAt: now,
 		}
+	}
+	// bounded cache: characters churn through zones — past the cap the
+	// least recently sampled entries are evicted (a live member's next
+	// beat re-populates theirs; the roster message stays authoritative
+	// for membership either way).
+	if len(t.entries) > statusEntryCap {
+		t.evictOldestLocked()
+	}
+}
+
+// statusEntryCap bounds the per-character sample cache.
+const statusEntryCap = 4096
+
+// evictOldestLocked drops the oldest entries until the map fits the cap.
+// Caller holds t.mu.
+func (t *zoneStatusTable) evictOldestLocked() {
+	type aged struct {
+		ref party.CharRef
+		at  time.Time
+	}
+	list := make([]aged, 0, len(t.entries))
+	for ref, e := range t.entries {
+		list = append(list, aged{ref, e.receivedAt})
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if !list[i].at.Equal(list[j].at) {
+			return list[i].at.Before(list[j].at)
+		}
+		return list[i].ref < list[j].ref // deterministic tie-break
+	})
+	for i := 0; i < len(t.entries)-statusEntryCap; i++ {
+		delete(t.entries, list[i].ref)
 	}
 }
 
@@ -185,6 +240,14 @@ func buildPartyStatus(svc *partyapp.Service, table *zoneStatusTable,
 		e, has := table.entries[m.CharRef]
 		if !has {
 			omitted++ // no sample yet: leave them out of the frame
+			continue
+		}
+		// The entry must belong to the character's CONFIRMED zone: a
+		// sample from a zone they have LEFT is no sample at all (the
+		// next beat from the current zone fills it in) — an old zone's
+		// data can never surface as live position or health.
+		if rec := chatPresenceOf(string(m.CharRef)); rec != nil && rec.ZoneID != e.zone {
+			omitted++
 			continue
 		}
 		isStale := !m.Online || now.Sub(e.receivedAt) > statusStaleAfter
@@ -266,11 +329,15 @@ var (
 	partyStatusCancel context.CancelFunc
 )
 
-// startPartyStatusTicker runs the ONE status loop: pull the live zones,
-// merge, sync the stagger scheduler with the live parties, build and
-// push the due frames. Duplicate starts are refused; the returned stop
-// is idempotent and ends the goroutine (same lifecycle discipline as
-// startPartyExpiry).
+// startPartyStatusTicker runs the ONE status loop: pull the live zones
+// (once per frame interval per zone, ASYNC — a slow zone never blocks
+// another team), merge, sync the stagger scheduler with the live
+// parties, build and push the due frames. The ticker runs on the
+// StatusGrid: a grid FINER than the phase spacing, because a tick
+// coarser than the spacing collapses every party onto the same tick and
+// the designed stagger never reaches the wire (M6-2C-03 §2.3).
+// Duplicate starts are refused; the returned stop is idempotent and
+// ends the goroutine (same lifecycle discipline as startPartyExpiry).
 func startPartyStatusTicker(ctx context.Context, deps partyStatusDeps) (stop func(), started bool) {
 	if deps.every <= 0 {
 		deps.every = partywire.StatusInterval
@@ -288,25 +355,60 @@ func startPartyStatusTicker(ctx context.Context, deps partyStatusDeps) (stop fun
 	partyStatusCancel = cancel
 
 	go func() {
-		ticker := time.NewTicker(deps.every)
+		// the grid ticker: phase resolution + retries; the FRAME and
+		// FETCH cadence stay deps.every (see lastPull below)
+		ticker := time.NewTicker(partywire.StatusGrid(deps.every))
 		defer ticker.Stop()
 		var sched *partywire.StatusScheduler
+		// one in-flight pull per zone: bounded goroutines (≤ zone count),
+		// a slow zone never blocks another zone's merge or frames
+		var pullMu sync.Mutex
+		pulling := map[string]bool{}
+		lastPull := map[string]time.Time{}
 		for {
 			select {
 			case <-runCtx.Done():
 				return
 			case now := <-ticker.C:
-				//1. pull + merge (failures are counted, never fatal)
-				for _, addr := range sortedAddrs(zoneAddrs()) {
-					payload, err := fetch(addr, deps.key)
-					if err != nil {
-						deps.table.mu.Lock()
-						deps.table.stats.FetchErrors++
-						deps.table.mu.Unlock()
+				//1. pull + merge ASYNC — the tick itself never waits on
+				// the network (M6-2C-03 §2.3): results merge when they
+				// arrive, the frame step reads already-merged data, and
+				// a zone whose pull is still running is simply skipped
+				// this tick (fetch errors are counted, never fatal).
+				for zoneID, addr := range zoneAddrs() {
+					// one pull per FRAME interval per zone: the grid
+					// ticks8× more often than the frame cadence —
+					// pulling on every grid would multiply the zone's
+					// request rate for no freshness gain
+					if t, ok := lastPull[zoneID]; ok && now.Sub(t) < deps.every {
 						continue
 					}
-					deps.table.Apply(payload.ZoneID, payload.Gen, payload.TS,
-						payload.Samples, now)
+					pullMu.Lock()
+					busy := pulling[zoneID]
+					if !busy {
+						pulling[zoneID] = true
+						lastPull[zoneID] = now
+					}
+					pullMu.Unlock()
+					if busy {
+						continue
+					}
+					go func(zoneID, addr string) {
+						payload, err := fetch(addr, deps.key)
+						if err != nil {
+							deps.table.mu.Lock()
+							deps.table.stats.FetchErrors++
+							deps.table.mu.Unlock()
+						} else {
+							// receive time = completion time: staleness
+							// measures the data's real age
+							deps.table.Apply(payload.ZoneID, payload.Gen,
+								payload.TS, payload.Samples, time.Now())
+						}
+						pullMu.Lock()
+						delete(pulling, zoneID)
+						pullMu.Unlock()
+					}(zoneID, addr)
 				}
 				//2. sync the scheduler with the live party set
 				ids := deps.svc.PartyIDs()
@@ -327,8 +429,12 @@ func startPartyStatusTicker(ctx context.Context, deps partyStatusDeps) (stop fun
 						sched.Remove(pidStr) // dissolved: stop scheduling it
 						continue
 					}
-					if len(msg.Members) == 0 && omitted == 0 {
-						continue // nothing to show yet
+					if len(msg.Members) == 0 {
+						// nothing to show yet: pull the retry forward
+						// one grid step instead of losing the slot (the
+						// samples land, the frame follows within a grid)
+						sched.Retry(pidStr, now)
+						continue
 					}
 					data, err := partywire.Marshal(msg)
 					if err != nil {
@@ -384,18 +490,4 @@ func syncScheduler(s *partywire.StatusScheduler, ids []party.PartyID, now time.T
 			s.Remove(id)
 		}
 	}
-}
-
-// sortedAddrs makes the pull order deterministic (map iteration is not).
-func sortedAddrs(m map[string]string) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	out := make([]string, 0, len(keys))
-	for _, k := range keys {
-		out = append(out, m[k])
-	}
-	return out
 }
