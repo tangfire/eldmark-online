@@ -336,6 +336,47 @@ func test_the_menu_offers_invite_and_whisper_and_each_one_works() -> void:
 			"option_chosen reports both")
 
 
+## Go mode (M6-2C-03 §3): with a party link on the session the invite
+## goes through it (the server resolves the name); the binary path stays
+## for sessions without one.
+func test_the_invite_routes_through_the_party_link_in_go_mode() -> void:
+	_spawn(ALLY_ID, VARDHEIM, "Bruno", _on_the_aim_ray(10.0))
+	var chat_link: ChatLink = _track(ChatLink.new()) as ChatLink
+	_client.chat_link = chat_link
+	var link: PartyLink = PartyLink.new()
+	chat_link.party_link = link
+	var routed: Array[String] = []
+	link.command_failed.connect(func(rpc: String, code: int, message: String) -> void:
+		routed.append(rpc))
+	var pair: Array = _menu_with_chat()
+	var menu: SocialMenu = pair[0]
+	var view: RemotePlayerView = _find()
+	assert_true(menu.open_for(view), "the menu opens on an ally")
+	menu.get_button(SocialTarget.OPTION_INVITE).pressed.emit()
+	assert_eq(PackedStringArray(routed), PackedStringArray(["party_invite"]),
+			"the invite went through the JSON link")
+	assert_eq(_client.invited.size(), 0, "and NOT through the binary path")
+	assert_false(menu.is_open(), "the menu closes either way")
+
+
+## Go mode: the roster keys members by CharRef, so a Go party mate is
+## recognised as such by NAME — the menu never offers to invite them
+## again, and a stranger still gets the offer.
+func test_a_go_party_mate_is_recognised_by_name() -> void:
+	var party: PartyState = PartyState.new()
+	party.apply_roster_json({"type": "party_roster", "party_id": "7",
+			"revision": "1", "leader": "cr_bruno",
+			"members": [{"ref": "cr_bruno", "name": "Bruno", "online": true}]})
+	assert_false(_option_ids(SocialTarget.options_for(VARDHEIM, VARDHEIM, ALLY_ID, party,
+			"Bruno")).has(String(SocialTarget.OPTION_INVITE)),
+			"the Go mate is recognised by name: no second invite")
+	assert_true(_option_ids(SocialTarget.options_for(VARDHEIM, VARDHEIM, OTHER_ID, party,
+			"Otro")).has(String(SocialTarget.OPTION_INVITE)), "a stranger is still invited")
+	assert_true(_option_ids(SocialTarget.options_for(VARDHEIM, VARDHEIM, ALLY_ID, party)).has(
+			String(SocialTarget.OPTION_INVITE)),
+			"without a name the net id decides (the binary callers)")
+
+
 func test_the_menu_does_not_open_on_an_enemy_and_shows_only_what_applies() -> void:
 	_spawn(ENEMY_ID, SOLMARCH, "Hostil", _on_the_aim_ray(10.0))
 	_spawn(FAKE_ID, VARDHEIM, "Bot-01", _on_the_aim_ray(14.0))

@@ -374,6 +374,39 @@ func test_go_mode_frames_follow_the_char_ref() -> void:
 	assert_true(frames.get_frame_by_ref("cr_nobody") == null, "no frame for an unknown ref")
 
 
+## Kick and transfer must name an EXPLICIT target: in Go mode a display
+## name several members answer to is refused with a notice instead of a
+## guess, while a unique name resolves to its CharRef (M6-2C-03 §3).
+func test_kick_and_transfer_refuse_an_ambiguous_name() -> void:
+	var chat_link: ChatLink = _track(ChatLink.new()) as ChatLink
+	_client.chat_link = chat_link
+	var link: PartyLink = PartyLink.new()
+	chat_link.party_link = link
+	var routed: Array[String] = []
+	link.command_failed.connect(func(rpc: String, code: int, message: String) -> void:
+		routed.append(rpc))
+	var hud: PartyHud = _track(PartyHud.new()) as PartyHud
+	hud.bind(_client)
+	var notices: Array[String] = []
+	_client.chat_send_rejected.connect(func(text: String) -> void: notices.append(text))
+	_party.apply_roster_json({"type": "party_roster", "party_id": "7",
+			"revision": "1", "leader": "cr_a",
+			"members": [
+				{"ref": "cr_a", "name": "Ana", "online": true},
+				{"ref": "cr_b", "name": "Ana", "online": true},
+				{"ref": "cr_c", "name": "Beto", "online": true}]})
+	assert_false(hud.handle_command(ChatCommandParser.parse("/expulsar Ana")),
+			"the ambiguous name is refused")
+	assert_eq(notices.size(), 1, "with a notice in the system channel")
+	assert_true(notices[0].contains("Ana"), "the notice names the name")
+	assert_eq(routed.size(), 0, "and nothing went to the server")
+	assert_false(hud.handle_command(ChatCommandParser.parse("/lider Beto")),
+			"a unique name resolves (its send fails here: no socket)")
+	assert_eq(notices.size(), 1, "no notice for the resolved name")
+	assert_eq(PackedStringArray(routed), PackedStringArray(["party_transfer"]),
+			"the transfer reached the link with the resolved CharRef")
+
+
 func test_frames_follow_the_roster() -> void:
 	var frames: PartyFrames = _frames()
 	_party.apply_roster(_roster(["Ana", "Bruno", "Cora"], 0))

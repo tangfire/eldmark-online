@@ -14,6 +14,9 @@ extends VBoxContainer
 const MARGIN_LEFT: float = 16.0
 const MARGIN_TOP: float = 110.0
 const WIDTH: float = PartyFrame.SIZE.x
+## Shown when a kick/transfer names a display name several members
+## answer to: a destructive action must have an explicit target.
+const TEXT_AMBIGUOUS: String = "Varios miembros se llaman «%s»: el nombre debe ser único."
 
 var _client: NetClient = null
 var _prompt: PartyInvitePrompt = null
@@ -83,7 +86,16 @@ func handle_command(command: ChatCommandParser.Command) -> bool:
 					return false
 				return link.send_leave(party.party_id, req)
 			ChatCommandParser.Kind.KICK, ChatCommandParser.Kind.LEADER:
-				var ref := _member_ref_by_name(command.target)
+				# Go mode resolves the NAME to a CharRef here, so the
+				# ambiguity decision is the CLIENT's: several members
+				# answering to it is refused with a notice — a
+				# destructive action never guesses (M6-2C-03 §3)
+				var matches: Array[String] = _member_refs_by_name(command.target)
+				if matches.size() > 1:
+					if is_instance_valid(_client):
+						_client.chat_send_rejected.emit(TEXT_AMBIGUOUS % command.target)
+					return false
+				var ref: String = matches[0] if matches.size() == 1 else ""
 				if ref.is_empty():
 					return false
 				var party2: PartyState = _client.get_party()
@@ -105,17 +117,20 @@ func handle_command(command: ChatCommandParser.Command) -> bool:
 	return false
 
 
-## The CharRef of a CURRENT member whose display name matches
+## The CharRefs of the CURRENT members whose display name matches
 ## [param target_name] (case/accent-insensitive): kick and transfer only
-## accept members, so the party itself is the resolution universe.
-func _member_ref_by_name(target_name: String) -> String:
+## accept members, so the party itself is the resolution universe. ALL
+## the matches come back — the caller decides: exactly one resolves,
+## several are ambiguous and must not be guessed (M6-2C-03 §3).
+func _member_refs_by_name(target_name: String) -> Array[String]:
+	var matches: Array[String] = []
 	var party: PartyState = _client.get_party() if is_instance_valid(_client) else null
 	if party == null:
-		return ""
+		return matches
 	var wanted := NameRules.normalize_key(target_name)
 	for member: PartyState.Member in party.get_members():
 		if not member.char_ref.is_empty() \
 				and NameRules.normalize_key(member.display_name) == wanted:
-			return member.char_ref
-	return ""
+			matches.append(member.char_ref)
+	return matches
 

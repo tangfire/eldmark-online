@@ -9,9 +9,11 @@ extends UIWindow
 ## frees the cursor while open, can be operated with the keyboard (the first button has focus; Enter
 ## presses it; arrows and Tab switch buttons) or with the mouse, and Esc closes it.
 ## [br][br]
-## [b]Invite[/b] sends PARTY_INVITE ([method NetClient.send_party_invite]); [b]whisper[/b] closes the menu
-## and opens the chat line with [code]/s name [/code] already typed ([method ChatBox.open]), ready for the
-## text to be written. The server always decides and replies through the chat's system channel.
+## [b]Invite[/b] goes through the Go party link whenever the session has one ([method PartyLink.send_invitation],
+## the server resolving the name uniquely) and sends PARTY_INVITE ([method NetClient.send_party_invite]) on the
+## original binary path; [b]whisper[/b] closes the menu and opens the chat line with [code]/s name [/code]
+## already typed ([method ChatBox.open]), ready for the text to be written. The server always decides and
+## replies through the chat's system channel.
 ## [br][br]
 ## The second origin of social actions, a name clicked in the chat with the cursor free, is left for
 ## another phase (SOC-07 in the backlog).
@@ -56,7 +58,7 @@ func open_for(view: RemotePlayerView) -> bool:
 	if not SocialTarget.is_social_target(view, own_realm):
 		return false
 	var options: Array[Dictionary] = SocialTarget.options_for(own_realm, view.get_realm(), view.get_net_id(),
-			_client.get_party())
+			_client.get_party(), view.get_display_name())
 	if options.is_empty():
 		return false
 	_target_name = view.get_display_name()
@@ -91,7 +93,16 @@ func choose(option_id: StringName) -> void:
 		SocialTarget.OPTION_INVITE:
 			close()
 			if is_instance_valid(_client):
-				_client.send_party_invite(target)
+				# Go mode: the JSON link owns the invite whenever this
+				# session has one (the server resolves the name uniquely,
+				# the same rule as the whisper target); the binary path
+				# stays for the non-Go servers (M6-2C-03 §3)
+				var link: PartyLink = _client.get_party_link()
+				if link != null:
+					link.send_invitation("", target,
+							"social-%d-%d" % [Time.get_ticks_msec(), randi() & 0xffffff])
+				else:
+					_client.send_party_invite(target)
 		SocialTarget.OPTION_WHISPER:
 			# The menu has the cursor: it closes before opening the chat line, which does not open with another window.
 			close()

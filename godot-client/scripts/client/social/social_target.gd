@@ -87,13 +87,25 @@ static func is_social_target(view: RemotePlayerView, own_realm: int) -> bool:
 ## someone of [param own_realm], with their [param party] (may be null). Each option is
 ## [code]{"id": StringName, "text": String}[/code] ([constant OPTION_INVITE], [constant OPTION_WHISPER]);
 ## empty if there is none (an enemy).
-static func options_for(own_realm: int, target_realm: int, target_id: int, party: PartyState) -> Array[Dictionary]:
+static func options_for(own_realm: int, target_realm: int, target_id: int, party: PartyState,
+		target_name: String = "") -> Array[Dictionary]:
 	var options: Array[Dictionary] = []
 	if own_realm == NetProtocol.Realm.NONE or target_realm != own_realm:
 		return options
 	var can_invite: bool = true
 	if party != null and party.is_in_party():
-		can_invite = not party.has_member(target_id) and party.get_member_count() < NetProtocol.PARTY_MAX_SIZE
+		var already: bool = party.has_member(target_id)
+		if not already and not target_name.is_empty():
+			# Go mode: the roster keys members by CharRef (net ids are
+			# display-only there) — the normalized name decides whether
+			# the pointed player is already in the party (M6-2C-03 §3)
+			var wanted := NameRules.normalize_key(target_name)
+			for member: PartyState.Member in party.get_members():
+				if not member.char_ref.is_empty() \
+						and NameRules.normalize_key(member.display_name) == wanted:
+					already = true
+					break
+		can_invite = not already and party.get_member_count() < NetProtocol.PARTY_MAX_SIZE
 	if can_invite:
 		options.append({"id": OPTION_INVITE, "text": TEXT_INVITE})
 	options.append({"id": OPTION_WHISPER, "text": TEXT_WHISPER})
