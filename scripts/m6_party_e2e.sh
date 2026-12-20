@@ -331,7 +331,7 @@ sleep "$HEARTBEAT_SLEEP" # heartbeats + presence rosters into Nakama
 echo "== party probe (two clients: invite/accept/status/chat/reconnect) ==" | tee -a "$REPORT"
 timeout --kill-after=30 "$PROBE_TIMEOUT" "$GODOT" --headless \
   --path "$CLIENT" -s res://tools/party_probe.gd -- \
-  --host="$NAKAMA" --report="$RES/probe.json" --run-id="$RUN_ID" \
+  --host="$NAKAMA" --key="$KEY" --report="$RES/probe.json" --run-id="$RUN_ID" \
   --name-a="A$NAME_SUFFIX" --name-b="B$NAME_SUFFIX" \
   --device-a="m6pa-$RUN_ID" --device-b="m6pb-$RUN_ID" \
   --zone-a=vado_gris_a --zone-b=vado_gris_b \
