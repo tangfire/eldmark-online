@@ -85,8 +85,11 @@ func _run() -> void:
 	#    exists in the character archive (chat_bind looks it up; a
 	#    fabricated ref is refused).
 	var zone_id: String = "probe_zone"
+	# VerifyHeartbeat demands port > 0 (the party probe passes its real
+	# endpoint port; this probe has no listener, so an inert port1 —
+	# Sessions=999999 keeps the allocator away from this record)
 	var hb: Dictionary = await ProbeZoneReg.beat(client, session, zone_id,
-			"127.0.0.1", 0, _key)
+			"127.0.0.1", 1, _key)
 	if not bool(hb.get("ok", false)):
 		_fail("zone_heartbeat: %s" % str(hb.get("error", hb)))
 		return
