@@ -140,7 +140,8 @@ case "$*" in
     if [ -n "${FAKE_RPC_MISSING:-}" ]; then
       echo '{"code":5,"message":"rpc not found"}'
     else
-      echo '{"code":9,"message":"bad signature"}'
+      # the plugin is present: the signed heartbeat is accepted
+      echo '{"ok":true,"state":"draining"}'
     fi
     exit 0 ;;
   */status*)

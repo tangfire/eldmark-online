@@ -377,8 +377,10 @@ note "plugin: sha256=${SO_SHA:-unreadable} image=${IMG_ID} created=${IMG_CREATED
 HB_JSON=$(python - "$KEY" <<'PY'
 import base64, hashlib, hmac, json, sys, time
 key = sys.argv[1].encode()
+# VerifyHeartbeat demands port > 0; state=draining keeps this synthetic
+# record out of every allocation
 zone, host, port, proto, mx, sess, tick, state = (
-    "m6e2e-plugincheck", "127.0.0.1", 0, 1, 0, 1, 0, "draining")
+    "m6e2e-plugincheck", "127.0.0.1", 1, 1, 0, 1, 0, "draining")
 ts = int(time.time())
 sig_in = "zone|%s|%s|%d|%d|%d|%d|%d|%s|%d" % (
     zone, host, port, proto, mx, sess, tick, state, ts)
@@ -400,7 +402,7 @@ RPC_OUT=$(curl -s -m5 -u "defaulthttpkey:" \
   -H 'Content-Type: application/json' -d "$HB_JSON" 2>/dev/null || true)
 case "$RPC_OUT" in
   *'"ok":true'*) : ;;
-  *) finish FAIL 1 "zone_heartbeat did not answer ok — plugin missing/wrong build: $RPC_OUT" ;;
+  *) finish FAIL 1 "zone_heartbeat did not answer ok — plugin missing or wrong plugin build: $RPC_OUT" ;;
 esac
 note "OK   plugin RPC answers (signed heartbeat): $RPC_OUT"
 
