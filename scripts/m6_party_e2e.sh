@@ -374,9 +374,12 @@ for i, c in enumerate(cases if isinstance(cases, list) else []):
         fails.append("%s: missing recipients (who actually received)" % name)
     exp = c.get("expect_recipients")
     if isinstance(exp, list) and isinstance(rec, list):
-        if set(map(str, exp)) - set(map(str, rec)):
-            fails.append("%s: expected %r not among actual recipients %r"
-                         % (name, sorted(set(map(str, exp)) - set(map(str, rec))), rec))
+        # SET EQUALITY (M6-2C-04 E): expected ⊂ actual is NOT enough —
+        # a report claiming fewer receivers than actually got the
+        # message hides a leak, and an extra receiver hides a broadcast
+        if set(map(str, exp)) != set(map(str, rec)):
+            fails.append("%s: recipients %r != expected %r (set equality)"
+                         % (name, sorted(map(str, rec)), sorted(map(str, exp))))
     if c.get("result") == "fail":
         fails.append("%s: case failed" % name)
 if rep.get("ok") is not True:

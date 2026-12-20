@@ -126,6 +126,11 @@ case "$*" in
           printf '{"run_id":"%s","ok":false,"cases":[{"name":"invite","result":"fail","recipients":[]}]}' "$runid" > "$report" ;;
         norecipients)
           printf '{"run_id":"%s","ok":true,"cases":[{"name":"invite","result":"pass"}]}' "$runid" > "$report" ;;
+        subset)
+          # expected ⊂ actual is NOT enough: recipients must EQUAL the
+          # expectation (M6-2C-04 E) — a report claiming fewer receivers
+          # than actually got the message hides a leak
+          printf '{"run_id":"%s","ok":true,"cases":[{"name":"roster_join","result":"pass","recipients":["cr_a","cr_b"],"expect_recipients":["cr_a"]}]}' "$runid" > "$report" ;;
         *)
           printf '{"run_id":"%s","ok":true,"cases":[{"name":"invite_delivered","result":"pass","recipients":["cr_a"],"expect_recipients":["cr_a"]},{"name":"roster_join","result":"pass","recipients":["cr_a","cr_b"]}]}' "$runid" > "$report" ;;
       esac
@@ -333,6 +338,12 @@ run_case report_norecipients 1 FAIL FAKE_PROBE=norecipients
 grep -q "missing recipients" "$OUT/report_norecipients/res/report.txt" 2>/dev/null \
   && okc "report_norecipients: missing recipients rejected" \
   || bad "report_norecipients: rejection missing"
+
+# 12b. report validation: expected ⊂ actual must FAIL (set equality)
+run_case report_subset 1 FAIL FAKE_PROBE=subset
+grep -q "expected" "$OUT/report_subset/res/report.txt" 2>/dev/null \
+  && okc "report_subset: subset recipients rejected" \
+  || bad "report_subset: rejection missing"
 
 # 13. the rate probe is judged SEPARATELY: a stale rate report fails
 #     RATE_BURST without poisoning the party verdict
