@@ -87,7 +87,9 @@ func _run() -> void:
 	var ts: int = int(Time.get_unix_time_from_system())
 	var gen: int = int(Time.get_ticks_msec())
 	var sig_input: String = "chatpresence|probe_zone|127.0.0.1:1|%d|%d|1|%s" % [ts, gen, ref]
-	var sig: String = hmac_sha256_base64url(_key.to_utf8_buffer(), sig_input)
+	# the shared helper the probe-journey tests execute (M6-2C-04 E):
+	# one HMAC implementation for both probes, byte-identical to Go
+	var sig: String = ProbeRpc.hmac_sha256_base64url(_key.to_utf8_buffer(), sig_input)
 	var pres_payload := JSON.stringify({
 		"zone_id": "probe_zone", "query_addr": "127.0.0.1:1",
 		"char_refs": [ref], "ts": ts,
@@ -180,33 +182,3 @@ func _on_stream_state(msg) -> void:
 func _fail(text: String) -> void:
 	_failures.append(text)
 	print("[RateBurst] FAIL: %s" % text)
-
-
-## HMAC-SHA256, base64url (RawURLEncoding) — the SAME construction the
-## Go side uses (hmacBase64). Built on HashingContext because the client
-## has no HMAC primitive; PENDING engine verification like every GDScript
-## line in this session (PARTY_MIGRATION §17).
-func hmac_sha256_base64url(key: PackedByteArray, message: String) -> String:
-	var block: int =64
-	var k: PackedByteArray = key.duplicate()
-	if k.size() > block:
-		var ctx := HashingContext.new()
-		ctx.start(HashingContext.HASH_SHA256)
-		ctx.update(k)
-		k = ctx.finish()
-	k.resize(block) # zero-padded
-	var opad: PackedByteArray = k.duplicate()
-	var ipad: PackedByteArray = k.duplicate()
-	for i: int in range(block):
-		opad[i] = opad[i] ^0x5c
-		ipad[i] = ipad[i] ^0x36
-	var inner := HashingContext.new()
-	inner.start(HashingContext.HASH_SHA256)
-	inner.update(ipad)
-	inner.update(message.to_utf8_buffer())
-	var inner_hash: PackedByteArray = inner.finish()
-	var outer := HashingContext.new()
-	outer.start(HashingContext.HASH_SHA256)
-	outer.update(opad)
-	outer.update(inner_hash)
-	return Marshalls.raw_to_base64(outer.finish()).replace("+", "-").replace("/", "_").replace("=", "")
