@@ -51,6 +51,10 @@ type EventBody struct {
 	Yaw        float64
 	MaxHealth  uint16
 	Reason     uint8
+	// Realm rides SPAWN events only (the tickfire codec writes it in
+	// that branch): the verified faction of the spawned body, read by
+	// the client to build SocialTarget (M6-2A §1.6 / M6-2C-05 item17).
+	Realm uint8
 }
 
 // Entity is one replicated body in the zone.
@@ -300,6 +304,7 @@ func spawnBody(e *Entity) EventBody {
 		Tick: e.SpawnTick,
 		X:    e.Char.Pos.X, Y: e.Char.Pos.Y, Z: e.Char.Pos.Z,
 		Yaw: e.Char.Yaw, MaxHealth: uint16(e.MaxHealth),
+		Realm: uint8(e.Side),
 	}
 }
 

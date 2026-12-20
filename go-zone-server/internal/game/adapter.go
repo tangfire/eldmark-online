@@ -260,7 +260,7 @@ func eventFromBody(b EventBody) protocol.Event {
 		DamageType: b.DamageType, HitFlags: b.HitFlags, AttackID: b.AttackID,
 		Killer: b.Killer, Name: b.Name,
 		X: float32(b.X), Y: float32(b.Y), Z: float32(b.Z), Yaw: float32(b.Yaw),
-		MaxHealth: b.MaxHealth, Reason: b.Reason,
+		MaxHealth: b.MaxHealth, Reason: b.Reason, Realm: b.Realm,
 	}
 }
 
