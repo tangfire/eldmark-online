@@ -18,6 +18,8 @@ extends RefCounted
 ## rejoin_zone(client, zone) -> bool                   # ticket only
 ## reconnect_chat(client) -> bool
 ## set_sample(zone, ref, health_q, x) / clear_sample(zone, ref)
+## set_gen(zone, gen)                       # served samples match the
+##                                          # presence instance version
 ## notify_status_ready()                                # real: no-op (the
 ##                                                      # ticker pushes)
 ## cleanup()
@@ -413,6 +415,9 @@ func _seed_zone(carrier: ProbeClient, zone: String) -> Dictionary:
 	var refs: Array = []
 	if zone_members.has(zone):
 		refs = (zone_members[zone] as Array).duplicate()
+	# the endpoint must serve THIS gen: Nakama's Apply gate drops
+	# samples older than the confirmed presence instance
+	backend.set_gen(zone, gen)
 	var input: String = ProbeRpc.presence_sig_input(zone, addr, ts, gen, seq, refs)
 	var sig: String = ProbeRpc.hmac_sha256_base64url(key.to_utf8_buffer(), input)
 	var payload: Dictionary = {

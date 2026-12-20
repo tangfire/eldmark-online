@@ -105,6 +105,9 @@ class FakeBackend:
 		c.chat_open = true
 		return true
 
+	func set_gen(zone: String, zone_gen: int) -> void:
+		pass # the fake pushes frames directly — no Apply gate to feed
+
 	func set_sample(zone: String, ref: String, health_q: int, x: float) -> void:
 		_samples[ref] = {"zone": zone, "health": health_q}
 

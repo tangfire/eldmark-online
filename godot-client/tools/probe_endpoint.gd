@@ -11,6 +11,14 @@ extends RefCounted
 ## never masquerade as a healthy zone.
 
 var zone_id: String = ""
+## Instance version served on every pull — it must equal the gen the
+## probe's presence reports for THIS zone: Nakama's Apply gate drops
+## any payload older than the confirmed instance (M6-2C-05 finding5).
+var gen: int = 1
+## The address Nakama dials to reach us. Loopback by default; a
+## containerized Nakama must advertise the host-gateway name instead —
+## its own127.0.0.1 is the container, not this machine (M6-2C-05 §4).
+var advertise_host: String = "127.0.0.1"
 var server: TCPServer = null
 var port: int = 0
 var samples: Array = []
@@ -25,12 +33,14 @@ var rejects: int = 0
 var _pending: Array = []
 
 
-## Starts listening on an ephemeral loopback port. Returns the
-## "host:port" address, or "" on failure. MUST be called before the
-## pump loop starts — the ticker never gets an un-listening endpoint.
-func start() -> String:
+## Starts listening on an ephemeral port. Returns the ADVERTISED
+## "host:port" address, or "" on failure. bind_host selects the local
+## interface ("0.0.0.0" when a container must reach us); MUST be called
+## before the pump loop starts — the ticker never gets an
+## un-listening endpoint.
+func start(bind_host: String = "127.0.0.1") -> String:
 	server = TCPServer.new()
-	if server.listen(0, "127.0.0.1") != OK:
+	if server.listen(0, bind_host) != OK:
 		server = null
 		return ""
 	port = server.get_local_port()
@@ -38,7 +48,7 @@ func start() -> String:
 
 
 func url() -> String:
-	return "127.0.0.1:%d" % port
+	return "%s:%d" % [advertise_host, port]
 
 
 ## true once the endpoint is listening (start() succeeded).
@@ -137,7 +147,7 @@ func _handle(peer: StreamPeerTCP) -> void:
 		_reject(peer, "bad json body")
 		return
 	pulls += 1
-	var body: String = JSON.stringify({"zone_id": zone_id, "gen": 1,
+	var body: String = JSON.stringify({"zone_id": zone_id, "gen": gen,
 			"ts": int(Time.get_unix_time_from_system()), "samples": samples})
 	var head: String = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" + \
 			"Content-Length: %d\r\nConnection: close\r\n\r\n" % body.to_utf8_buffer().size()

@@ -49,6 +49,7 @@ var _device_a: String = ""
 var _device_b: String = ""
 var _zone_a: String = ""
 var _zone_b: String = ""
+var _query_host: String = "127.0.0.1"
 var _done: bool = false
 var _backend: RealBackend = null
 var _journey: ProbeJourney = null
@@ -63,6 +64,10 @@ class RealBackend:
 	var host: String = "127.0.0.1:8450"
 	## The ZONE_TICKET_KEY: signs the probe zones' heartbeats.
 	var key: String = ""
+	## What the presence reports as query_addr (Nakama's pull target):
+	## "host.docker.internal" when Nakama runs in this round's compose
+	## container — its loopback is the container itself (M6-2C-05 §4).
+	var query_host: String = "127.0.0.1"
 	var errors: PackedStringArray = []
 	var zone_a: String = ""
 	var zone_b: String = ""
@@ -84,8 +89,12 @@ class RealBackend:
 		endpoint_a.zone_id = p_zone_a
 		endpoint_b = ProbeEndpoint.new()
 		endpoint_b.zone_id = p_zone_b
-		var addr_a: String = endpoint_a.start()
-		var addr_b: String = endpoint_b.start()
+		endpoint_a.advertise_host = query_host
+		endpoint_b.advertise_host = query_host
+		# bind every interface: the pull arrives from the compose
+		# network, not from loopback
+		var addr_a: String = endpoint_a.start("0.0.0.0")
+		var addr_b: String = endpoint_b.start("0.0.0.0")
 		return not addr_a.is_empty() and not addr_b.is_empty() \
 				and endpoint_a.is_ready() and endpoint_b.is_ready()
 
@@ -101,6 +110,13 @@ class RealBackend:
 		if endpoint_b != null and endpoint_b.zone_id == zone:
 			return endpoint_b.url()
 		return ""
+
+	## The instance version the presence reports for this zone — the
+	## served samples must carry the same gen or Apply drops them all.
+	func set_gen(zone: String, zone_gen: int) -> void:
+		var ep: ProbeEndpoint = _endpoint(zone)
+		if ep != null:
+			ep.gen = zone_gen
 
 	func set_sample(zone: String, ref: String, health_q: int, x: float) -> void:
 		var ep: ProbeEndpoint = _endpoint(zone)
@@ -340,6 +356,7 @@ func _run() -> void:
 		quit(1)
 		return
 	_backend = RealBackend.new()
+	_backend.query_host = _query_host
 	_backend.host = _host
 	_backend.key = _key
 	_backend.root_child = func(node: Node) -> void: root.add_child(node)
@@ -391,6 +408,8 @@ func _parse_args() -> bool:
 			_zone_a = arg.trim_prefix("--zone-a=")
 		elif arg.begins_with("--zone-b="):
 			_zone_b = arg.trim_prefix("--zone-b=")
+		elif arg.begins_with("--query-host="):
+			_query_host = arg.trim_prefix("--query-host=")
 	for pair: Array in [[_report_path, "--report"], [_run_id, "--run-id"],
 			[_name_a, "--name-a"], [_name_b, "--name-b"],
 			[_device_a, "--device-a"], [_device_b, "--device-b"],
@@ -398,6 +417,7 @@ func _parse_args() -> bool:
 		if str(pair[0]).is_empty():
 			if _backend == null:
 				_backend = RealBackend.new()
+				_backend.query_host = _query_host
 			_backend.errors.append("missing " + str(pair[1]))
 			return false
 	return true

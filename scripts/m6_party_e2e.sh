@@ -400,10 +400,23 @@ PY
 RPC_OUT=$(curl -s -m5 -u "defaulthttpkey:" \
   -X POST "http://127.0.0.1:$M6E2E_HTTP_PORT/v2/rpc/zone_heartbeat" \
   -H 'Content-Type: application/json' -d "$HB_JSON" 2>/dev/null || true)
-case "$RPC_OUT" in
-  *'"ok":true'*) : ;;
-  *) finish FAIL 1 "zone_heartbeat did not answer ok — plugin missing or wrong plugin build: $RPC_OUT" ;;
-esac
+# Nakama wraps RPC output as {"payload":"<json-string>"} (M6-2C-05
+# finding1): unwrap the envelope before looking for ok, or the check
+# only ever sees the wrapper.
+RPC_OK=$(printf '%s' "$RPC_OUT" | python -c "
+import json, sys
+try:
+    r = json.load(sys.stdin)
+    p = r.get('payload', r)
+    if isinstance(p, str):
+        p = json.loads(p)
+    print('ok' if p.get('ok') is True else 'no')
+except Exception:
+    print('no')
+" 2>/dev/null || echo no)
+if [ "$RPC_OK" != "ok" ]; then
+  finish FAIL 1 "zone_heartbeat did not answer ok — plugin missing or wrong plugin build: $RPC_OUT"
+fi
 note "OK   plugin RPC answers (signed heartbeat): $RPC_OUT"
 
 NAKAMA="127.0.0.1:$M6E2E_HTTP_PORT"
@@ -451,6 +464,7 @@ timeout --kill-after=30 "$PROBE_TIMEOUT" "$GODOT" --headless \
   --name-a="A$NAME_SUFFIX" --name-b="B$NAME_SUFFIX" \
   --device-a="m6pa-$RUN_ID" --device-b="m6pb-$RUN_ID" \
   --zone-a=probe_a --zone-b=probe_b \
+  --query-host=host.docker.internal \
   > "$RES/probe.log" 2>&1
 PROBE_RC=$?
 tail -5 "$RES/probe.log" 2>/dev/null | tee -a "$REPORT"
