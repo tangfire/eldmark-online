@@ -53,5 +53,19 @@ zone A/B（vado_gris_a/b）、`go vet`+组队包测试门禁。
 - 每次运行：`test-results/m6-party-e2e/run-<时间戳>/report.txt` +
   probe JSON + 客户端日志；`PARTY_E2E=PASS|FAIL|BLOCKED` 写入 report。
 - `--dry-run`：语法/注册/向量/Go 门禁检查，零进程启动（当前全绿）。
-- 真实模式在 `tools/party_probe.gd`（组队旅程探针）落地前返回
-  `PARTY_E2E=BLOCKED`——**绝不伪造 PASS**。
+- `tools/party_probe.gd`（组队旅程探针）已在 M6-2C-03 落地，按脚本
+  契约记录8 个用例的实际接收方：
+
+  | # | 用例 | 断言要点 |
+  |---|---|---|
+  |1| `bind_both` | 两个真实会话 chat_bind 成功（真实 CharRef，来自 join_zone 票据）|
+  |2| `invite_and_roster` | 邀请→弹窗路径接受（回显 target_ref）→ 双方名册2 人 |
+  |3| `cross_zone_status` | A∈zone-a、B∈zone-b：双方都收到含两区 zone 字段的2Hz 状态帧 |
+  |4| `party_chat_echo` | `/g` 文本只回显给对方 |
+  |5| `reconnect_restore` | B 断线重连 + chat_bind + party_snapshot 恢复2 人名册 |
+  |6| `leave_clears_both_views` | B `/salir` → 自己空名册、A 名册剩1 |
+  |7| `cross_zone_share_reaches_nobody` | 跨区分享：提议零接收者（同区门）|
+  |8| `share_same_zone_progress` | B 回到 A 的区 → 分享提议带 title → 接受 → B 的 `get_quests` 出现该任务 |
+
+- 真实模式的其余 BLOCKED 条件（端口占用、缺依赖、栈/区不健康、
+  探针缺失）照旧——**绝不伪造 PASS**。

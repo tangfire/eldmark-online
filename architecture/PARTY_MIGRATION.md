@@ -812,23 +812,34 @@ leader_changed 指向现队长等）。失败输出 **seed + 步骤 + 完整操�
   快照恢复（推送永不回滚已提交命令）；目录查询失败=整命令拒绝
   （ErrDirectory），绝不读成否定事实。
 
-##17. 待引擎/实机验证清单（T 后更新：本轮仅静态完成）
+##17. 待引擎/实机验证清单（03 后更新：03 轮新增项同样仅静态完成）
 
 - `godot-client`：party_link/party_state JSON 层/HUD 与弹窗路由/
   `/g` 通道、`tests/test_party_link.gd`（金向量回放 + T 新增的空名册
   清除/墙钟邀请用例）、`tools/rate_burst_probe.gd`（含手写 HMAC）、
   **T 修复的五处客户端路径**（快照拉取、ApiRpc 响应解析、邀请墙钟
   剪枝与倒计时、空名册清 id、系统行转发）——**均未经过 Godot 导入
-  与执行**；`tools/party_probe.gd`（组队旅程探针）未写 → e2e 真实模式
-  报 BLOCKED。
-- **未完成功能**：任务分享的**接受弹窗 UI**不存在——分享提议现在以
-  聊天系统行可见（`"X te ofrece la misión Y"`），但尚无接受/拒绝控件
-  （`PartyLink.send_share_response` 已就绪，等 UI 接线）。
-- **文案待定**：Go 模式组队/分享 RPC 的系统行显示服务端英文原文
-  （`"party: target not found or ambiguous"` 等，§16 错误码表）；
-  二进制路径的西班牙语系统行未做码表映射。
+  与执行**。
+- **03 轮新增、同样待引擎实测**：party_state 接收器规则
+  （revision 门/resync/墓碑/邀请退役/空邀请刷新）、`active` 激活门与
+  角色+代次回调隔离、CharRef 皇冠/自己/离线/未知体力/跨区距离
+  （party_frames/party_frame/PartyTracker + NetClient 新存取器）、
+  重名拒绝与 social_menu Go 邀请、`/compartir` 入口与
+  `QuestSharePrompt`（独立 U/O 键）、`tests/test_party_link.gd`
+  （03 新增13 个用例组）、`tests/test_party_hud.gd`（Go 名册帧、
+  重名拒绝、分享弹窗）、`tests/test_social_menu.gd`（Go 邀请路由、
+  按名识别队友）、`tests/test_chat_command_parser.gd`（/compartir）、
+  **`tools/party_probe.gd`（03 已写，双客户端8用例）**——均未经过
+  Godot 导入与执行；e2e 真实模式的其余 BLOCKED 条件见
+  PARTY_ACCEPTANCE §3。
+- **未完成功能**：无（分享接受/拒绝/过期/被替换 UI 已在03 落地；
+  发起入口 `/compartir` 已接线）。
+- **文案待定**：Go 模式组队 RPC 的系统行仍显示服务端英文原文
+  （`"party: target not found or ambiguous"` 等，§16 错误码表；
+  分享错误03 轮已全部西语化）；二进制路径的西班牙语系统行未做
+  码表映射。
 - 实机项：§1 双 Zone 演示、§2 限速探针实跑、聊天 attempt10 图形验收。
-- `-race` 补跑（需 cgo/容器，环境放开后）。
+- `-race` 补跑（需 cgo/gcc——本机无 gcc，未安装任何软件）。
 
 ## 18. 可观测性计数（M6-2C-NIGHT-02 S，故障注入可断言）
 
@@ -880,3 +891,72 @@ vet/静态 grep 验证（GDScript 侧仅静态检查，待引擎执行）。
 `rpcChatProbe` 为有意登记的集成探针、无硬编码假值（血量/耐力默认值
 被 `has_status` 门控）、`MemberReconnected` 不即时推送是**设计**
 （经2Hz状态帧 online 旗标，M 套件覆盖）。
+
+
+## 20. 独立复核修复轮（M6-2C-03）
+
+任务书 `M6-2C-03-INTEGRATION-REVIEW.md`：五组反例
+（`nakama-server/night_review_test.go`，原始红证据
+`test-results/m6-2c-review-e55cfef/run-1797744175707/`）先原样接入
+测试包（提交 34a8ce9，红证据保留），随后逐项修复，断言不删不降：
+
+| 反例 | 根因 | 修复 | 提交 |
+|---|---|---|---|
+| TestNightReviewPrompt | 客户端 respond 不带 target_ref，Manager 要求邀请人匹配 → 双按钮59 | 明确契约：客户端回传 target_ref（缺省时服务端按有效邀请推导、显式矛盾仍59）；共享 JSON `testdata/party_prompt_contract_v1.json` 同时驱动 Go 真处理器测试与 Godot 序列化/旅程测试；卡片仅在服务端确认后按 id 退休 | 7384e84 |
+| TestNightReviewSecondOffline | 每轮固定 requestID + 指纹含代次 → 第二轮被判120s 窗口重放 | 按事件 requestID（代次+时钟瞬间）presence-expiry；到场钩子（首帧入场恢复席位）同规则 | 5cb4854 |
+| TestNightReviewFullRosterDeparture | upsert 直接删除全量名册缺席者，TTL 扫描读不到 → 过期钩子永不触发 | 全量移除与超时统一离场通知（锁外 LIFO 双 defer，应用前核对重入场/已切区/回滚）；299/300s 边界、队长继任、换队、同代次重复断网、晚到回调、短暂缺报自愈、仅聊天 WS 断开保留席位 | 5cb4854 |
+| TestNightReviewOldZoneAfterSwitch | Apply 只在同区比 ts，跨区直接覆盖 | 已确认归属门（DroppedWrongZone）+ 区实例采样序号 Seq（同秒乱序判定）+ 有界缓存4096 逐出 + 异步逐区拉取（慢区不拖其他队、帧间隔与错峰实测）+ StatusGrid 网格 ticker | 22cf8eb |
+| TestNightReviewShareOCC | 可重试 OCC 闭包里做 board.Respond，冲突重放污染已记回答 → 首次与重试都92 | Claim → 纯计算闭包 → 写成功 Confirm / 失败 Release 两阶段（板锁不跨存储 IO）；并发接受/拒绝唯一结果、硬失败后重试、原队解散另组94 | 4f8fdfb |
+
+§3 客户端入口（静态核对项，全部完成）：
+
+- **party_state** JSON 名册/快照接入 Go 参考接收器规则：revision
+  迟到/重排丢弃、同 revision 幂等回声、GAP 不猜 → `resync_requested`
+  （pending 标志一次突发只拉一次快照）、状态帧必须命名已确认
+  party_id、同区名册**不再清空 status seq**、事件复合键去重、邀请 id
+  退役集合（取消/快照丢弃后延迟 create 永不复活）、快照权威替换 +
+  丢失邀请退役 + **空邀请列表刷新 UI**、空名册/解散墓碑（解散硬死、
+  离场软死可重入）、`clear_go_view`/`switch_character_view` 断线与
+  换角清理（只清本链接入的 Go 视图，二进制视图不误伤）。
+- **激活与隔离**：`PartyLink.active` 改为 getter（socket + 已确认
+  角色，chat_bind 成功后才武装）；`_rpc_async` 按角色+代次双隔离；
+  party_hud/邀请弹窗按 link 存在路由（未武装干净拒绝，不误落二进制）。
+- **party_frames/party_frame**：皇冠与自己按 CharRef（net_id 仅二进制
+  路径）、离线变暗+“Desconectado”、未知体力不画条（不伪造0）、
+  跨区/离线样本不产生本地距离（跨区不误判 far）；新增
+  `NetClient.get_party_char_ref/get_zone_id`、PartyTracker 同规则跳过自己。
+- **party_hud 重名**：`_member_refs_by_name` 返回全部匹配，重名
+  踢人/转让拒绝并出西语提示（“Varios miembros se llaman…”），唯一名才解析。
+- **social_menu**：邀请走 Go 链接（有 link 即路由、无 link 回落
+  二进制），`options_for` 增加按名识别 Go 队友（Go 名册无 net_id）。
+- **任务分享**：`/compartir`（Kind.SHARE，help 自动入表）→
+  `send_share_offer("")` —— 服务端缺省推导最旧活跃任务（与
+  target_ref 同款缺省推导契约），无活跃任务西语拒绝（码9）；线格式
+  带 `title`；被替换的提议向旧接收者推 `cancelled(superseded)`（原先
+  静默删除会让提示挂到本地 TTL）；`QuestSharePrompt` 西语文案
+  （“X te ofrece la misión Y”）、独立 U/O 键（与邀请 Y/N 并存不互撞）、
+  墙钟倒计时、确认后才退休、取消/过期隐藏、不抓光标不抢焦点（关窗
+  必然恢复输入）；`questShareErr` 全西语（码不变）。
+  `send_share_offer`/`send_share_response` 均已有真实调用者。
+
+§1 脚本隔离（先于探针）：`scripts/m6_party_e2e.sh` 重写——运行锁
+（pid 戳）、端口占用直接 BLOCKED 绝不杀、只回收本运行创建的容器与
+自己拉起的 zone 子进程、绝不碰卷/共享库/他进程、finish 单一状态行
+（0/1/3）、报告按 run-id 校验结构/用例/接收方（拒过期与零用例）、
+限速探针独立判定；`scripts/m6_party_e2e_doubles_test.sh` 用命令替身
+覆盖14 条路径（占用/缺依赖/缺探针/门禁失败/不健康/探针rc/超时/
+陈旧报告/零用例/失败用例/缺接收方/限速陈旧/快乐路径），**pass=98
+fail=0（两次）**；本轮未启动真实验收。
+
+§4.2 `tools/party_probe.gd`（56bb8de）：按脚本契约实现双真实客户端
+8 用例（bind、invite+双名册、跨区状态帧、队伍聊天回显、重连快照
+恢复、双视图清空、跨区分享零接收者、回同区分享+自身进度），逐用例
+记录实际接收方；自签 chat_presence 指向两个进程内 /party_status 假
+端点（区侧采样器由 Go 测试覆盖，文件头如实注明）。脚本现传 `--key`。
+静态检查通过（括号/缩进/dry-run/替身全绿），引擎运行待验收。
+
+§4.3 验证：nakama `go vet ./...` + `go test ./...`4 包全绿；
+zone `go vet` + `go build ./cmd/go-zone` + `go test ./...`5 包全绿
+（internal/e2e113s）；gofmt 触及文件干净；preflight exit0/0 MISS；
+e2e `--dry-run` 绿；doubles pass=98 fail=0；**race 阻塞**（-race 需
+cgo，本机无 gcc，按约束未安装任何软件）。
