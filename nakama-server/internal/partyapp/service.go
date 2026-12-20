@@ -389,9 +389,13 @@ func (s *Service) Respond(a Actor, inviter party.CharRef, inviteID party.InviteI
 	if err := s.guard(a); err != nil {
 		return party.Result{}, err
 	}
-	iRealm, iExists, err := s.dir.Realm(inviter)
-	if err != nil {
-		return party.Result{}, s.refuse(ErrDirectory)
+	// Prompt contract (M6-2C-03 §2.1): a response MAY omit the inviter
+	// — it is derived from the invitation itself (which must be
+	// addressed to THIS character). An EXPLICIT target_ref still wins
+	// and is validated: a contradiction is refused by the core as
+	// ErrNoInvitation (the negative case).
+	if inviter == "" {
+		inviter, _ = s.mgr.InviteInviter(a.Ref, inviteID)
 	}
 	aRealm, aExists, err := s.dir.Realm(a.Ref)
 	if err != nil {
@@ -400,28 +404,39 @@ func (s *Service) Respond(a Actor, inviter party.CharRef, inviteID party.InviteI
 	if !aExists {
 		return party.Result{}, s.refuse(ErrNotOwned)
 	}
-	inviterInWorld, err := s.dir.InWorld(inviter)
-	if err != nil {
-		return party.Result{}, s.refuse(ErrDirectory)
-	}
-	actorBlocks, err := s.dir.Blocks(a.Ref, inviter)
-	if err != nil {
-		return party.Result{}, s.refuse(ErrDirectory)
-	}
-	inviterBlocks, err := s.dir.Blocks(inviter, a.Ref)
-	if err != nil {
-		return party.Result{}, s.refuse(ErrDirectory)
+	// Facts are resolved only when the inviter is known; a failed
+	// derivation means "no such invitation for this actor" and the
+	// core answers ErrNoInvitation without consulting them (an empty
+	// inviter must never be looked up as a world fact).
+	var f party.RespondFacts
+	if inviter != "" {
+		iRealm, iExists, err := s.dir.Realm(inviter)
+		if err != nil {
+			return party.Result{}, s.refuse(ErrDirectory)
+		}
+		inviterInWorld, err := s.dir.InWorld(inviter)
+		if err != nil {
+			return party.Result{}, s.refuse(ErrDirectory)
+		}
+		actorBlocks, err := s.dir.Blocks(a.Ref, inviter)
+		if err != nil {
+			return party.Result{}, s.refuse(ErrDirectory)
+		}
+		inviterBlocks, err := s.dir.Blocks(inviter, a.Ref)
+		if err != nil {
+			return party.Result{}, s.refuse(ErrDirectory)
+		}
+		f = party.RespondFacts{
+			InviterExists:      iExists,
+			InviterInWorld:     iExists && inviterInWorld,
+			ActorRealm:         aRealm,
+			InviterRealm:       iRealm,
+			ActorBlocksInviter: actorBlocks,
+			InviterBlocksActor: inviterBlocks,
+		}
 	}
 	if err := s.recheckGen(a); err != nil {
 		return party.Result{}, err // the session switched during the lookup
-	}
-	f := party.RespondFacts{
-		InviterExists:      iExists,
-		InviterInWorld:     iExists && inviterInWorld,
-		ActorRealm:         aRealm,
-		InviterRealm:       iRealm,
-		ActorBlocksInviter: actorBlocks,
-		InviterBlocksActor: inviterBlocks,
 	}
 	res := s.mgr.Respond(a.Ref, inviter, inviteID, accept, f, requestID)
 	s.deliver(a, res)

@@ -35,6 +35,11 @@ var _socket: NakamaSocket = null
 var _generation: int = 0
 var _party_state: PartyState = null
 var _actor_ref: String = ""
+## The invitation id of the in-flight party_respond (M6-2C-03 §2.1):
+## the card is retired only when the SERVER confirms this answer, and
+## only if it is still the current invitation — a late answer can never
+## delete a newer card.
+var _pending_respond: String = ""
 
 
 ## Arms the link on the chat socket (the SAME socket instance [ChatLink]
@@ -55,6 +60,7 @@ func reset() -> void:
 	_socket = null
 	_generation = 0
 	_actor_ref = ""
+	_pending_respond = ""
 	active = false
 
 
@@ -72,14 +78,38 @@ func send_invitation(target_ref: String, target_name: String, request_id: String
 	return _rpc("party_invite", payload)
 
 
-## Accepts (param accept) the invitation [param invite_id] — the id the
-## prompt displayed, never "whatever the sender last sent".
-func send_response(invite_id: String, accept: bool, request_id: String) -> bool:
-	return _rpc("party_respond", {
+## Accepts or declines the invitation [param invite_id] — the id the
+## prompt displayed, never "whatever the sender last sent" — echoing the
+## inviter [param target_ref] from the card (omitted when unknown: the
+## server then derives it from the invitation itself, while an EXPLICIT
+## contradiction is refused — M6-2C-03 §2.1). Returns true when the
+## request went out; the card is retired only on the server's confirmed
+## answer ([method response_payload] pins the exact body).
+func send_response(invite_id: String, accept: bool, request_id: String,
+		target_ref: String = "") -> bool:
+	_pending_respond = invite_id
+	if not _rpc("party_respond",
+			response_payload(_actor_ref, invite_id, target_ref, accept, request_id)):
+		_pending_respond = ""
+		return false
+	return true
+
+
+## The exact party_respond request body — the shared contract
+## testdata/party_prompt_contract_v1.json drives both this builder's
+## consumers (the Godot contract test) and the real server handler (the
+## Go contract test), so the two sides can never drift apart.
+static func response_payload(actor_ref: String, invite_id: String,
+		target_ref: String, accept: bool, request_id: String) -> Dictionary:
+	var payload := {
+		"actor_ref": actor_ref,
 		"invite_id": invite_id,
 		"accept": accept,
 		"request_id": request_id,
-	})
+	}
+	if not target_ref.is_empty():
+		payload["target_ref"] = target_ref
+	return payload
 
 
 ## Leaves the party, bound to the party id the client is showing (a late
@@ -186,7 +216,7 @@ func _rpc_async(rpc: String, body: String, my_generation: int) -> void:
 	if my_generation != _generation:
 		return # a newer session took over: the late answer is dropped
 	if res == null:
-		command_failed.emit(rpc, -1, "no answer")
+		_failed(rpc, -1, "no answer")
 		return
 	# The socket addon answers with an ApiRpc object: failures carry the
 	# server's runtime.Error code in status_code (there is NO "code"
@@ -197,13 +227,13 @@ func _rpc_async(rpc: String, body: String, my_generation: int) -> void:
 		var code := -1
 		if "status_code" in exc:
 			code = int(exc.status_code)
-		command_failed.emit(rpc, code, str(exc.message))
+		_failed(rpc, code, str(exc.message))
 		return
 	var parsed: Variant = null
 	if "payload" in res:
 		parsed = JSON.parse_string(str(res.payload))
 	if typeof(parsed) != TYPE_DICTIONARY:
-		command_failed.emit(rpc, -1, "unreadable answer")
+		_failed(rpc, -1, "unreadable answer")
 		return
 	var answered: Dictionary = parsed
 	# party_snapshot answers with the WIRE MESSAGE itself (§16): reduce
@@ -214,7 +244,28 @@ func _rpc_async(rpc: String, body: String, my_generation: int) -> void:
 		command_ok.emit(rpc, answered)
 		return
 	if answered.get("ok", false):
+		# A CONFIRMED respond retires the card it was sent for — by id,
+		# so a late answer can never delete a newer invitation; a
+		# temporary failure keeps the card (retryable), an unknown-state
+		# failure recovers through the authoritative snapshot (§2.1).
+		if rpc == "party_respond" and not _pending_respond.is_empty():
+			if _party_state != null:
+				_party_state.cancel_invitation_json(
+					{"invite_id": _pending_respond, "reason": "answered"})
+			_pending_respond = ""
 		command_ok.emit(rpc, answered)
-	else:
-		command_failed.emit(rpc, int(answered.get("code", -1)),
-			str(answered.get("error", "")))
+		return
+	_failed(rpc, int(answered.get("code", -1)),
+		str(answered.get("error", "")))
+
+
+## One failure path: a party_respond whose outcome is unknown (no answer,
+## unreadable payload) must not leave the prompt guessing — drop the
+## pending id and pull the authoritative snapshot; a server refusal
+## keeps the card so the player can simply try again.
+func _failed(rpc: String, code: int, message: String) -> void:
+	if rpc == "party_respond":
+		_pending_respond = ""
+		if code == -1:
+			request_snapshot()
+	command_failed.emit(rpc, code, message)

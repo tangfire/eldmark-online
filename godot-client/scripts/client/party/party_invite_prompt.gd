@@ -109,8 +109,8 @@ func bind(party: PartyState, client: NetClient, camera_rig: CameraRig = null, al
 
 
 ## Responds to the invitation being shown: accepts or declines it. Returns false if there is none or if the
-## response did not go out, and then the invitation stays; if it goes out, it is removed by
-## [method NetClient.send_party_response].
+## response did not go out, and then the invitation stays; the Go-mode card is removed when the server
+## CONFIRMS the answer (never on send alone), the binary path removes it on send as before.
 func respond(accept: bool) -> bool:
 	var invitation: PartyState.Invitation = _party.get_current_invitation() if _party != null else null
 	if invitation == null or not is_instance_valid(_client):
@@ -120,8 +120,12 @@ func respond(accept: bool) -> bool:
 	if not invitation.invite_id.is_empty():
 		var link: PartyLink = _client.get_party_link()
 		if link != null and link.active:
+			# echo the card's inviter (target_ref): the server validates
+			# it — or derives it when absent — and the card retires only
+			# on the CONFIRMED answer (M6-2C-03 §2.1)
 			return link.send_response(invitation.invite_id, accept,
-					"prompt-%d-%d" % [Time.get_ticks_msec(), randi()])
+					"prompt-%d-%d" % [Time.get_ticks_msec(), randi()],
+					invitation.from_ref)
 	return _client.send_party_response(invitation.inviter, accept)
 
 

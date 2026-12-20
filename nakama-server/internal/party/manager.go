@@ -270,6 +270,22 @@ func (m *Manager) findInvite(inviter, target CharRef) *invite {
 // the invitation it acts on (M6-2C1A B): the id, not the pair, identifies
 // which invitation a click belongs to, so a delayed accept/decline can
 // never touch a replacement created after the original expired.
+// InviteInviter reports WHO invited invitee under this invitation id —
+// the server-side derivation for a response that omits target_ref
+// (M6-2C-03 §2.1). Only an invitation actually addressed to invitee
+// (and not hidden by a block) derives; anything else is "not found" so
+// the caller falls through to the core's canonical ErrNoInvitation.
+// Read-only: the lock is held only for the lookup.
+func (m *Manager) InviteInviter(invitee CharRef, inviteID InviteID) (CharRef, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	inv := m.findInviteByID(inviteID)
+	if inv == nil || inv.target != invitee || inv.hidden {
+		return "", false
+	}
+	return inv.inviter, true
+}
+
 func (m *Manager) findInviteByID(id InviteID) *invite {
 	if id == 0 {
 		return nil

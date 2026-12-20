@@ -1,0 +1,81 @@
+{
+  "version": 1,
+  "description": "Shared prompt contract M6-2C-03 §2.1: the exact party_respond requests PartyLink serializes (field set, names and value mapping) plus the wire messages a reconnect/revocation delivers. The Godot test builds the requests with PartyLink.response_payload from a fixture card and must match them; the Go test substitutes the run-specific actor_ref/target_ref/invite_id (server-issued) and drives the real handler with these bytes. Wire cases are self-contained inputs for the client reducer and the Go Receiver.",
+  "cases": [
+    {
+      "label": "received_invite",
+      "kind": "wire",
+      "payload": "{\"type\":\"party_invitation\",\"invite_id\":\"9\",\"from\":\"cr_carol\",\"from_name\":\"Carol\",\"ttl_seconds\":60}"
+    },
+    {
+      "label": "snapshot_restore",
+      "kind": "wire",
+      "payload": "{\"type\":\"party_snapshot\",\"party_id\":\"0\",\"revision\":\"0\",\"leader\":\"\",\"members\":[],\"invites\":[{\"type\":\"party_invitation\",\"invite_id\":\"9\",\"from\":\"cr_carol\",\"from_name\":\"Carol\",\"ttl_seconds\":60}],\"status_seq\":\"0\",\"status\":[]}"
+    },
+    {
+      "label": "revoked_invite",
+      "kind": "wire",
+      "payload": "{\"type\":\"party_invitation_cancelled\",\"invite_id\":\"9\",\"reason\":\"expired\"}"
+    },
+    {
+      "label": "accept_request",
+      "kind": "request",
+      "rpc": "party_respond",
+      "expect_code": 0,
+      "substitute": [
+        "actor_ref",
+        "target_ref",
+        "invite_id"
+      ],
+      "payload": "{\"actor_ref\":\"cr_bob\",\"invite_id\":\"9\",\"accept\":true,\"request_id\":\"prompt-1001-1\",\"target_ref\":\"cr_carol\"}"
+    },
+    {
+      "label": "decline_request",
+      "kind": "request",
+      "rpc": "party_respond",
+      "expect_code": 0,
+      "substitute": [
+        "actor_ref",
+        "target_ref",
+        "invite_id"
+      ],
+      "payload": "{\"actor_ref\":\"cr_bob\",\"invite_id\":\"9\",\"accept\":false,\"request_id\":\"prompt-1001-2\",\"target_ref\":\"cr_carol\"}"
+    },
+    {
+      "label": "duplicate_click_request",
+      "kind": "request",
+      "rpc": "party_respond",
+      "expect_code": 59,
+      "substitute": [
+        "actor_ref",
+        "target_ref",
+        "invite_id"
+      ],
+      "payload": "{\"actor_ref\":\"cr_bob\",\"invite_id\":\"9\",\"accept\":true,\"request_id\":\"prompt-1001-3\",\"target_ref\":\"cr_carol\"}"
+    },
+    {
+      "label": "late_reply_request",
+      "kind": "request",
+      "rpc": "party_respond",
+      "expect_code": 59,
+      "substitute": [
+        "actor_ref",
+        "target_ref",
+        "invite_id"
+      ],
+      "payload": "{\"actor_ref\":\"cr_bob\",\"invite_id\":\"9\",\"accept\":true,\"request_id\":\"prompt-1001-4\",\"target_ref\":\"cr_carol\"}"
+    },
+    {
+      "label": "contradiction_request",
+      "kind": "request",
+      "rpc": "party_respond",
+      "expect_code": 59,
+      "substitute": [
+        "actor_ref",
+        "invite_id"
+      ],
+      "note": "target_ref deliberately names a different inviter: an explicit contradiction is refused (the server derives only when the field is absent)",
+      "payload": "{\"actor_ref\":\"cr_bob\",\"invite_id\":\"9\",\"accept\":true,\"request_id\":\"prompt-1001-5\",\"target_ref\":\"cr_dave\"}"
+    }
+  ]
+}

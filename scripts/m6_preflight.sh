@@ -38,6 +38,31 @@ echo "-- shared testdata paths (must resolve FROM the package dirs) --"
 [ -f "$ROOT/testdata/kill_rewards_v1.json" ] && ok "testdata/kill_rewards_v1.json" || miss_ "kill vector"
 [ -f "$ROOT/testdata/party_status_v1.json" ] && ok "testdata/party_status_v1.json" || miss_ "status vector"
 [ -f "$ROOT/nakama-server/internal/partywire/testdata/party_wire_v1.json" ] && ok "partywire golden" || miss_ "partywire golden"
+
+# M6-2C-03 §3: read the vectors through the CLIENT's own relative paths
+# (the constants in the Godot test) and verify the labels both suites
+# depend on — a path or label drift breaks here, not at engine runtime.
+echo "-- client parse paths + labels (as the Godot test resolves them) --"
+client_golden="$(sed -n 's/.*const WIRE_GOLDEN: String = "\(.*\)".*/\1/p' "$ROOT/godot-client/tests/test_party_link.gd" 2>/dev/null | head -1)"
+if [ -n "${client_golden:-}" ] && [ -f "$ROOT/godot-client/$client_golden" ]; then
+  ok "wire golden via client path ($client_golden)"
+  for label in invitation invitation_cancelled roster_5 status_5 snapshot_2; do
+    grep -q "\"label\": \"$label\"" "$ROOT/godot-client/$client_golden" \
+      && ok "wire label $label" || miss_ "wire label $label"
+  done
+else
+  miss_ "wire golden via client path (WIRE_GOLDEN=$client_golden)"
+fi
+client_contract="$(sed -n 's/.*const PROMPT_CONTRACT: String = "\(.*\)".*/\1/p' "$ROOT/godot-client/tests/test_party_link.gd" 2>/dev/null | head -1)"
+if [ -n "${client_contract:-}" ] && [ -f "$ROOT/godot-client/$client_contract" ]; then
+  ok "prompt contract via client path ($client_contract)"
+  for label in received_invite snapshot_restore revoked_invite accept_request decline_request duplicate_click_request late_reply_request contradiction_request; do
+    grep -q "\"label\": \"$label\"" "$ROOT/godot-client/$client_contract" \
+      && ok "contract label $label" || miss_ "contract label $label"
+  done
+else
+  miss_ "prompt contract via client path (PROMPT_CONTRACT=$client_contract)"
+fi
 # the tests reach ../../testdata (zone) and ../testdata (nakama): verify
 # the ACTUAL relative hops, not just the file's existence
 [ -f "$ROOT/go-zone-server/internal/game/../../../testdata/kill_rewards_v1.json" ] \

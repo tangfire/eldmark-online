@@ -10,7 +10,11 @@ extends TestCase
 ## res://tests/run_tests.gd -- --filter=party_link`, NOT yet executed
 ## (no engine run in this session — see PARTY_MIGRATION §17).
 
-const WIRE_GOLDEN: String = "../testdata/party_wire_v1.json"
+const WIRE_GOLDEN: String = "../nakama-server/internal/partywire/testdata/party_wire_v1.json"
+## The shared prompt contract (M6-2C-03 §2.1): consumed by THIS test
+## (client serialization + reducer journey) and by the Go contract test
+## (real handler with the same bytes).
+const PROMPT_CONTRACT: String = "../testdata/party_prompt_contract_v1.json"
 
 
 func _golden_cases() -> Array:
@@ -38,19 +42,35 @@ func test_golden_roster_and_status_reducers() -> void:
 				assert_eq(state.get_member_count(), 5, "five members from the golden roster")
 				assert_eq(state.leader_ref, "cr_carol", "the golden leader is carried by ref")
 				assert_true(state.is_leader_ref("cr_carol"), "leader query by ref")
-				assert_true(state.has_member("cr_eve") or state.get_member_by_ref("cr_eve") != null,
+				# string identity goes through get_member_by_ref —
+				# has_member takes int net_ids (M6-2C-03 §3)
+				assert_true(state.get_member_by_ref("cr_eve") != null,
 						"members are keyed by CharRef, not net_id")
+				var dan_roster: PartyState.Member = state.get_member_by_ref("cr_dan")
+				assert_true(dan_roster != null and not dan_roster.online,
+						"Dan is the offline member of the roster")
 			"status_5":
 				state.apply_status_json(_msg(str(case.get("wire", ""))))
+				# per-column and per-member assertions — the vector's
+				# health_q and stamina are different columns and Bob/Dan
+				# are different members (M6-2C-03 §3)
 				var alice: PartyState.Member = state.get_member_by_ref("cr_alice")
 				assert_true(alice != null, "status applies to the roster member")
-				assert_eq(alice.health_q, 200, "health mapping from the golden")
+				assert_eq(alice.health_q, 255, "Alice health_q column of the vector")
+				assert_eq(alice.stamina_q, 200, "Alice stamina column of the vector")
 				assert_true(alice.stamina_known, "the golden carries a real stamina value")
+				assert_eq(alice.status, 3, "Alice status bitmask of the vector")
+				assert_eq(alice.zone, "inst-1", "Alice zone of the vector")
+				var bob: PartyState.Member = state.get_member_by_ref("cr_bob")
+				assert_true(bob != null and bob.online and not bob.stale,
+						"Bob is online on another instance, fresh")
+				assert_eq(bob.health_q, 180, "Bob health_q column of the vector")
+				assert_true(not bob.stamina_known, "Bob stamina is explicit unknown (null)")
+				var dan: PartyState.Member = state.get_member_by_ref("cr_dan")
+				assert_true(dan != null and not dan.online and dan.stale,
+						"Dan is the offline and stale member")
+				assert_eq(dan.health_q, 0, "Dan is dead in the vector")
 	assert_true(applied, "the golden roster case was present")
-	var bob: PartyState.Member = state.get_member_by_ref("cr_bob")
-	if bob != null:
-		assert_true(bob.stale, "the offline member is marked stale")
-		assert_true(not bob.online, "the offline member is not online")
 
 
 func test_golden_snapshot_replaces_state() -> void:
@@ -192,3 +212,73 @@ func test_go_invitation_survives_the_tick_pruner() -> void:
 	assert_eq(state.prune_expired_wall(Time.get_ticks_msec() + 61000), 1,
 			"the wall pruner retires it past the deadline")
 	assert_eq(state.get_invitations().size(), 0, "it is gone")
+
+
+func _contract_doc() -> Dictionary:
+	var path: String = ProjectSettings.globalize_path("res://") + PROMPT_CONTRACT
+	assert_true(FileAccess.file_exists(path), "the shared prompt contract exists at " + path)
+	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(path))
+	assert_true(parsed is Dictionary, "the contract is a JSON object")
+	return parsed if parsed is Dictionary else {}
+
+
+func _contract_case(label: String) -> Dictionary:
+	for case: Dictionary in _contract_doc().get("cases", []):
+		if str(case.get("label", "")) == label:
+			return case
+	assert_true(false, "contract case missing: " + label)
+	return {}
+
+
+## Structural equality of two flat JSON objects (the request bodies are
+## flat: strings, bools).
+func _dict_eq(a: Dictionary, b: Dictionary) -> bool:
+	if a.size() != b.size():
+		return false
+	for key: Variant in a:
+		if not b.has(key) or b[key] != a[key]:
+			return false
+	return true
+
+
+## The exact request bodies PartyLink serializes must equal the shared
+## contract — the same JSON the Go test feeds to the real handler
+## (M6-2C-03 §2.1). Built with the SAME production builder.
+func test_prompt_contract_client_serialization() -> void:
+	var accept_body: Dictionary = PartyLink.response_payload(
+			"cr_bob", "9", "cr_carol", true, "prompt-1001-1")
+	assert_true(_dict_eq(accept_body,
+			_msg(str(_contract_case("accept_request").get("payload", "")))),
+			"the accept request matches the shared contract")
+	var decline_body: Dictionary = PartyLink.response_payload(
+			"cr_bob", "9", "cr_carol", false, "prompt-1001-2")
+	assert_true(_dict_eq(decline_body,
+			_msg(str(_contract_case("decline_request").get("payload", "")))),
+			"the decline request matches the shared contract")
+	var contra_body: Dictionary = PartyLink.response_payload(
+			"cr_bob", "9", "cr_dave", true, "prompt-1001-5")
+	assert_true(_dict_eq(contra_body,
+			_msg(str(_contract_case("contradiction_request").get("payload", "")))),
+			"a contradictory target_ref is part of the contract (server refuses it)")
+	# an unknown inviter omits target_ref entirely — the server derives it
+	var bare: Dictionary = PartyLink.response_payload("cr_bob", "9", "", true, "prompt-1001-6")
+	assert_true(not bare.has("target_ref"), "an absent inviter omits target_ref")
+
+
+## The reducer journey over the contract's wire cases: the received
+## invitation lands, a reconnect snapshot restores it, the revocation
+## retires it — the client half of the prompt lifecycle.
+func test_prompt_contract_wire_journey() -> void:
+	var state: PartyState = PartyState.new()
+	var received := _msg(str(_contract_case("received_invite").get("payload", "")))
+	state.apply_invitation_json(received)
+	assert_true(state.get_invitation_by_id("9") != null, "the received card is stored")
+
+	var snapshot := _msg(str(_contract_case("snapshot_restore").get("payload", "")))
+	state.apply_snapshot_json(snapshot)
+	assert_true(state.get_invitation_by_id("9") != null,
+			"the reconnect snapshot restores the pending card")
+
+	var revoked := _msg(str(_contract_case("revoked_invite").get("payload", "")))
+	state.cancel_invitation_json(revoked)
+	assert_true(state.get_invitations().is_empty(), "the revocation retires the card")
