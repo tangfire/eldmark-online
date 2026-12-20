@@ -178,6 +178,13 @@ var menu_probe: bool = false
 ## enemy refusal, block/unblock, accept/remove) and writes its own report
 ## to --e2e-report. No E2E driver runs ([member e2e_role] stays empty).
 var social_probe: bool = false
+## M6-2C-05 §4 graphical party journey: run the PartyLiveProbe with this
+## role ([code]inviter[/code], [code]invitee[/code],
+## [code]invitee-rejoin[/code], [code]third[/code] or
+## [code]samedup[/code]) — the party lifecycle driven with input events on
+## real windows, writing its own report to [member e2e_report]. No E2E
+## driver runs ([member e2e_role] stays empty).
+var party_live_role: String = ""
 ## Email the bot logs in with ([code]--login=<email>[/code]).
 var login: String = ""
 ## File with the bot's password ([code]--password-file=<path>[/code]): never on the command line.
@@ -298,6 +305,8 @@ static func from_args(args: PackedStringArray, exported: bool = false) -> Client
 		config.menu_probe = true
 	if args.has("--social-probe"):
 		config.social_probe = true
+	# M6-2C-05 §4: --party-live=<role> runs the graphical party probe.
+	config.party_live_role = _string_option(args, "--party-live=").to_lower()
 	if not config.nakama_address.is_empty():
 		config.use_go_zone = true
 		config.auto_enter = true

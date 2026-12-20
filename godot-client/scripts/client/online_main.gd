@@ -476,6 +476,15 @@ func _begin_session() -> void:
 		driver.name = "E2EDriver"
 		add_child(driver)
 		driver.begin(config, self)
+	# M6-2C-05 §4 graphical party journey: the party lifecycle driven with
+	# input events on real windows (its own report, never the E2E driver).
+	# A separate flag, checked BEFORE the social/menu probe chain.
+	if config != null and not config.party_live_role.is_empty() \
+			and not _is_bot() and get_node_or_null("PartyLiveProbe") == null:
+		var party_live := PartyLiveProbe.new()
+		party_live.name = "PartyLiveProbe"
+		add_child(party_live)
+		party_live.begin(config, self)
 	# M6-2A Phase3 social probe: the friends & blocks window driven with
 	# input events (Esc → Friends → …), never the E2E driver. Takes
 	# precedence over the zone-switch probe when both flags are set.
