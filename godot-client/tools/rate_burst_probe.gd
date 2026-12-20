@@ -1,32 +1,38 @@
 extends SceneTree
-## M6-2C-NIGHT-02 Q — independent bound-WebSocket rate-burst probe for
-## the chat attempt10 acceptance (PREPARED, not executed tonight: needs a
-## live Nakama; run from scripts/m6_party_e2e.sh real mode or manually):
+## M6-2C-NIGHT-02 Q / M6-2C-05 §6 — independent bound-WebSocket
+## rate-burst probe for the chat attempt10 acceptance, judged
+## SEPARATELY from the graphical chat input chain:
 ##
 ##   godot --headless --path godot-client -s res://tools/rate_burst_probe.gd -- \
-##     --host=127.0.0.1:8450 --key=<ZONE_TICKET_KEY> --report=/abs/path/rate.json \
-##     --run-id=<run id>   (echoed into the report so the e2e validator
-##                         can reject a stale file from an earlier run)
+##     --host=127.0.0.1:8450 --key=<ZONE_TICKET_KEY> --report=/abs/rate.json \
+##     --run-id=<run id>
 ##
-## What it pins (the STABLE rate acceptance, independent of any frame
-## rate — typing speed must not decide the verdict):
-##   1. self-seeds the zone presence (HMAC chat_presence) and binds the
-##      socket via chat_bind, so chat_send's admission is real;
-##   2. fires a rapid burst of8 unique lines, recording the SEND time and
-##      the answer (code+message) of each;
-##   3. reports admitted / rate-refused (code8 + the Spanish warning) /
-##      other-refused counts and the inter-send spans, so a reviewer can
-##      verify the bucket math (burst5,1/s) against arrivals — "8
-##      messages spanning >3 s" is EXPECTED to refill and is not by
-##      itself a counter-example; the report makes the math auditable.
+## What it pins (the STABLE rate acceptance — typing speed must never
+## decide the verdict):
+##   1. a REAL character: device auth → probe-owned zone registered →
+##      join_zone issues the ticket (the CharRef comes from its claims —
+##      chat_bind consults the character archive, a fabricated ref is
+##      refused) → self-signed presence → chat_bind;
+##   2. a rapid burst of unique lines recording SEND time and the
+##      answer (status_code + message) of each;
+##   3. an actual rate refusal (code8) AND a send AFTER the refusal
+##      that SUCCEEDS — recovery with its timestamps, not just totals;
+##   4. message ids: every admitted line arrives back (echo) exactly
+##      once, no refused line is ever delivered.
 
-const BURST: int =8
+const TOPIC: String = "eldmark"
+const BURST: int = 8
+const RECOVERY_WAIT_S: float = 3.5
+const ECHO_WAIT_S: float = 4.0
+const WATCHDOG_S: float = 90.0
 
 var _failures: PackedStringArray = []
 var _sends: Array = []
+var _received: Array = []
 var _report_path: String = ""
 var _key: String = ""
 var _run_id: String = ""
+var _ref: String = ""
 var _done: bool = false
 
 
@@ -36,10 +42,10 @@ func _init() -> void:
 
 
 func _watchdog() -> void:
-	await create_timer(60.0).timeout
+	await create_timer(WATCHDOG_S).timeout
 	if _done:
 		return
-	_failures.append("watchdog: probe timed out after60s")
+	_failures.append("watchdog: probe timed out after %ds" % int(WATCHDOG_S))
 	_write_report()
 	quit(1)
 
@@ -73,67 +79,155 @@ func _run() -> void:
 	if session == null or session.is_exception():
 		_fail("device auth: %s" % (str(session.get_exception()) if session != null else "null"))
 		return
+
+	#1. a REAL character (M6-2C-05 §6): register the probe's own zone,
+	#    then join_zone — the ticket's claims carry the CharRef that
+	#    exists in the character archive (chat_bind looks it up; a
+	#    fabricated ref is refused).
+	var zone_id: String = "probe_zone"
+	var hb: Dictionary = await ProbeZoneReg.beat(client, session, zone_id,
+			"127.0.0.1", 0, _key)
+	if not bool(hb.get("ok", false)):
+		_fail("zone_heartbeat: %s" % str(hb.get("error", hb)))
+		return
+	var join = await client.rpc_async(session, "join_zone", JSON.stringify({
+		"character_id": "char-" + device_id.replace("-", ""),
+		"character_name": "Rateprobe",
+		"realm": 1,
+		"zone_id": zone_id,
+	}))
+	if join == null or (join is NakamaAsyncResult and join.is_exception()):
+		_fail("join_zone: %s" % (str(join.get_exception()) if join != null else "null"))
+		return
+	var claims: Variant = ProbeRpc.payload_of(join)
+	var ticket: String = ""
+	if claims is Dictionary:
+		ticket = str((claims as Dictionary).get("ticket", ""))
+	_ref = OnlineMain.char_ref_from_ticket(ticket.to_utf8_buffer())
+	if _ref.is_empty():
+		_fail("ticket carries no char_ref")
+		return
+
 	var socket: NakamaSocket = node.create_socket_from(client)
 	socket.received_stream_state.connect(_on_stream_state)
 	var conn = await socket.connect_async(session, false, 3)
-	if conn == null or conn.is_exception():
+	if conn == null or (conn is NakamaAsyncResult and conn.is_exception()):
 		_fail("socket connect: %s" % (str(conn.get_exception()) if conn != null else "null"))
 		return
+	# join the chat stream so the ECHOES can be verified (message ids)
+	var joined = await socket.join_chat_async(TOPIC,
+			NakamaRTMessage.ChannelJoin.ChannelType.Room, false, false)
+	if joined == null or (joined is NakamaAsyncResult and joined.is_exception()):
+		_fail("join_chat: %s" % (str(joined.get_exception()) if joined != null else "null"))
+		return
 
-	#1. seed OUR presence (the zone normally does this; the probe signs
-	# the same HMAC itself so it can run without a zone process — the
-	# canonical input mirrors go-zone's PresenceSigInput byte for byte).
-	var ref: String = "cr_" + device_id.substr(0, 12).to_upper()
+	#2. seed OUR presence (self-signed HMAC — the zone normally does
+	#    this; the canonical input mirrors Go byte for byte). The gen is
+	#    wall-clock seconds: a fresh run is a fresh instance.
 	var ts: int = int(Time.get_unix_time_from_system())
-	var gen: int = int(Time.get_ticks_msec())
-	# the shared canonical input (all refs sorted, comma-joined — one
-	# ref here, byte-identical to Go's SignChatPresence)
-	var sig_input: String = ProbeRpc.presence_sig_input("probe_zone",
-			"127.0.0.1:1", ts, gen, 1, [ref])
-	# the shared helper the probe-journey tests execute (M6-2C-04 E):
-	# one HMAC implementation for both probes, byte-identical to Go
+	var gen: int = ts
+	var sig_input: String = ProbeRpc.presence_sig_input(zone_id,
+			"127.0.0.1:1", ts, gen, 1, [_ref])
 	var sig: String = ProbeRpc.hmac_sha256_base64url(_key.to_utf8_buffer(), sig_input)
 	var pres_payload := JSON.stringify({
-		"zone_id": "probe_zone", "query_addr": "127.0.0.1:1",
-		"char_refs": [ref], "ts": ts,
+		"zone_id": zone_id, "query_addr": "127.0.0.1:1",
+		"char_refs": [_ref], "ts": ts,
 		"gen": gen, "seq": 1, "sig": sig,
 	})
 	var pres_res = await socket.rpc_async("chat_presence", pres_payload)
-	if pres_res == null or pres_res.is_exception():
+	if pres_res == null or (pres_res is NakamaAsyncResult and pres_res.is_exception()):
 		_fail("chat_presence: %s" % (str(pres_res.get_exception()) if pres_res != null else "null"))
 		return
 
-	#2. bind this socket to the character (the chat_send admission).
+	#3. bind this socket to the character (the chat_send admission).
 	var bind_res = await socket.rpc_async("chat_bind",
-			JSON.stringify({"char_ref": ref, "zone_id": "probe_zone"}))
-	if bind_res == null or bind_res.is_exception():
+			JSON.stringify({"char_ref": _ref, "zone_id": zone_id}))
+	if bind_res == null or (bind_res is NakamaAsyncResult and bind_res.is_exception()):
 		_fail("chat_bind: %s" % (str(bind_res.get_exception()) if bind_res != null else "null"))
 		return
 
-	#3. the burst: unique texts, back to back, every answer recorded.
+	#4. the burst: unique texts, back to back, every answer recorded.
 	var base_ms: int = Time.get_ticks_msec()
 	for i: int in range(BURST):
-		var sent_ms: int = Time.get_ticks_msec() - base_ms
-		var payload := JSON.stringify({
-			"actor_ref": ref,
-			# the SERVER's exact constant: chat_send.go chatChannelZone=1
-			# (ChatChannel.Id.ZONE) — the talk bucket the burst measures
-			"channel": ChatChannel.Id.ZONE,
-			"text": "burst line %d" % i,
-			"request_id": "burst-%s-%d" % [device_id, i],
-		})
-		var res = await socket.rpc_async("chat_send", payload)
-		# the runtime code lives on NakamaException.status_code — there
-		# is NO "code" property (the old reader saw -1 on every refusal
-		# and misclassified real rate limits as "other") — M6-2C-04 E
-		var code: int = ProbeRpc.code_of(res)
-		var message: String = ProbeRpc.error_of(res)
-		_sends.append({"i": i, "sent_ms": sent_ms,
-				"delta_ms": sent_ms - (0 if i == 0 else int(_sends[i - 1].sent_ms)),
-				"code": code, "message": message})
+		await _send(socket, "burst line %d" % i, i, base_ms, device_id)
+
+	#5. RECOVERY (M6-2C-05 §6): after the refusals the bucket must
+	#    refill — one more send, later, must SUCCEED. Totals alone
+	#    cannot prove recovery (all admitted could precede the refusals).
+	await create_timer(RECOVERY_WAIT_S).timeout
+	await _send(socket, "burst line recovery", BURST, base_ms, device_id)
+
+	#6. delivery: every ADMITTED line echoes back exactly once, no
+	#    REFUSED line is ever delivered (message ids in the report).
+	var deadline: int = Time.get_ticks_msec() + int(ECHO_WAIT_S * 1000)
+	while Time.get_ticks_msec() < deadline and not _all_admitted_echoed():
+		await create_timer(0.1).timeout
 
 	socket.close()
 	_write_report()
+
+
+func _send(socket: NakamaSocket, text: String, i: int, base_ms: int,
+		device_id: String) -> void:
+	var sent_ms: int = Time.get_ticks_msec() - base_ms
+	var payload := JSON.stringify({
+		"actor_ref": _ref,
+		# the SERVER's exact constant: chat_send.go chatChannelZone=1
+		# (ChatChannel.Id.ZONE) — the talk bucket the burst measures
+		"channel": ChatChannel.Id.ZONE,
+		"text": text,
+		"request_id": "burst-%s-%d" % [device_id, i],
+	})
+	var res = await socket.rpc_async("chat_send", payload)
+	# the runtime code lives on NakamaException.status_code — there is
+	# NO "code" property (the old reader saw -1 on every refusal)
+	var code: int = ProbeRpc.code_of(res)
+	var message: String = ProbeRpc.error_of(res)
+	_sends.append({"i": i, "text": text, "sent_ms": sent_ms,
+			"delta_ms": sent_ms - (0 if _sends.is_empty()
+					else int(_sends[_sends.size() - 1].sent_ms)),
+			"code": code, "message": message})
+
+
+func _on_stream_state(msg) -> void:
+	if msg == null or msg.stream == null:
+		return
+	if str(msg.stream.label) != TOPIC:
+		return
+	var parsed: Variant = JSON.parse_string(str(msg.state))
+	if typeof(parsed) != TYPE_DICTIONARY:
+		return
+	var entry: Dictionary = parsed
+	var sender: Dictionary = {}
+	if entry.get("sender", null) is Dictionary:
+		sender = entry.get("sender")
+	_received.append({"message_id": str(entry.get("message_id", "")),
+			"text": str(entry.get("text", "")),
+			"sender": str(sender.get("char_ref", "")),
+			"ts": int(entry.get("ts", 0))})
+
+
+## true when every admitted send's text has arrived back exactly once.
+func _all_admitted_echoed() -> bool:
+	for s: Dictionary in _sends:
+		if int(s.get("code", -1)) != 0:
+			continue
+		if _count_text(str(s.get("text", ""))) != 1:
+			return false
+	return true
+
+
+func _count_text(text: String) -> int:
+	var n: int = 0
+	for r: Dictionary in _received:
+		if str(r.get("text", "")) == text:
+			n += 1
+	return n
+
+
+func _fail(text: String) -> void:
+	_failures.append(text)
+	print("[RateBurst] FAIL: %s" % text)
 
 
 func _write_report() -> void:
@@ -142,46 +236,77 @@ func _write_report() -> void:
 	_done = true
 	var admitted: int = 0
 	var rate_refused: int = 0
-	var other_refused: int =0
-	var span: int =0
+	var other_refused: int = 0
+	var first_refusal_ms: int = -1
+	var recovery_ms: int = -1
+	var span: int = 0
 	if not _sends.is_empty():
 		span = int(_sends[_sends.size() - 1].sent_ms)
 		for s: Dictionary in _sends:
-			if int(s.get("code", -1)) ==0:
-				admitted +=1
-			elif int(s.get("code", -1)) ==8:
-				rate_refused +=1
+			var code: int = int(s.get("code", -1))
+			if code == 0:
+				admitted += 1
+			elif code == 8:
+				rate_refused += 1
+				if first_refusal_ms < 0:
+					first_refusal_ms = int(s.get("sent_ms", -1))
 			else:
-				other_refused +=1
+				other_refused += 1
+	# recovery = a send AFTER the first refusal that was ADMITTED
+	var recovered: bool = false
+	if first_refusal_ms >= 0:
+		for s: Dictionary in _sends:
+			if int(s.get("sent_ms", -1)) > first_refusal_ms \
+					and int(s.get("code", -1)) == 0:
+				recovered = true
+				recovery_ms = int(s.get("sent_ms", -1))
+				break
+	# delivery: admitted lines echoed exactly once; refused never sent
+	var echoed_ok: bool = true
+	var refused_undelivered: bool = true
+	for s: Dictionary in _sends:
+		var text: String = str(s.get("text", ""))
+		var code: int = int(s.get("code", -1))
+		if code == 0:
+			if _count_text(text) != 1:
+				echoed_ok = false
+		elif code == 8:
+			if _count_text(text) != 0:
+				refused_undelivered = false
+	var messages_ok: bool = echoed_ok and refused_undelivered
+	var message_ids: Array = []
+	for r: Dictionary in _received:
+		message_ids.append(str(r.get("message_id", "")))
 	# the report makes the bucket math auditable: burst5 +1/s refill
-	var ok: bool = _failures.is_empty() and other_refused ==0 \
-			and rate_refused >0 and admitted >0
+	var ok: bool = _failures.is_empty() and other_refused == 0 \
+			and rate_refused > 0 and admitted > 0 and recovered \
+			and messages_ok
 	var out: Dictionary = {
 		"ok": ok,
 		"run_id": _run_id,
 		"errors": _failures,
+		"ref": _ref,
 		"burst": BURST,
 		"admitted": admitted,
 		"rate_refused": rate_refused,
 		"other_refused": other_refused,
 		"span_ms": span,
+		"first_refusal_ms": first_refusal_ms,
+		"recovery_ms": recovery_ms,
+		"recovered_after_refusal": recovered,
+		"messages_ok": messages_ok,
+		"messages_received": _received.size(),
+		"message_ids": message_ids,
 		"sends": _sends,
-		"note": "bucket rule: burst5,1 token/s; a burst spanning >3 s legitimately refills",
+		"note": "bucket rule: burst5,1 token/s; recovery = an admitted send AFTER the first refusal; messages_ok = every admitted line echoed once and no refused line delivered",
 	}
-	if not _report_path.is_empty():
-		var file: FileAccess = FileAccess.open(_report_path, FileAccess.WRITE)
-		if file != null:
-			file.store_string(JSON.stringify(out, "  "))
-			file.close()
-	print("[RateBurst] ok=%s admitted=%d rate_refused=%d span=%dms" %
-			[str(ok), admitted, rate_refused, span])
-	quit(0 if ok else 1)
-
-
-func _on_stream_state(msg) -> void:
-	pass # chat_send's answer is the RPC result; pushes are not asserted here
-
-
-func _fail(text: String) -> void:
-	_failures.append(text)
-	print("[RateBurst] FAIL: %s" % text)
+	if _report_path.is_empty():
+		return
+	var file: FileAccess = FileAccess.open(_report_path, FileAccess.WRITE)
+	if file == null:
+		print("[RateBurst] cannot write report at %s" % _report_path)
+		return
+	file.store_string(JSON.stringify(out, "  "))
+	file.close()
+	print("[RateBurst] ok=%s admitted=%d refused=%d recovered=%s messages_ok=%s" %
+			[str(ok), admitted, rate_refused, str(recovered), str(messages_ok)])
