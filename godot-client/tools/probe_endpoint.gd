@@ -11,6 +11,15 @@ extends RefCounted
 ## never masquerade as a healthy zone.
 
 var zone_id: String = ""
+## The ZONE_TICKET_KEY: validates /chat_peers queries exactly like the
+## real zone (HMAC over "chatpeers|ref|channel|ts", ±60 s window).
+var key: String = ""
+## The character this zone holds: sender_found answers true only for
+## it ("" = accept any, the pre-chat_peers default).
+var expected_ref: String = ""
+## Valid /chat_peers queries answered200 (the zone-route half of the
+## say/zone chat path, M6-2C-05 §6).
+var peer_queries: int = 0
 ## Instance version served on every pull — it must equal the gen the
 ## probe's presence reports for THIS zone: Nakama's Apply gate drops
 ## any payload older than the confirmed instance (M6-2C-05 finding5).
@@ -135,7 +144,12 @@ func _handle(peer: StreamPeerTCP) -> void:
 		_reject(peer, "incomplete request")
 		return
 	var head_text: String = buf.slice(0, header_end).get_string_from_utf8()
-	if not head_text.begins_with("POST /party_status HTTP/1."):
+	var route: String = ""
+	if head_text.begins_with("POST /party_status HTTP/1."):
+		route = "party_status"
+	elif head_text.begins_with("POST /chat_peers HTTP/1."):
+		route = "chat_peers"
+	else:
 		_reject(peer, "bad request line")
 		return
 	var body_text: String = buf.slice(header_end + 4, header_end + 4 + need) \
@@ -146,15 +160,45 @@ func _handle(peer: StreamPeerTCP) -> void:
 	if parser.parse(body_text) != OK or not (parser.data is Dictionary):
 		_reject(peer, "bad json body")
 		return
+	if route == "chat_peers":
+		_answer_chat_peers(peer, parser.data)
+		return
 	pulls += 1
-	var body: String = JSON.stringify({"zone_id": zone_id, "gen": gen,
-			"ts": int(Time.get_unix_time_from_system()), "samples": samples})
+	_reply(peer, JSON.stringify({"zone_id": zone_id, "gen": gen,
+			"ts": int(Time.get_unix_time_from_system()), "samples": samples}))
+
+
+## The zone-route half of chat_send's say/zone path: Nakama asks who
+## this zone holds; a bad signature or a foreign sender is answered4xx
+## / sender_found=false exactly like the real zone's VerifyChatPeers.
+func _answer_chat_peers(peer: StreamPeerTCP, query: Dictionary) -> void:
+	var sender: String = str(query.get("sender_ref", ""))
+	var channel: int = int(query.get("channel", -1))
+	var ts: int = int(query.get("ts", 0))
+	var sig: String = str(query.get("sig", ""))
+	var now: int = int(Time.get_unix_time_from_system())
+	if sender.is_empty() or channel < 0 or sig.is_empty() \
+			or abs(now - ts) > 60:
+		_reject(peer, "bad chat_peers query")
+		return
+	var expect: String = ProbeRpc.hmac_sha256_base64url(key.to_utf8_buffer(),
+			"chatpeers|%s|%d|%d" % [sender, channel, ts])
+	if sig != expect:
+		_reject(peer, "bad chat_peers signature")
+		return
+	peer_queries += 1
+	var found: bool = expected_ref.is_empty() or sender == expected_ref
+	_reply(peer, JSON.stringify({"tick": 0, "sender_found": found,
+			"peers": []}))
+
+
+## One valid200 answer; the connection stays open for the client to
+## read to completeness and the sweep frees it on the next pump.
+func _reply(peer: StreamPeerTCP, body: String) -> void:
 	var head: String = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" + \
 			"Content-Length: %d\r\nConnection: close\r\n\r\n" % body.to_utf8_buffer().size()
 	if peer.get_status() == StreamPeerTCP.STATUS_CONNECTED:
 		peer.put_data((head + body).to_utf8_buffer())
-	# keep the connection for the client to read to completeness — the
-	# sweep frees it once the client (Connection: close) goes away
 	_pending.append(peer)
 
 

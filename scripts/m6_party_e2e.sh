@@ -532,7 +532,7 @@ if [ -f "$RATE_PROBE" ]; then
   timeout --kill-after=30 "$PROBE_TIMEOUT" "$GODOT" --headless \
     --path "$CLIENT" -s res://tools/rate_burst_probe.gd -- \
     --host="$NAKAMA" --key="$KEY" --report="$RES/rate.json" \
-    --run-id="$RUN_ID" \
+    --run-id="$RUN_ID" --query-host=host.docker.internal \
     > "$RES/rate.log" 2>&1
   RATE_RC=$?
   tail -3 "$RES/rate.log" 2>/dev/null | tee -a "$REPORT"

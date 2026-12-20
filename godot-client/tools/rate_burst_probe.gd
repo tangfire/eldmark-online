@@ -14,9 +14,19 @@ extends SceneTree
 ##      chat_bind consults the character archive, a fabricated ref is
 ##      refused) → self-signed presence → chat_bind;
 ##   2. a rapid burst of unique lines recording SEND time and the
-##      answer (status_code + message) of each;
-##   3. an actual rate refusal (code8) AND a send AFTER the refusal
-##      that SUCCEEDS — recovery with its timestamps, not just totals;
+##      answer (status_code + message) of each. The burst runs on the
+##      SAY channel — the same talk bucket the graphical input chain
+##      spends — and the probe SERVES its own /chat_peers (signed like
+##      the real zone) because Nakama's zone routing dials the
+##      presence query_addr from inside its container;
+##   3. an actual rate refusal AND a send AFTER the refusal that
+##      SUCCEEDS — recovery with its timestamps, not just totals.
+##      NOTE: over WebSocket Nakama's pipeline replaces every runtime
+##      code with RUNTIME_FUNCTION_EXCEPTION (7), so a refusal is
+##      recognized by its MESSAGE ("Hablas demasiado rápido." or the
+##      empty line the one-per-second warn throttle leaves) — unique
+##      texts rule out the repeat-line drop, which is the only other
+##      empty-message path;
 ##   4. message ids: every admitted line arrives back (echo) exactly
 ##      once, no refused line is ever delivered.
 
@@ -33,6 +43,9 @@ var _report_path: String = ""
 var _key: String = ""
 var _run_id: String = ""
 var _ref: String = ""
+var _query_host: String = "127.0.0.1"
+var _endpoint: ProbeEndpoint = null
+var _pumping: bool = false
 var _done: bool = false
 
 
@@ -62,6 +75,8 @@ func _run() -> void:
 			_key = arg.trim_prefix("--key=")
 		elif arg.begins_with("--run-id="):
 			_run_id = arg.trim_prefix("--run-id=")
+		elif arg.begins_with("--query-host="):
+			_query_host = arg.trim_prefix("--query-host=")
 	if _key.is_empty():
 		_fail("missing --key (ZONE_TICKET_KEY): the presence report is signed")
 		return
@@ -111,6 +126,19 @@ func _run() -> void:
 		_fail("ticket carries no char_ref")
 		return
 
+	# the zone-route endpoint: Nakama (in its container) dials the
+	# presence query_addr for every say/zone send — serve it here,
+	# signed like the real zone, reachable as the host gateway
+	_endpoint = ProbeEndpoint.new()
+	_endpoint.zone_id = zone_id
+	_endpoint.expected_ref = _ref
+	_endpoint.key = _key
+	_endpoint.advertise_host = _query_host
+	if _endpoint.start("0.0.0.0").is_empty():
+		_fail("chat_peers/status endpoint could not listen")
+		return
+	_pump_loop()
+
 	var socket: NakamaSocket = node.create_socket_from(client)
 	socket.received_stream_state.connect(_on_stream_state)
 	var conn = await socket.connect_async(session, false, 3)
@@ -129,11 +157,12 @@ func _run() -> void:
 	#    wall-clock seconds: a fresh run is a fresh instance.
 	var ts: int = int(Time.get_unix_time_from_system())
 	var gen: int = ts
+	var query_addr: String = _endpoint.url()
 	var sig_input: String = ProbeRpc.presence_sig_input(zone_id,
-			"127.0.0.1:1", ts, gen, 1, [_ref])
+			query_addr, ts, gen, 1, [_ref])
 	var sig: String = ProbeRpc.hmac_sha256_base64url(_key.to_utf8_buffer(), sig_input)
 	var pres_payload := JSON.stringify({
-		"zone_id": zone_id, "query_addr": "127.0.0.1:1",
+		"zone_id": zone_id, "query_addr": query_addr,
 		"char_refs": [_ref], "ts": ts,
 		"gen": gen, "seq": 1, "sig": sig,
 	})
@@ -170,14 +199,23 @@ func _run() -> void:
 	_write_report()
 
 
+func _pump_loop() -> void:
+	_pumping = true
+	while _pumping and not _done:
+		if _endpoint != null:
+			_endpoint.pump()
+		await create_timer(0.05).timeout
+
+
 func _send(socket: NakamaSocket, text: String, i: int, base_ms: int,
 		device_id: String) -> void:
 	var sent_ms: int = Time.get_ticks_msec() - base_ms
 	var payload := JSON.stringify({
 		"actor_ref": _ref,
-		# the SERVER's exact constant: chat_send.go chatChannelZone=1
-		# (ChatChannel.Id.ZONE) — the talk bucket the burst measures
-		"channel": ChatChannel.Id.ZONE,
+		# the SAY channel: the graphical input chain's own channel and
+		# the same talk bucket (chat_send spends rates.talk for every
+		# non-whisper channel); zone routing is served by _endpoint
+		"channel": ChatChannel.Id.SAY,
 		"text": text,
 		"request_id": "burst-%s-%d" % [device_id, i],
 	})
@@ -228,6 +266,20 @@ func _count_text(text: String) -> int:
 	return n
 
 
+## Over WebSocket Nakama sends code7 for EVERY runtime error, so the
+## refusal is recognized by the server's own line — or by an empty
+## message, which only the one-per-second warn throttle produces for
+## the rate drop (unique texts rule out the repeat-line path).
+func _is_rate_refusal(s: Dictionary) -> bool:
+	var code: int = int(s.get("code", -1))
+	if code == 0:
+		return false # a successful send carries no refusal
+	if code == 8:
+		return true
+	var msg: String = str(s.get("message", ""))
+	return msg.contains("Hablas demasiado rápido.") or msg.is_empty()
+
+
 func _fail(text: String) -> void:
 	_failures.append(text)
 	print("[RateBurst] FAIL: %s" % text)
@@ -237,6 +289,9 @@ func _write_report() -> void:
 	if _done:
 		return
 	_done = true
+	_pumping = false
+	if _endpoint != null:
+		_endpoint.close()
 	var admitted: int = 0
 	var rate_refused: int = 0
 	var other_refused: int = 0
@@ -246,13 +301,13 @@ func _write_report() -> void:
 	if not _sends.is_empty():
 		span = int(_sends[_sends.size() - 1].sent_ms)
 		for s: Dictionary in _sends:
-			var code: int = int(s.get("code", -1))
-			if code == 0:
-				admitted += 1
-			elif code == 8:
+			if _is_rate_refusal(s):
 				rate_refused += 1
 				if first_refusal_ms < 0:
 					first_refusal_ms = int(s.get("sent_ms", -1))
+			elif int(s.get("code", -1)) == 0 and \
+					str(s.get("message", "")).is_empty():
+				admitted += 1
 			else:
 				other_refused += 1
 	# recovery = a send AFTER the first refusal that was ADMITTED
@@ -260,7 +315,9 @@ func _write_report() -> void:
 	if first_refusal_ms >= 0:
 		for s: Dictionary in _sends:
 			if int(s.get("sent_ms", -1)) > first_refusal_ms \
-					and int(s.get("code", -1)) == 0:
+					and not _is_rate_refusal(s) \
+					and int(s.get("code", -1)) == 0 \
+					and str(s.get("message", "")).is_empty():
 				recovered = true
 				recovery_ms = int(s.get("sent_ms", -1))
 				break
@@ -269,11 +326,11 @@ func _write_report() -> void:
 	var refused_undelivered: bool = true
 	for s: Dictionary in _sends:
 		var text: String = str(s.get("text", ""))
-		var code: int = int(s.get("code", -1))
-		if code == 0:
+		if not _is_rate_refusal(s) and int(s.get("code", -1)) == 0 \
+				and str(s.get("message", "")).is_empty():
 			if _count_text(text) != 1:
 				echoed_ok = false
-		elif code == 8:
+		elif _is_rate_refusal(s):
 			if _count_text(text) != 0:
 				refused_undelivered = false
 	var messages_ok: bool = echoed_ok and refused_undelivered
@@ -289,6 +346,9 @@ func _write_report() -> void:
 		"run_id": _run_id,
 		"errors": _failures,
 		"ref": _ref,
+		"channel": "say",
+		"query_addr": "" if _endpoint == null else _endpoint.url(),
+		"peer_queries": 0 if _endpoint == null else _endpoint.peer_queries,
 		"burst": BURST,
 		"admitted": admitted,
 		"rate_refused": rate_refused,
