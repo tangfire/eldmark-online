@@ -79,6 +79,7 @@ func _run() -> void:
 			_query_host = arg.trim_prefix("--query-host=")
 	if _key.is_empty():
 		_fail("missing --key (ZONE_TICKET_KEY): the presence report is signed")
+		_abort()
 		return
 	var parts: PackedStringArray = host.split(":")
 	var nakama_host: String = parts[0]
@@ -93,6 +94,7 @@ func _run() -> void:
 	var session = await client.authenticate_device_async(device_id)
 	if session == null or session.is_exception():
 		_fail("device auth: %s" % (str(session.get_exception()) if session != null else "null"))
+		_abort()
 		return
 
 	#1. a REAL character (M6-2C-05 §6): register the probe's own zone,
@@ -107,6 +109,7 @@ func _run() -> void:
 			"127.0.0.1", 1, _key)
 	if not bool(hb.get("ok", false)):
 		_fail("zone_heartbeat: %s" % str(hb.get("error", hb)))
+		_abort()
 		return
 	var join = await client.rpc_async(session, "join_zone", JSON.stringify({
 		"character_id": "char-" + device_id.replace("-", ""),
@@ -116,6 +119,7 @@ func _run() -> void:
 	}))
 	if join == null or (join is NakamaAsyncResult and join.is_exception()):
 		_fail("join_zone: %s" % (str(join.get_exception()) if join != null else "null"))
+		_abort()
 		return
 	var claims: Variant = ProbeRpc.payload_of(join)
 	var ticket: String = ""
@@ -124,6 +128,7 @@ func _run() -> void:
 	_ref = OnlineMain.char_ref_from_ticket(ticket.to_utf8_buffer())
 	if _ref.is_empty():
 		_fail("ticket carries no char_ref")
+		_abort()
 		return
 
 	# the zone-route endpoint: Nakama (in its container) dials the
@@ -136,6 +141,7 @@ func _run() -> void:
 	_endpoint.advertise_host = _query_host
 	if _endpoint.start("0.0.0.0").is_empty():
 		_fail("chat_peers/status endpoint could not listen")
+		_abort()
 		return
 	_pump_loop()
 
@@ -144,12 +150,14 @@ func _run() -> void:
 	var conn = await socket.connect_async(session, false, 3)
 	if conn == null or (conn is NakamaAsyncResult and conn.is_exception()):
 		_fail("socket connect: %s" % (str(conn.get_exception()) if conn != null else "null"))
+		_abort()
 		return
 	# join the chat stream so the ECHOES can be verified (message ids)
 	var joined = await socket.join_chat_async(TOPIC,
 			NakamaRTMessage.ChannelJoin.ChannelType.Room, false, false)
 	if joined == null or (joined is NakamaAsyncResult and joined.is_exception()):
 		_fail("join_chat: %s" % (str(joined.get_exception()) if joined != null else "null"))
+		_abort()
 		return
 
 	#2. seed OUR presence (self-signed HMAC — the zone normally does
@@ -169,6 +177,7 @@ func _run() -> void:
 	var pres_res = await socket.rpc_async("chat_presence", pres_payload)
 	if pres_res == null or (pres_res is NakamaAsyncResult and pres_res.is_exception()):
 		_fail("chat_presence: %s" % (str(pres_res.get_exception()) if pres_res != null else "null"))
+		_abort()
 		return
 
 	#3. bind this socket to the character (the chat_send admission).
@@ -176,6 +185,7 @@ func _run() -> void:
 			JSON.stringify({"char_ref": _ref, "zone_id": zone_id}))
 	if bind_res == null or (bind_res is NakamaAsyncResult and bind_res.is_exception()):
 		_fail("chat_bind: %s" % (str(bind_res.get_exception()) if bind_res != null else "null"))
+		_abort()
 		return
 
 	#4. the burst: unique texts, back to back, every answer recorded.
@@ -196,7 +206,7 @@ func _run() -> void:
 		await create_timer(0.1).timeout
 
 	socket.close()
-	_write_report()
+	quit(0 if _write_report() else 1)
 
 
 func _pump_loop() -> void:
@@ -285,11 +295,22 @@ func _fail(text: String) -> void:
 	print("[RateBurst] FAIL: %s" % text)
 
 
-func _write_report() -> void:
+## An early abort: write whatever we know, then LEAVE — a SceneTree
+## script that merely returns never exits the engine, and the e2e
+## would only see its timeout instead of this reason.
+func _abort() -> void:
+	_write_report()
+	quit(1)
+
+
+func _write_report() -> bool:
 	if _done:
-		return
+		return false
 	_done = true
 	_pumping = false
+	# capture BEFORE close(): close() resets port, and the report must
+	# show the address Nakama actually dialed
+	var advertised: String = "" if _endpoint == null else _endpoint.url()
 	if _endpoint != null:
 		_endpoint.close()
 	var admitted: int = 0
@@ -347,7 +368,7 @@ func _write_report() -> void:
 		"errors": _failures,
 		"ref": _ref,
 		"channel": "say",
-		"query_addr": "" if _endpoint == null else _endpoint.url(),
+		"query_addr": advertised,
 		"peer_queries": 0 if _endpoint == null else _endpoint.peer_queries,
 		"burst": BURST,
 		"admitted": admitted,
@@ -364,12 +385,13 @@ func _write_report() -> void:
 		"note": "bucket rule: burst5,1 token/s; recovery = an admitted send AFTER the first refusal; messages_ok = every admitted line echoed once and no refused line delivered",
 	}
 	if _report_path.is_empty():
-		return
+		return false
 	var file: FileAccess = FileAccess.open(_report_path, FileAccess.WRITE)
 	if file == null:
 		print("[RateBurst] cannot write report at %s" % _report_path)
-		return
+		return false
 	file.store_string(JSON.stringify(out, "  "))
 	file.close()
 	print("[RateBurst] ok=%s admitted=%d refused=%d recovered=%s messages_ok=%s" %
 			[str(ok), admitted, rate_refused, str(recovered), str(messages_ok)])
+	return ok
