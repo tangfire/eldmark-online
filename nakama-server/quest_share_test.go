@@ -6,9 +6,16 @@ package main
 import (
 	"errors"
 	"testing"
+
+	ptypes "github.com/heroiclabs/nakama-project-template/internal/party"
 )
 
 const shareNow = int64(1700000000)
+
+// shareTestParty is the offers' original team id in these board-level
+// rules (only equality with the responder's current party matters, and
+// that check lives at the RPC layer).
+var shareTestParty ptypes.PartyID = 7
 
 func member(ref, zone string, q *QuestProgress) ShareMember {
 	return ShareMember{Ref: ref, Zone: zone, Quests: q}
@@ -41,7 +48,7 @@ func TestQuestShareOfferRecipientsAndRate(t *testing.T) {
 	holding := member("cr_holding", "z1", activeWith(def.ID, map[string]int{}, ""))
 	party := []ShareMember{sender, eligible, otherZone, done, holding}
 
-	offer, recipients, err := board.Offer("cr_leader", def.ID, "z1", party, shareNow)
+	offer, recipients, err := board.Offer("cr_leader", def.ID, "z1", party, shareTestParty, shareNow)
 	if err != nil {
 		t.Fatalf("offer: %v", err)
 	}
@@ -53,10 +60,10 @@ func TestQuestShareOfferRecipientsAndRate(t *testing.T) {
 	}
 
 	// exact cooldown:2.999 s later is still limited,3 s later is not
-	if _, _, err := board.Offer("cr_leader", def.ID, "z1", party, shareNow+2); !errors.Is(err, ErrShareRateLimited) {
+	if _, _, err := board.Offer("cr_leader", def.ID, "z1", party, shareTestParty, shareNow+2); !errors.Is(err, ErrShareRateLimited) {
 		t.Fatalf("at +2s: err = %v, want rate limited", err)
 	}
-	offer2, _, err := board.Offer("cr_leader", def.ID, "z1", party, shareNow+3)
+	offer2, _, err := board.Offer("cr_leader", def.ID, "z1", party, shareTestParty, shareNow+3)
 	if err != nil {
 		t.Fatalf("at +3s: %v", err)
 	}
@@ -67,12 +74,12 @@ func TestQuestShareOfferRecipientsAndRate(t *testing.T) {
 		t.Fatal("the superseded offer must be dead")
 	}
 	// an offer is only of a quest the sender actually holds
-	if _, _, err := board.Offer("cr_leader", "fort_conquer", "z1", party, shareNow+6); !errors.Is(err, ErrQuestNotActive) {
+	if _, _, err := board.Offer("cr_leader", "fort_conquer", "z1", party, shareTestParty, shareNow+6); !errors.Is(err, ErrQuestNotActive) {
 		t.Fatalf("sender without the quest: err = %v, want ErrQuestNotActive", err)
 	}
 	// a refused attempt does not consume the cooldown: the sender still
 	// holds ford_captain_felled, so a retry right after still works
-	if _, _, err := board.Offer("cr_leader", def.ID, "z1", party, shareNow+6); err != nil {
+	if _, _, err := board.Offer("cr_leader", def.ID, "z1", party, shareTestParty, shareNow+6); err != nil {
 		t.Fatalf("retry after refusal: %v", err)
 	}
 }
@@ -89,7 +96,7 @@ func TestQuestShareRespondStartsAtStage0(t *testing.T) {
 	mate := member("cr_mate", "z1", mateQ)
 	party := []ShareMember{sender, mate}
 
-	offer, _, err := board.Offer("cr_leader", def.ID, "z1", party, shareNow)
+	offer, _, err := board.Offer("cr_leader", def.ID, "z1", party, shareTestParty, shareNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +139,7 @@ func TestQuestShareRespondRevalidates(t *testing.T) {
 		board := NewQuestShareBoard()
 		sender := member("cr_leader", "z1", activeWith(def.ID, map[string]int{}, ""))
 		party := []ShareMember{sender, responder}
-		offer, _, err := board.Offer("cr_leader", "fort_conquer", "z1", party, shareNow)
+		offer, _, err := board.Offer("cr_leader", "fort_conquer", "z1", party, shareTestParty, shareNow)
 		if err != nil {
 			t.Fatalf("offer: %v", err)
 		}
@@ -205,7 +212,7 @@ func TestQuestShareDuplicateRespond(t *testing.T) {
 	mate := member("cr_mate", "z1", q)
 	party := []ShareMember{sender, mate}
 
-	offer, _, err := board.Offer("cr_leader", def.ID, "z1", party, shareNow)
+	offer, _, err := board.Offer("cr_leader", def.ID, "z1", party, shareTestParty, shareNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +240,7 @@ func TestQuestShareExpired(t *testing.T) {
 	mate := member("cr_mate", "z1", &QuestProgress{})
 	party := []ShareMember{sender, mate}
 
-	offer, _, err := board.Offer("cr_leader", def.ID, "z1", party, shareNow)
+	offer, _, err := board.Offer("cr_leader", def.ID, "z1", party, shareTestParty, shareNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +264,7 @@ func TestQuestShareExpired(t *testing.T) {
 	}
 
 	// the periodic sweep clears whatever nobody answered
-	o2, _, err := board.Offer("cr_leader", def.ID, "z1", party, shareNow+10)
+	o2, _, err := board.Offer("cr_leader", def.ID, "z1", party, shareTestParty, shareNow+10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +293,7 @@ func TestQuestShareCrossDayBoundary(t *testing.T) {
 	mate := member("cr_mate", "z1", stale)
 	party := []ShareMember{sender, mate}
 
-	offer, recipients, err := board.Offer("cr_leader", def.ID, "z1", party, shareNow)
+	offer, recipients, err := board.Offer("cr_leader", def.ID, "z1", party, shareTestParty, shareNow)
 	if err != nil {
 		t.Fatalf("offer: %v", err)
 	}

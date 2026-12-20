@@ -213,7 +213,7 @@ func (d *questShareDeps) rpcOffer(ctx context.Context, logger runtime.Logger, db
 		return "", runtime.NewError("quest share: lookup failed, retry", shareCodeFailed)
 	}
 	offer, recipients, err := d.board.Offer(string(actor.Ref), req.QuestID,
-		rec.ZoneID, members, nowTick())
+		rec.ZoneID, members, ps.ID, nowTick())
 	if err != nil {
 		return "", questShareErr(err)
 	}
@@ -267,37 +267,67 @@ func (d *questShareDeps) rpcRespond(ctx context.Context, logger runtime.Logger, 
 		// Respond would fail anyway — answer with the original copy
 		return "", runtime.NewError("No estás en un grupo.", shareCodeNotInParty)
 	}
-	// ONE OCC mutation: the board check and the accept (or decline) land
-	// in the same character write — a failure never half-applies and a
-	// retry re-runs against the same offer.
-	var resultErr error
+	if !req.Accept {
+		// decline persists NOTHING: there is no write gap to bridge, so
+		// Decline's own lock is the whole transaction (it refuses a
+		// concurrent in-flight accept by the same responder). The
+		// original-team relationship is checked first, against the
+		// offer the board actually holds.
+		if offer, ok := d.board.Live(req.OfferID); ok && ps.ID != offer.PartyID {
+			return "", runtime.NewError("No estás en un grupo.", shareCodeNotInParty)
+		}
+		if _, derr := d.board.Decline(req.OfferID, string(actor.Ref), nowTick()); derr != nil {
+			return "", questShareErr(derr)
+		}
+		out, err := json.Marshal(questShareResp{OK: true, OfferID: req.OfferID})
+		if err != nil {
+			return "", errMarshal
+		}
+		return string(out), nil
+	}
+	// accept: TWO-PHASE answer (M6-2C-03 §2.4) — the board CLAIM is
+	// taken before the write and COMMITTED only after the character
+	// write lands, so the retryable OCC closure never mutates board
+	// state (a version conflict re-runs it cleanly) and a failed write
+	// RELEASES the slot so a valid retry is not poisoned with "already
+	// answered". The board lock never spans storage IO.
+	offer, cerr := d.board.Claim(req.OfferID, string(actor.Ref), nowTick())
+	if cerr != nil {
+		return "", questShareErr(cerr)
+	}
+	// original-team relationship (accept): the answer is only valid
+	// while the responder is still in the party the offer was made for
+	// (leaving and re-forming another party can never consume the offer).
+	if ps.ID != offer.PartyID {
+		d.board.Release(req.OfferID, string(actor.Ref))
+		return "", runtime.NewError("No estás en un grupo.", shareCodeNotInParty)
+	}
+	// accept: ONE OCC mutation — the quest start is the pure answer
+	// computation; the board commit happens only after the write.
+	var answerErr error
 	_, err = mutateCharacter(ctx, d.store, uid, charID, false,
 		func(s *CharacterState) error {
 			members, merr := d.sharePartyMembers(ctx, ps, actor.Ref, &s.Quests)
 			if merr != nil {
-				resultErr = merr
+				answerErr = merr
 				return merr
 			}
-			now := nowTick()
-			if req.Accept {
-				if _, rerr := d.board.Respond(req.OfferID, string(actor.Ref), members, now); rerr != nil {
-					resultErr = rerr
-					return rerr
-				}
-				return nil
-			}
-			if _, rerr := d.board.Decline(req.OfferID, string(actor.Ref), now); rerr != nil {
-				resultErr = rerr
-				return rerr
+			if aerr := applyAnswer(offer, string(actor.Ref), members, nowTick(), true); aerr != nil {
+				answerErr = aerr
+				return aerr
 			}
 			return nil
 		})
 	if err != nil {
-		if resultErr != nil {
-			return "", questShareErr(resultErr)
+		d.board.Release(req.OfferID, string(actor.Ref))
+		if answerErr != nil {
+			return "", questShareErr(answerErr)
 		}
-		return "", err
+		// storage failure (version conflict after every attempt, hard
+		// error): a retryable99 — the released claim lets it succeed
+		return "", questShareErr(err)
 	}
+	d.board.Confirm(req.OfferID, string(actor.Ref))
 	out, err := json.Marshal(questShareResp{OK: true, OfferID: req.OfferID})
 	if err != nil {
 		return "", errMarshal

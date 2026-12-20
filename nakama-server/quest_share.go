@@ -19,6 +19,8 @@ import (
 	"errors"
 	"strconv"
 	"sync"
+
+	"github.com/heroiclabs/nakama-project-template/internal/party"
 )
 
 // Share errors (mapped to RPC codes by the integration layer).
@@ -29,6 +31,11 @@ var (
 	ErrShareWrongZone        = errors.New("share responder is not in the offer's zone")
 	ErrShareNotInParty       = errors.New("share responder is not in the party")
 	ErrShareAlreadyResponded = errors.New("share offer already answered")
+	// ErrShareAnswerInFlight: another attempt by the SAME responder is
+	// between its claim and its commit — a transient refusal (same RPC
+	// code as already-answered; a retry after that attempt settles is
+	// valid) (M6-2C-03 §2.4).
+	ErrShareAnswerInFlight = errors.New("share answer already in flight")
 )
 
 const (
@@ -68,6 +75,11 @@ type QuestShareOffer struct {
 	Zone      string `json:"zone"`
 	CreatedAt int64  `json:"created_at"`
 	ExpiresAt int64  `json:"expires_at"`
+	// PartyID is the party the offer was made TO (the original-team
+	// relationship): an answer is only valid for a responder who is
+	// STILL in that party — leaving and re-forming another party can
+	// never consume the old offer (M6-2C-03 §2.4).
+	PartyID party.PartyID `json:"party_id"`
 	// Responded records who ANSWERED (accept or decline) — one response
 	// per member, either way (M6-2C-NIGHT-02 N).
 	Responded []string `json:"responded"`
@@ -82,6 +94,13 @@ type QuestShareOffer struct {
 // it). No goroutine: Expire() is the periodic backstop, Respond also
 // drops an expired offer lazily (same discipline as the party core).
 type QuestShareBoard struct {
+	// claimed is the per-offer set of answers reserved by an attempt
+	// that has NOT yet committed its character write: it bridges the
+	// claim→write→confirm gap so a concurrent answer by the same
+	// responder gets exactly one result, and a failed write releases
+	// the slot for a valid retry (M6-2C-03 §2.4). Entries die with
+	// Confirm/Release/expire — a restart clears the whole board.
+	claimed map[string]map[string]bool
 	// mu serializes every board operation: concurrent accepts of ONE
 	// offer race here, never inside the caller's storage transaction
 	// (M6-2C-NIGHT-02 N).
@@ -98,6 +117,7 @@ func NewQuestShareBoard() *QuestShareBoard {
 		offers:    map[string]*QuestShareOffer{},
 		bySender:  map[string]string{},
 		lastOffer: map[string]int64{},
+		claimed:   map[string]map[string]bool{},
 	}
 }
 
@@ -120,15 +140,15 @@ func shareMember(party []ShareMember, ref string) (ShareMember, bool) {
 // Validation order: definition → sender in party → sender holds the quest
 // active → cooldown. A refused attempt does not consume the3 s cooldown;
 // a new offer supersedes the sender's previous one.
-func (b *QuestShareBoard) Offer(from, questID, zone string, party []ShareMember,
-	now int64) (QuestShareOffer, []string, error) {
+func (b *QuestShareBoard) Offer(from, questID, zone string, members []ShareMember,
+	partyID party.PartyID, now int64) (QuestShareOffer, []string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	def, ok := questDef(questID)
 	if !ok {
 		return QuestShareOffer{}, nil, ErrQuestNotFound
 	}
-	sender, ok := shareMember(party, from)
+	sender, ok := shareMember(members, from)
 	if !ok {
 		return QuestShareOffer{}, nil, ErrShareNotInParty
 	}
@@ -144,6 +164,7 @@ func (b *QuestShareBoard) Offer(from, questID, zone string, party []ShareMember,
 
 	if oldID, live := b.bySender[from]; live {
 		delete(b.offers, oldID) // supersede: the old id dies
+		delete(b.claimed, oldID)
 	}
 	b.seq++
 	offer := &QuestShareOffer{
@@ -153,12 +174,13 @@ func (b *QuestShareBoard) Offer(from, questID, zone string, party []ShareMember,
 		Zone:      zone,
 		CreatedAt: now,
 		ExpiresAt: now + questShareTTLSeconds,
+		PartyID:   partyID,
 	}
 	b.bySender[from] = offer.OfferID
 	b.lastOffer[from] = now
 
 	var recipients []string
-	for _, m := range party {
+	for _, m := range members {
 		if m.Ref == from || m.Zone != zone {
 			continue // never the sender; only the same instance (§3.3)
 		}
@@ -173,15 +195,41 @@ func (b *QuestShareBoard) Offer(from, questID, zone string, party []ShareMember,
 	return *offer, recipients, nil
 }
 
-// Respond is the target's active consent: the quest starts at stage 0 on
-// THEIR progress. Everything is re-checked against the roster passed in
-// RIGHT NOW — the offer is live, the responder is still in the party,
-// still in the offer's zone instance, has not answered this offer before,
-// and the quest is still acceptable for them (not active, not completed,
-// prerequisites done). Any failure is zero-side-effect; success records
-// the response so a duplicate can never double-accept.
-func (b *QuestShareBoard) Respond(offerID, responder string, party []ShareMember,
-	now int64) (QuestShareOffer, error) {
+// applyAnswer re-validates ONE answer against the roster passed in
+// RIGHT NOW — the responder is still in the party, still in the offer's
+// zone instance, and the quest is still acceptable (not active, not
+// completed, prerequisites done) — and, for an accept, starts the quest
+// at stage0 on the responder's OWN progress. It is PURE with respect to
+// the board (it touches only the party's quest state), so it is safe
+// inside the OCC retry loop of a character write (M6-2C-03 §2.4).
+func applyAnswer(offer QuestShareOffer, responder string, party []ShareMember,
+	now int64, accept bool) error {
+	member, ok := shareMember(party, responder)
+	if !ok {
+		return ErrShareNotInParty // left the party since the offer
+	}
+	if member.Zone != offer.Zone {
+		return ErrShareWrongZone // switched zone since the offer
+	}
+	if !accept {
+		return nil // a decline needs membership only (the team id is the caller's check)
+	}
+	def, ok := questDef(offer.QuestID)
+	if !ok {
+		return ErrQuestNotFound
+	}
+	q := progressOf(member)
+	q.resetExpiredDaily(now)  // same daily reset the accept RPC does
+	return q.Accept(def, now) // active / completed / prereq — re-validated
+}
+
+// Claim reserves the responder's answer slot for ONE attempt: it refuses
+// a missing/expired/already-answered offer and a concurrent answer by
+// the same responder (ErrShareAnswerInFlight). The claim bridges the
+// claim→write→confirm gap of the accept path; Confirm commits it,
+// Release frees it after a failed attempt so a valid retry can run.
+// No storage IO ever happens under the board lock (M6-2C-03 §2.4).
+func (b *QuestShareBoard) Claim(offerID, responder string, now int64) (QuestShareOffer, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	offer, ok := b.offers[offerID]
@@ -197,24 +245,73 @@ func (b *QuestShareBoard) Respond(offerID, responder string, party []ShareMember
 			return QuestShareOffer{}, ErrShareAlreadyResponded
 		}
 	}
-	member, ok := shareMember(party, responder)
+	if b.claimed[offerID][responder] {
+		return QuestShareOffer{}, ErrShareAnswerInFlight
+	}
+	if b.claimed[offerID] == nil {
+		b.claimed[offerID] = map[string]bool{}
+	}
+	b.claimed[offerID][responder] = true
+	return *offer, nil
+}
+
+// Confirm commits a claimed answer after the character write landed:
+// the responder joins Responded exactly once and the claim dies. An
+// offer that expired mid-flight is already gone — the answer stands
+// (the write committed), there is simply nothing left to record.
+func (b *QuestShareBoard) Confirm(offerID, responder string) QuestShareOffer {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if m := b.claimed[offerID]; m != nil {
+		delete(m, responder)
+		if len(m) == 0 {
+			delete(b.claimed, offerID)
+		}
+	}
+	offer, ok := b.offers[offerID]
 	if !ok {
-		return QuestShareOffer{}, ErrShareNotInParty // left the party since the offer
+		return QuestShareOffer{}
 	}
-	if member.Zone != offer.Zone {
-		return QuestShareOffer{}, ErrShareWrongZone // switched zone since the offer
-	}
-	def, ok := questDef(offer.QuestID)
-	if !ok {
-		return QuestShareOffer{}, ErrQuestNotFound
-	}
-	q := progressOf(member)
-	q.resetExpiredDaily(now) // same daily reset the accept RPC does
-	if err := q.Accept(def, now); err != nil {
-		return QuestShareOffer{}, err // active / completed / prereq — re-validated
+	for _, ref := range offer.Responded {
+		if ref == responder {
+			return *offer
+		}
 	}
 	offer.Responded = append(offer.Responded, responder)
-	return *offer, nil
+	return *offer
+}
+
+// Release frees a claim after a failed attempt (validation or write):
+// the slot becomes claimable again, so a real failure never poisons a
+// valid retry with "already answered" (M6-2C-03 §2.4).
+func (b *QuestShareBoard) Release(offerID, responder string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if m := b.claimed[offerID]; m != nil {
+		delete(m, responder)
+		if len(m) == 0 {
+			delete(b.claimed, offerID)
+		}
+	}
+}
+
+// Respond is the SINGLE-SHOT answer: claim, validate and commit in one
+// call, for callers that have no separate persistence step (the accept
+// RPC uses Claim/Confirm/Release around its character write instead —
+// a retryable OCC closure must not record inside the retry loop).
+// Everything is re-checked against the roster passed in RIGHT NOW;
+// any failure is zero-side-effect.
+func (b *QuestShareBoard) Respond(offerID, responder string, party []ShareMember,
+	now int64) (QuestShareOffer, error) {
+	offer, err := b.Claim(offerID, responder, now)
+	if err != nil {
+		return QuestShareOffer{}, err
+	}
+	if err := applyAnswer(offer, responder, party, now, true); err != nil {
+		b.Release(offerID, responder)
+		return QuestShareOffer{}, err
+	}
+	return b.Confirm(offerID, responder), nil
 }
 
 // Expire drops every offer past its deadline and RETURNS them so the
@@ -252,6 +349,11 @@ func (b *QuestShareBoard) Decline(offerID, responder string, now int64) (QuestSh
 			return QuestShareOffer{}, ErrShareAlreadyResponded
 		}
 	}
+	if b.claimed[offerID][responder] {
+		// an accept by the same responder is between claim and commit:
+		// exactly one answer may win (M6-2C-03 §2.4)
+		return QuestShareOffer{}, ErrShareAnswerInFlight
+	}
 	offer.Responded = append(offer.Responded, responder)
 	return *offer, nil
 }
@@ -274,4 +376,5 @@ func (b *QuestShareBoard) removeOffer(id string) {
 		}
 		delete(b.offers, id)
 	}
+	delete(b.claimed, id) // an expired offer cannot hold claims
 }
