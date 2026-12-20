@@ -212,6 +212,10 @@ func InitModule(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runti
 		// J/K but never registered here — without them a disconnect left
 		// the seat Active forever and a reconnect never brought it back.
 		SetChatPresenceExpiredHook(newPresenceExpiryHook(partySvc, partySessions))
+		// ... and its inverse: a roster that (re-)introduces a
+		// character restores a seat the gap offlined (brief report
+		// gaps and zone switches converge without a chat_bind).
+		SetChatPresenceArrivalHook(newPresenceArrivalHook(partySvc, partySessions))
 		partyReconnectHook = func(user, ref, sessionID string, gen uint64) {
 			// requestID carries the generation: every bind issues a new
 			// one, so the idempotency table can never replay a stale

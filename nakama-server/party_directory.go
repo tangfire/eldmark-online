@@ -21,6 +21,7 @@ package main
 
 import (
 	"context"
+	"strconv"
 	"sync"
 
 	"github.com/heroiclabs/nakama-project-template/internal/party"
@@ -224,8 +225,52 @@ func newPresenceExpiryHook(svc *partyapp.Service, sessions *sessionRegistry) fun
 			// generation and refuses only older ones (partyapp). A
 			// non-party character answers ErrNotInParty in the Result —
 			// expected and ignored.
+			//
+			// The request id is (generation, clock instant) — NOT a
+			// fixed string and NOT a random one (M6-2C-03 §2.2): the
+			// idempotency table keys on (character, this id), so the
+			// SAME notification delivered twice at the same instant
+			// dedups, a replay of an OLD round never collides with a
+			// newer round's fingerprint (the fixed "presence-expiry"
+			// id made round2 return ErrRequestConflict and never
+			// offline), and a genuinely new round (new generation or
+			// a later clock instant) executes. Tests advance the
+			// injected party clock between rounds.
+			gen := sessions.Gen(charRef)
 			_, _ = svc.Offline(partyapp.Actor{User: user, Ref: charRef,
-				Gen: sessions.Gen(charRef)}, "presence-expiry")
+				Gen: gen}, "presence-expiry:"+strconv.FormatUint(gen, 10)+
+				":"+strconv.FormatInt(svc.Now().UnixNano(), 10))
+		}
+	}
+}
+
+// newPresenceArrivalHook is the RECONNECT half of the presence
+// lifecycle (M6-2C-03 §2.2): when a full roster (re-)introduces a
+// character, a seat that a presence gap offlined comes back WITHOUT
+// waiting for a chat_bind — a brief report gap must not leave a playing
+// character grey until the next zone switch. Same discipline as the
+// expiry hook: re-read the LIVE table first (a record that vanished
+// again, or a character we never bound, is skipped), and the request id
+// is (generation, clock instant) so duplicate deliveries dedup while a
+// new round executes.
+func newPresenceArrivalHook(svc *partyapp.Service, sessions *sessionRegistry) func(refs []string) {
+	return func(refs []string) {
+		for _, ref := range refs {
+			charRef := party.CharRef(ref)
+			if chatPresenceOf(ref) == nil {
+				continue // gone again before we acted
+			}
+			user := sessions.User(charRef)
+			if user == "" {
+				continue // never bound through this registry
+			}
+			gen := sessions.Gen(charRef)
+			// Reconnect is idempotent: an Active seat answers
+			// ErrAlreadyOnline (harmless), a partyless character
+			// ErrNotInParty — both ignored.
+			_, _ = svc.Reconnect(partyapp.Actor{User: user, Ref: charRef,
+				Gen: gen}, "presence-arrival:"+strconv.FormatUint(gen, 10)+
+				":"+strconv.FormatInt(svc.Now().UnixNano(), 10))
 		}
 	}
 }

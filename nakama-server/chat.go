@@ -141,8 +141,27 @@ func markChatCharAuth(charRef, zoneID string) {
 //     accepted report.
 func upsertChatPresence(zoneID, queryAddr string, refs []string, ts int64, gen, seq uint64) bool {
 	now := time.Now()
+	// Departures and arrivals are notified AFTER chatPresenceMu is
+	// released: this notify defer is registered FIRST, so LIFO runs the
+	// unlock defer before it. The hooks re-read the LIVE table, so a
+	// re-entry, a zone switch or a rollback between collection and
+	// delivery is checked against reality, never applied blind
+	// (M6-2C-03 §2.2 — full-roster removal now drives the same
+	// lifecycle as a TTL expiry).
+	var departed, arrived []string
+	var expiryHook, arrivalHook func([]string)
+	defer func() {
+		if expiryHook != nil && len(departed) > 0 {
+			expiryHook(departed)
+		}
+		if arrivalHook != nil && len(arrived) > 0 {
+			arrivalHook(arrived)
+		}
+	}()
 	chatPresenceMu.Lock()
 	defer chatPresenceMu.Unlock()
+	expiryHook = chatPresenceExpiredHook
+	arrivalHook = chatPresenceArrivalHook
 
 	inst := chatZoneInsts[zoneID]
 	if gen < inst.gen {
@@ -177,6 +196,7 @@ func upsertChatPresence(zoneID, queryAddr string, refs []string, ts int64, gen, 
 				Renewed: now, UpdatedAt: ts,
 			}
 			chatCharAuth[ref] = chatCharAuthEntry{zone: zoneID, at: now}
+			arrived = append(arrived, ref) // a true arrival from absence
 		case rec.ZoneID == zoneID:
 			rec.QueryAddr = queryAddr
 			rec.Renewed = now
@@ -196,6 +216,7 @@ func upsertChatPresence(zoneID, queryAddr string, refs []string, ts int64, gen, 
 	for ref, rec := range chatPresence {
 		if rec.ZoneID == zoneID && !seen[ref] {
 			delete(chatPresence, ref)
+			departed = append(departed, ref)
 		}
 	}
 	return true
@@ -225,6 +246,22 @@ var chatPresenceExpiredHook func(refs []string)
 func SetChatPresenceExpiredHook(fn func(refs []string)) {
 	chatPresenceMu.Lock()
 	chatPresenceExpiredHook = fn
+	chatPresenceMu.Unlock()
+}
+
+// chatPresenceArrivalHook is notified with the refs a full roster
+// (re-)INTRODUCED — a true arrival from absence (first claim), not a
+// renewal and not a cross-zone takeover (presence was continuous
+// there). Invoked OUTSIDE chatPresenceMu like the expiry hook; the
+// consumer re-reads the live table before acting. nil = off.
+var chatPresenceArrivalHook func(refs []string)
+
+// SetChatPresenceArrivalHook registers the arrival consumer (party
+// wiring: a seat offlined by a presence gap comes back without waiting
+// for a chat_bind — M6-2C-03 §2.2).
+func SetChatPresenceArrivalHook(fn func(refs []string)) {
+	chatPresenceMu.Lock()
+	chatPresenceArrivalHook = fn
 	chatPresenceMu.Unlock()
 }
 
