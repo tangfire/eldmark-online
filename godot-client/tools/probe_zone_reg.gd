@@ -37,4 +37,3 @@ static func beat(client: NakamaClient, session: NakamaSession,
 	if res == null or (res is NakamaAsyncResult and res.is_exception()):
 		return {"ok": false, "error": ProbeRpc.error_of(res)}
 	return {"ok": true, "error": ""}
-}
