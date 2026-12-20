@@ -25,6 +25,8 @@ signal invitation_changed
 ## the message safely and needs the authoritative party_snapshot (the
 ## PartyLink pulls it; the pending flag keeps a burst to ONE request).
 signal resync_requested
+## The set of pending quest share offers changed.
+signal share_offer_changed
 
 ## Milliseconds a position takes to slide to the next one (PARTY_STATUS comes at 2 Hz: every 500 ms).
 const STATUS_BLEND_MSEC: int = 500
@@ -108,6 +110,28 @@ class Invitation:
 	var expire_at_msec: int = 0
 
 
+## A quest share offer from a party mate (Go mode): transient — it is
+## NOT part of the reconnect snapshot (a missed one is simply re-offered
+## by the sender) and it leaves on the confirmed answer, on the server's
+## cancellation (expired / superseded) or on its own wall-clock deadline.
+class ShareOffer:
+	extends RefCounted
+
+	## The server's offer id — echoed back on accept or decline.
+	var offer_id: String = ""
+	## The shared quest's id.
+	var quest_id: String = ""
+	## The quest's display title ("" on older servers: the prompt falls
+	## back to the id — a player reads a title, never a raw id).
+	var title: String = ""
+	## CharRef of the offering member.
+	var from_ref: String = ""
+	## Display name of the offering member.
+	var from_name: String = ""
+	## Wall-clock expiry in msec (from ttl_seconds at RECEIPT).
+	var expire_at_msec: int = 0
+
+
 var _members: Array[Member] = []
 var _leader_id: int = 0
 var _invitations: Array[Invitation] = []
@@ -138,6 +162,8 @@ var _retired: Dictionary = {}
 var _retired_order: Array = []
 ## A snapshot was requested for a revision gap and has not landed yet.
 var _resync_pending: bool = false
+## The pending quest share offers, oldest first (Go mode).
+var _offers: Array[ShareOffer] = []
 
 
 # --- Queries ----------------------------------------------------------------------------------
@@ -288,10 +314,14 @@ func clear() -> void:
 	_retired_order.clear()
 	_resync_pending = false
 	_invitations.clear()
+	var had_offers: bool = not _offers.is_empty()
+	_offers.clear()
 	if had_party:
 		roster_changed.emit()
 	if had_invitations:
 		invitation_changed.emit()
+	if had_offers:
+		share_offer_changed.emit()
 
 
 func _index_of(key: String) -> int:
@@ -528,6 +558,63 @@ func cancel_invitation_json(msg: Dictionary) -> void:
 	# unknown or already retired id: a no-op (never double-notify)
 
 
+## The pending quest share offers, oldest first.
+func get_offers() -> Array[ShareOffer]:
+	return _offers.duplicate()
+
+
+## The share offer shown now (the oldest live one), or null.
+func get_current_offer() -> ShareOffer:
+	return _offers[0] if not _offers.is_empty() else null
+
+
+## Applies a partywire share offer (keyed by offer_id: a redelivery is a
+## no-op — the countdown comes from ttl_seconds at RECEIPT time, so a
+## delayed push never hands out a fresh TTL).
+func apply_offer_json(msg: Dictionary) -> void:
+	var offer_id := str(msg.get("offer_id", ""))
+	if offer_id.is_empty():
+		return
+	for existing: ShareOffer in _offers:
+		if existing.offer_id == offer_id:
+			return # redelivered: nothing changes
+	var offer := ShareOffer.new()
+	offer.offer_id = offer_id
+	offer.quest_id = str(msg.get("quest_id", ""))
+	offer.title = str(msg.get("title", ""))
+	offer.from_ref = str(msg.get("from", ""))
+	var from_name := str(msg.get("from_name", ""))
+	offer.from_name = from_name if not from_name.is_empty() else offer.from_ref
+	offer.expire_at_msec = Time.get_ticks_msec() \
+			+ int(msg.get("ttl_seconds", 0)) *1000
+	_offers.append(offer)
+	share_offer_changed.emit()
+
+
+## Cancels a quest share offer by id (expired / superseded / answered).
+func cancel_offer_json(msg: Dictionary) -> void:
+	var offer_id := str(msg.get("offer_id", ""))
+	for i: int in _offers.size():
+		if _offers[i].offer_id == offer_id:
+			_offers.remove_at(i)
+			share_offer_changed.emit()
+			return
+
+
+## Removes the offers whose wall-clock deadline passed (the server also
+## pushes its own cancellation; this is the lost-notice backup).
+## Returns how many it removed.
+func prune_expired_offers(now_msec: int) -> int:
+	var removed: int = 0
+	for offer: ShareOffer in _offers.duplicate():
+		if offer.expire_at_msec > 0 and offer.expire_at_msec <= now_msec:
+			_offers.erase(offer)
+			removed += 1
+	if removed > 0:
+		share_offer_changed.emit()
+	return removed
+
+
 ## Applies the authoritative reconnect snapshot: it REPLACES the party
 ## view (an older revision is dropped, a disbanded id never returns),
 ## its status wins only when it is not older, and its invitation list
@@ -736,10 +823,14 @@ func switch_character_view() -> void:
 ## retired card must never resurrect.
 func clear_go_view() -> void:
 	var had_invitations: bool = not _invitations.is_empty()
+	var had_offers: bool = not _offers.is_empty()
 	_clear_party_view()
 	_invitations.clear()
+	_offers.clear()
 	if had_invitations:
 		invitation_changed.emit()
+	if had_offers:
+		share_offer_changed.emit()
 
 
 ## Builds one invitation from a wire message: the countdown starts at

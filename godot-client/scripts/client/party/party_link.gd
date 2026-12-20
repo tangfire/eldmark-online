@@ -56,6 +56,9 @@ var _actor_ref: String = ""
 ## only if it is still the current invitation — a late answer can never
 ## delete a newer card.
 var _pending_respond: String = ""
+## The offer id of the in-flight quest_share_respond (M6-2C-03 §3): the
+## card is retired only when the SERVER confirms this answer.
+var _pending_share: String = ""
 
 
 ## Arms the link on the chat socket (the SAME socket instance [ChatLink]
@@ -71,7 +74,8 @@ func bind(socket: NakamaSocket, generation: int, actor_ref: String,
 		party_state.switch_character_view()
 		_go_fed = false
 	if not actor_ref.is_empty() and actor_ref != _actor_ref:
-		_pending_respond = "" # the old character's in-flight answer dies here
+		_pending_respond = "" # the old character's in-flight answers die here
+		_pending_share = ""
 	_socket = socket
 	_generation = generation
 	_actor_ref = actor_ref
@@ -94,6 +98,7 @@ func reset() -> void:
 	_generation = 0
 	_actor_ref = ""
 	_pending_respond = ""
+	_pending_share = ""
 
 
 # --- commands (C→S) -----------------------------------------------------------------
@@ -178,19 +183,29 @@ func request_snapshot() -> bool:
 	return _rpc("party_snapshot", {})
 
 
-## Offers the active quest [param quest_id] to the eligible members.
+## Offers a quest to the eligible members. [param quest_id] may be
+## EMPTY: the client keeps no quest state of its own, so the server
+## offers the sender's OLDEST active quest — the same
+## derive-when-absent contract as the invitation's target_ref
+## (M6-2C-03 §3; the entry point is [code]/compartir[/code]).
 func send_share_offer(quest_id: String) -> bool:
 	return _rpc("quest_share_offer", {
 		"quest_id": quest_id,
 	})
 
 
-## Accepts or declines the share offer [param offer_id].
+## Accepts or declines the share offer [param offer_id]. The card is
+## retired only on the server's CONFIRMED answer (the same rule as a
+## party invitation); a failure keeps it for a retry.
 func send_share_response(offer_id: String, accept: bool) -> bool:
-	return _rpc("quest_share_respond", {
-		"offer_id": offer_id,
-		"accept": accept,
-	})
+	_pending_share = offer_id
+	if not _rpc("quest_share_respond", {
+			"offer_id": offer_id,
+			"accept": accept,
+	}):
+		_pending_share = ""
+		return false
+	return true
 
 
 
@@ -225,8 +240,10 @@ func dispatch(data: Dictionary) -> bool:
 		"party_snapshot":
 			_party_state.apply_snapshot_json(data)
 		"quest_share_offer":
+			_party_state.apply_offer_json(data)
 			share_offer_received.emit(data)
 		"quest_share_offer_cancelled":
+			_party_state.cancel_offer_json(data)
 			share_offer_cancelled.emit(str(data.get("offer_id", "")))
 		_:
 			return false # a party_* type we do not know yet
@@ -299,6 +316,11 @@ func _rpc_async(rpc: String, body: String, my_generation: int) -> void:
 				_party_state.cancel_invitation_json(
 					{"invite_id": _pending_respond, "reason": "answered"})
 			_pending_respond = ""
+		# a CONFIRMED share answer retires the offer card it was sent for
+		if rpc == "quest_share_respond" and not _pending_share.is_empty():
+			if _party_state != null:
+				_party_state.cancel_offer_json({"offer_id": _pending_share})
+			_pending_share = ""
 		command_ok.emit(rpc, answered)
 		return
 	_failed(rpc, int(answered.get("code", -1)),
@@ -314,6 +336,10 @@ func _failed(rpc: String, code: int, message: String) -> void:
 		_pending_respond = ""
 		if code == -1:
 			request_snapshot()
+	if rpc == "quest_share_respond":
+		# the card stays for a retry (a share is not in the snapshot, so
+		# there is nothing to pull back — the server re-offers if needed)
+		_pending_share = ""
 	if rpc == "party_snapshot" and _party_state != null:
 		# the request failed: the next gap may ask again (the reconnect
 		# bind pulls one regardless)

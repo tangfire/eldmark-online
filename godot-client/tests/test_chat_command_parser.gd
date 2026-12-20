@@ -170,3 +170,15 @@ func test_command_table_is_consistent() -> void:
 func test_stuck_command_has_a_canonical_and_a_spanish_name() -> void:
 	for text: String in ["/stuck", "/atascado", "/STUCK", "/Atascado  "]:
 		assert_eq(ChatCommandParser.parse(text).kind, Kind.STUCK, text)
+
+
+## /compartir is a party command (M6-2C-03 §3): it parses to Kind.SHARE,
+## appears in the help with its usage, and takes no argument — the
+## server derives the quest.
+func test_share_command() -> void:
+	assert_eq(ChatCommandParser.parse("/compartir").kind, Kind.SHARE, "/compartir")
+	assert_eq(ChatCommandParser.parse("/COMPARTIR").kind, Kind.SHARE, "in capitals")
+	assert_eq(ChatCommandParser.parse("/Compartir").kind, Kind.SHARE, "mixed case")
+	var help: PackedStringArray = ChatCommandParser.help_lines("compartir")
+	assert_true(help[0].begins_with("/compartir"), "the detail starts with the usage")
+	assert_true(help.size() >= 2, "and explains what it shares")

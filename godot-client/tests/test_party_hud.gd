@@ -377,6 +377,47 @@ func test_go_mode_frames_follow_the_char_ref() -> void:
 ## Kick and transfer must name an EXPLICIT target: in Go mode a display
 ## name several members answer to is refused with a notice instead of a
 ## guess, while a unique name resolves to its CharRef (M6-2C-03 §3).
+## The share prompt and its entry point (M6-2C-03 §3): the Spanish text
+## shows the TITLE, the response routes through the Go link (a failure
+## keeps the card for a retry), the server's cancellation retires it, and
+## /compartir reaches send_share_offer("") — the server derives the quest.
+func test_the_share_prompt_and_the_compartir_entry() -> void:
+	var hud: PartyHud = _track(PartyHud.new()) as PartyHud
+	hud.bind(_client)
+	var prompt: QuestSharePrompt = hud.get_share_prompt()
+	assert_false(prompt.visible, "without an offer there is no prompt")
+	_party.apply_offer_json({"type": "quest_share_offer",
+			"offer_id": "share:cr_a:1", "quest_id": "ford_captain_felled",
+			"title": "The Ford Captain must fall", "from": "cr_a",
+			"from_name": "Ana", "ttl_seconds": 60})
+	assert_true(prompt.visible, "the offer shows")
+	assert_eq(prompt.get_title_text(), "Ana te ofrece la misión The Ford Captain must fall",
+			"the Spanish text with the title (never a raw id)")
+	assert_near(prompt.get_seconds_left(), 60, 1.0, "sixty seconds remain")
+	# the response goes through the Go link; without a socket it refuses
+	# cleanly and the card stays for a retry
+	var chat_link: ChatLink = _track(ChatLink.new()) as ChatLink
+	_client.chat_link = chat_link
+	var link: PartyLink = PartyLink.new()
+	chat_link.party_link = link
+	var routed: Array[String] = []
+	link.command_failed.connect(func(rpc: String, code: int, message: String) -> void:
+		routed.append(rpc))
+	assert_false(prompt.respond(true), "without a socket the answer does not go out")
+	assert_eq(PackedStringArray(routed), PackedStringArray(["quest_share_respond"]),
+			"but the link was asked")
+	assert_true(prompt.visible, "the card stays for a retry")
+	# the server's cancellation (expired / superseded / answered) retires it
+	_party.cancel_offer_json({"type": "quest_share_offer_cancelled",
+			"offer_id": "share:cr_a:1", "reason": "superseded"})
+	assert_false(prompt.visible, "the prompt leaves with the offer")
+	# the entry point: /compartir reaches send_share_offer("")
+	assert_false(hud.handle_command(ChatCommandParser.parse("/compartir")),
+			"the share is attempted (its send fails here: no socket)")
+	assert_eq(PackedStringArray(routed), PackedStringArray(["quest_share_respond",
+			"quest_share_offer"]), "the entry point reached the link")
+
+
 func test_kick_and_transfer_refuse_an_ambiguous_name() -> void:
 	var chat_link: ChatLink = _track(ChatLink.new()) as ChatLink
 	_client.chat_link = chat_link

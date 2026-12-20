@@ -20,6 +20,7 @@ const TEXT_AMBIGUOUS: String = "Varios miembros se llaman «%s»: el nombre debe
 
 var _client: NetClient = null
 var _prompt: PartyInvitePrompt = null
+var _share_prompt: QuestSharePrompt = null
 var _frames: PartyFrames = null
 var _req_seq: int = 0
 
@@ -38,6 +39,9 @@ func _init() -> void:
 	_prompt = PartyInvitePrompt.new()
 	_prompt.name = "Invitacion"
 	add_child(_prompt)
+	_share_prompt = QuestSharePrompt.new()
+	_share_prompt.name = "CompartirMision"
+	add_child(_share_prompt)
 	_frames = PartyFrames.new()
 	_frames.name = "Marcos"
 	add_child(_frames)
@@ -50,11 +54,17 @@ func bind(client: NetClient, camera_rig: CameraRig = null, allowed_holder: Objec
 	_client = client
 	var party: PartyState = client.get_party() if is_instance_valid(client) else null
 	_prompt.bind(party, client, camera_rig, allowed_holder)
+	_share_prompt.bind(party, client, camera_rig, allowed_holder)
 	_frames.bind(party, client)
 
 
 func get_prompt() -> PartyInvitePrompt:
 	return _prompt
+
+
+## The quest share prompt (accept / decline a mate's offer).
+func get_share_prompt() -> QuestSharePrompt:
+	return _share_prompt
 
 
 func get_frames() -> PartyFrames:
@@ -104,6 +114,11 @@ func handle_command(command: ChatCommandParser.Command) -> bool:
 				if command.kind == ChatCommandParser.Kind.KICK:
 					return link.send_kick(ref, party2.party_id, req)
 				return link.send_transfer(ref, party2.party_id, req)
+			ChatCommandParser.Kind.SHARE:
+				# the share entry point (M6-2C-03 §3): no quest id travels
+				# from here — the client keeps no quest state, the server
+				# offers the sender's oldest active quest
+				return link.send_share_offer("")
 		return false
 	match command.kind:
 		ChatCommandParser.Kind.INVITE:

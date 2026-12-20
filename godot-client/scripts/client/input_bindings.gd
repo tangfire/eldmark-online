@@ -64,6 +64,11 @@ static func ensure_defaults() -> void:
 	_ensure_keys(&"chat_open", [KEY_ENTER, KEY_KP_ENTER])
 	_ensure_key(&"party_accept", KEY_Y)
 	_ensure_key(&"party_decline", KEY_N)
+	# Quest share prompt (M6-2C-03 §3): its OWN keys, so an invitation
+	# and a share can be on screen at once without one press answering
+	# both.
+	_ensure_key(&"quest_share_accept", KEY_U)
+	_ensure_key(&"quest_share_decline", KEY_O)
 	# Player menu (SOC-07). It used to be T, provisional: T is the stamina potion since phase 4
 	# (docs/abilities.md, section 0, and section 11.7).
 	_ensure_key(&"social_menu", KEY_G)

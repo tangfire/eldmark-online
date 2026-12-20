@@ -569,3 +569,54 @@ func test_unarmed_link_refuses_commands_cleanly() -> void:
 	link.bind(null, 1, "cr_a", state)
 	assert_true(not link.active,
 			"activation additionally requires the live socket")
+
+
+## The share offer lifecycle in the state (M6-2C-03 §3): keyed by id, a
+## redelivery changes nothing, the server's cancellation (expired /
+## superseded / answered) retires it, the wall-clock deadline is the
+## lost-notice backup, and the disconnect cleanup drops it — shares are
+## never part of the reconnect snapshot.
+func test_share_offer_lifecycle_in_state() -> void:
+	var state: PartyState = PartyState.new()
+	var changes: Array = []
+	state.share_offer_changed.connect(func() -> void: changes.append(1))
+	state.apply_offer_json({"type": "quest_share_offer",
+			"offer_id": "share:cr_a:1", "quest_id": "ford_captain_felled",
+			"title": "The Ford Captain must fall", "from": "cr_a",
+			"from_name": "Ana", "ttl_seconds": 60})
+	var offer: PartyState.ShareOffer = state.get_current_offer()
+	assert_true(offer != null, "the offer landed")
+	assert_eq(offer.quest_id, "ford_captain_felled", "the quest id")
+	assert_eq(offer.title, "The Ford Captain must fall", "the title the prompt shows")
+	assert_eq(offer.from_name, "Ana", "the offering mate")
+	assert_eq(changes.size(), 1, "one notification")
+	# a redelivery changes nothing (the countdown must not restart)
+	state.apply_offer_json({"type": "quest_share_offer",
+			"offer_id": "share:cr_a:1", "quest_id": "ford_captain_felled",
+			"from": "cr_a", "from_name": "Ana", "ttl_seconds": 60})
+	assert_eq(state.get_offers().size(), 1, "a redelivered offer does not duplicate")
+	assert_eq(changes.size(), 1, "and does not notify again")
+	# the server's cancellation retires it (expired / superseded / answered)
+	state.cancel_offer_json({"type": "quest_share_offer_cancelled",
+			"offer_id": "share:cr_a:1", "reason": "superseded"})
+	assert_eq(state.get_offers().size(), 0, "the cancellation retired it")
+	assert_eq(changes.size(), 2, "with a notification")
+	# an unknown id is a no-op
+	state.cancel_offer_json({"type": "quest_share_offer_cancelled",
+			"offer_id": "share:cr_a:9", "reason": "expired"})
+	assert_eq(changes.size(), 2, "an unknown cancellation changes nothing")
+	# the wall-clock deadline is the lost-notice backup
+	state.apply_offer_json({"type": "quest_share_offer",
+			"offer_id": "share:cr_a:2", "quest_id": "ford_captain_felled",
+			"from": "cr_a", "from_name": "Ana", "ttl_seconds": 0})
+	assert_eq(state.get_offers().size(), 1, "it lands first")
+	assert_eq(state.prune_expired_offers(Time.get_ticks_msec() + 1), 1,
+			"the deadline retires it")
+	assert_eq(state.get_offers().size(), 0, "gone")
+	# the disconnect cleanup drops it (a re-offer is the only restore)
+	state.apply_offer_json({"type": "quest_share_offer",
+			"offer_id": "share:cr_a:3", "quest_id": "ford_captain_felled",
+			"from": "cr_a", "from_name": "Ana", "ttl_seconds": 60})
+	assert_eq(state.get_offers().size(), 1, "it is pending")
+	state.clear_go_view()
+	assert_eq(state.get_offers().size(), 0, "the disconnect cleanup dropped it")

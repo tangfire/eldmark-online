@@ -257,7 +257,7 @@ func submit(text: String) -> void:
 			for line: String in ChatCommandParser.help_lines(command.topic):
 				add_system_text(line)
 		ChatCommandParser.Kind.INVITE, ChatCommandParser.Kind.LEAVE, ChatCommandParser.Kind.KICK, \
-				ChatCommandParser.Kind.LEADER:
+				ChatCommandParser.Kind.LEADER, ChatCommandParser.Kind.SHARE:
 			_party(command)
 		ChatCommandParser.Kind.STUCK:
 			_stuck()

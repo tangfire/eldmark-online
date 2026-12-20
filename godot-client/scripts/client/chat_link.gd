@@ -173,7 +173,11 @@ func _on_party_command_failed(rpc: String, _code: int, message: String) -> void:
 ## pending — PARTY_MIGRATION §17 — so the offer must at least be seen).
 func _on_share_offer(offer: Dictionary) -> void:
 	var from_name := str(offer.get("from_name", offer.get("from", "")))
-	var quest := str(offer.get("quest_id", ""))
+	# the title when the server sends one (a player reads a title, not
+	# an id); the raw id is the fallback for older servers
+	var quest := str(offer.get("title", ""))
+	if quest.is_empty():
+		quest = str(offer.get("quest_id", ""))
 	if from_name.is_empty() or quest.is_empty():
 		return
 	party_system_line.emit("%s te ofrece la misión %s" % [from_name, quest])

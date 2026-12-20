@@ -52,6 +52,10 @@ enum Kind {
 	KICK,
 	## [code]/lider nombre[/code].
 	LEADER,
+	## [code]/compartir[/code]: shares the oldest active quest of the
+	## sender with the group (the server derives the quest — the client
+	## keeps no quest state, M6-2C-03 §3).
+	SHARE,
 	## [code]/atascado[/code] or [code]/stuck[/code]: asks to be taken to a safe point (MUN-41).
 	STUCK,
 	## A command that does not exist.
@@ -90,6 +94,8 @@ const COMMANDS: Array[Dictionary] = [
 			"help": "El líder echa a un miembro del grupo."},
 	{"id": &"leader", "names": ["lider"], "usage": "/lider nombre",
 			"help": "El líder cede el mando del grupo a otro miembro."},
+	{"id": &"share", "names": ["compartir"], "usage": "/compartir",
+			"help": "Compartes tu misión activa más antigua con el grupo: quienes no la tengan pueden aceptarla en su propio progreso."},
 	{"id": &"ignore", "names": ["ignorar"], "usage": "/ignorar nombre",
 			"help": "Dejas de recibir los mensajes y las invitaciones de ese jugador (de toda su cuenta)."},
 	{"id": &"unignore", "names": ["designorar"], "usage": "/designorar nombre",
@@ -179,6 +185,8 @@ static func parse(line: String) -> Command:
 			_parse_with_name(command, spec, rest, Kind.LEADER)
 		&"leave":
 			command.kind = Kind.LEAVE
+		&"share":
+			command.kind = Kind.SHARE
 		&"stuck":
 			command.kind = Kind.STUCK
 		&"ignore", &"unignore", &"report":
