@@ -1,8 +1,12 @@
-# 组队正式验收手册（M6-2C-NIGHT-02 Q）
+# 组队正式验收手册（M6-2C-NIGHT-02 Q，M6-2C-05 更新）
 
-本手册是组队功能**未来实机验收的单一依据**（PARTY_MIGRATION §14 引用）。
-今晚只准备、不执行图形/线上部分（§17）。所有命令从 `eldmark-online/` 根目录
-执行；每次运行写入独立证据目录 `test-results/m6-party-e2e/run-<时间戳>/`。
+本手册是组队功能**实机验收的单一依据**（PARTY_MIGRATION §14 引用）。
+M6-2C-05 起，headless 探针与限速探针已在**隔离 Compose 栈**上真实执行
+（`scripts/m6_party_e2e.sh`：独立项目名/容器/卷/网络、动态空闲端口、
+本分支源码构建插件并以签名心跳核验；`PARTY_E2E=PASS`、
+`RATE_BURST=PASS`，证据 `test-results/m6-2c-05/<run-id>/e2e-real/`）。
+图形双窗口部分由 `--party-live=<role>` 角色探针驱动（见 §1）；
+证据目录 `test-results/m6-2c-05/<run-id>/l5/`。
 
 ## 1. 双 Zone 组队演示（≥2 名真实 Godot 客户端）
 
@@ -36,14 +40,21 @@ zone A/B（vado_gris_a/b）、`go vet`+组队包测试门禁。
    +1s 恰补1（第7过第8拒）、+4s 补4、长空闲后满桶。**8 条跨>3s 的
    突发在规则上本来就会被补令牌放行——它不构成稳定反例**，验收以桶
    数学+拒绝码+恢复为准。
-2. **独立已绑定 WS 突发探针**（已实现、待执行）：
-   `godot-client/tools/rate_burst_probe.gd` —— 自签 chat_presence
-   （本地 HMAC-SHA256/base64url，与 Go 端逐字节同构）、chat_bind 绑定
-   后连发8条唯一文本，逐条记录 `sent_ms/delta_ms/code/message`，产出
-   `admitted/rate_refused/other_refused/span_ms` 报告；验收员据此核对
-   到达跨度与桶状态。执行方式：
-   `godot --headless --path godot-client -s res://tools/rate_burst_probe.gd -- --host=… --key=… --report=…`
-   （真实模式由 `scripts/m6_party_e2e.sh` 调起；**今晚不执行**）。
+2. **独立已绑定 WS 突发探针**（M6-2C-05 已真实执行，**RATE_BURST=PASS**）：
+   `godot-client/tools/rate_burst_probe.gd` —— **真实创建并 join_zone 的
+   角色**（CharRef 来自票据 claims，chat_bind 查角色存档，设备名拼造
+   会被拒）、自签 chat_presence 指向探针**自建的端点**（该端点带签名
+   应答 `/chat_peers`：`chatpeers|ref|channel|ts`、±60s——Nakama 在容器
+   内按 presence query_addr 拨 zone 路由，127.0.0.1 不可达会全数
+   `zone routing unavailable`）、SAY 频道（与图形输入链同走 talk 桶）、
+   连发8条唯一文本逐条记录 `sent_ms/delta_ms/code/message`。
+   **WS 判拒须知**：Nakama 的 socket pipeline 把一切 runtime code 恒替
+   为 `RUNTIME_FUNCTION_EXCEPTION(7)`（pipeline_rpc.go），因此按服务端
+   文案（`Hablas demasiado rápido.`，或一秒节流吞掉的空行——唯一文本
+   排除了重复行这条同样可空的路径）判定，绝不能只看 code。
+   本轮实测：突发8→**5放行、3拒**（首拒248ms）→+3.5s **恢复发送成功**
+   （3766ms）→ 放行6条**各回显恰一次**、被拒零投递、`peer_queries=6`；
+   服务端规则未做任何放宽。
 
 **服务端限流规则保持原样**（1/s、突发5、公开频道链接禁令、重复行10s），
 不为通过验收而放宽；"未触发"绝不记为"已通过"。
@@ -69,3 +80,16 @@ zone A/B（vado_gris_a/b）、`go vet`+组队包测试门禁。
 
 - 真实模式的其余 BLOCKED 条件（端口占用、缺依赖、栈/区不健康、
   探针缺失）照旧——**绝不伪造 PASS**。
+
+**M6-2C-05 实测**（`e2e-real/`，隔离栈、本分支插件、真实双 Zone 进程）：
+`PARTY_E2E=PASS` —— 上表旅程经 `tools/probe_journey.gd` 的 **11 个具名
+用例**在真实 Nakama/WS 上全过（`bind_both`、`invite_and_roster`、
+`cross_zone_status`、`presence_renewal_keeps_both`、`party_chat_echo`、
+`reconnect_restore`、`same_party_before_share`、
+`cross_zone_share_reaches_nobody`、`zone_return_full_roster`、
+`share_same_zone_progress`、`leave_clears_both_views`），报告经脚本
+校验（run_id 匹配、非零用例、无重名、result 枚举、**recipients 集合
+相等**、`ok:true`）；用例名由 `tests/test_party_probe.gd` 的注册表钉死
+（缺项/重复即红）。跨区状态帧走真实拉取链：presence `query_addr` →
+容器内 Nakama 拉探针端点 → 代次门 → 合帧 → WS 推送。
+图形窗口层的 `--party-live` 结果见 `l5/summary.json`（本轮随附）。

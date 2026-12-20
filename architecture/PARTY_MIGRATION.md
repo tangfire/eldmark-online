@@ -812,43 +812,43 @@ leader_changed 指向现队长等）。失败输出 **seed + 步骤 + 完整操�
   快照恢复（推送永不回滚已提交命令）；目录查询失败=整命令拒绝
   （ErrDirectory），绝不读成否定事实。
 
-##17. 待引擎/实机验证清单（04 后更新：引擎测试已跑，余下为实机项）
+##17. 待引擎/实机验证清单（05 后更新：隔离栈与限速已实跑，余下为图形层）
 
-**04 轮已实际执行（证据 `test-results/m6-2c-04/20261220-200043/`）**：
-- Godot 4.7.2 headless `--import` rc=0（5 次，含增量）；窗口模式（真实
-  Vulkan/RTX 渲染路径）party_hud 也14 项通过。
-- `tests/test_party_link.gd` **20 PASS**、`test_party_hud.gd` **14 PASS**
-  （headless 与窗口两跑）、`test_social_menu.gd` **14 PASS**、
-  `test_chat_command_parser.gd` **12 PASS**、`test_party_probe.gd`
-  **7 PASS** —— 03 轮的接收器规则、CharRef 帧、重名、分享弹窗、
-  /compartir、探针 A/B/C/E 断言全部在引擎内执行通过。
-- 引擎抓出并修复的静态检查盲区：`test_party_link.gd` 的 `//` 注释
-  （整文件加载失败）、`help_lines` 单名命令单行、rate probe 的
-  `Marshalls.b64_encode`（Godot4 无此函数）与 `code` 字段误读、
-  探针在 socket 前发 presence、seq 恒为1、离队先于分享、
-  HTTP 端点对残缺请求回200。
-- Go 侧：nakama vet+build+test4 包、zone vet+build+test5 包全绿
-  （含 internal/e2e112s），gofmt 触及文件干净；`-race` 仍需 gcc（未装）。
+**05 轮已实际执行（证据 `test-results/m6-2c-05/20261220-221744/`）**：
+- **Terrain3D 已恢复**（审计方自 eldmark-online 拷回，两个 DLL 与
+  eldmark-original 同名文件哈希相等）：`scripts/m6_preflight.sh` 改为
+  按 `terrain.gdextension` 实际声明的路径核验本机文件（不再拿
+  `.godot/imported` 的 terrain 资源充数），缺库时打印经版本核验的
+  本地恢复步骤；`bin/` 被忽略、**未提交 DLL**。`terrain3d_headless`
+  因此恢复 **7 PASS**。
+- **L1 引擎**：`--import` rc=0（v4.7.2.stable）；`party_link` **20**、
+  `party_hud` **14**、`social_menu` **14**、`chat_command_parser` **12**、
+  `party_probe` **11**、`terrain3d_headless` **7** 全 PASS（`l1-*.log`）。
+- **L2 跨语言回环**：测试副本起 `check_endpoint.gd` → 读**本次新生成**
+  的 `review_addr.txt` → `REVIEW_ENDPOINT` 传 Go
+  `TestReview04GodotLive` → PASS，`pulls=1 rejects=1`，跳过不记作通过
+  （`l2-endpoint-*.log`）。
+- **L3 隔离栈真实 e2e：`PARTY_E2E=PASS`** —— 独立 Compose 项目
+  （动态空闲端口、无 container_name、postgres 仅内网、`service_healthy`
+  才 migrate、渲染配置校验）、本分支源码构建插件（sha256+镜像+签名
+  正向心跳 `state:draining`，RPC 用 runtime http key `defaulthttpkey`）、
+  双 Go Zone、探针11 用例+报告校验全绿（`e2e-real/`）。六项复核发现
+  先红后绿（`a1-red/a1-green`、`probe-red/probe-green/probe-s1`）。
+- **L6 限速：`RATE_BURST=PASS`**：真实角色、SAY 频道同 talk 桶、探针
+  自建带签名 `/chat_peers` 端点；突发8→5放行3拒（首拒248ms）→
+  +3.5s 恢复成功→放行各回显恰一次、拒收零投递；WS 恒 code7 故按服务端
+  文案判拒；服务端规则未放宽（§2/验收手册有细节）。
+- Go 侧：nakama vet+test4 包 ok；zone game/reward/control ok、
+  `internal/e2e` **单包全绿112s**（`./...` 并行负载下
+  `TestSnapshotImpairRecovery` 偶发 roster56/57——该包本轮零改动且
+  不 import 所改 control，单测/单包均过：`go-final.log`、
+  `go-zone-retry.log`、`go-e2e-alone.log`）；gofmt 触及文件干净
+  （全仓286 个 CRLF 为既有）。
 
 **仍待实机/环境的项（准确原因）**：
-- **原生库缺失**：`addons/terrain_3d/bin/libterrain.windows.*.dll`
-  不在检出中（gdextension 指向它，src/ 只有脚本部分）→ 世界场景
-  `vado_gris.tscn` 加载失败、6 个依赖 Terrain3D 类型的测试文件
-  （test_client_settings/test_client_zone/test_terrain3d_headless/
-  test_vado_gris_scenery/test_vado_gris_zone/test_zone_map）carga
-  失败（既有问题，与本轮改动无关）；**图形客户端 client_main 开机
-  即因同一缺库无法进入世界场景**（Vulkan 启动正常，日志
-  `graphical-client-boot.log`）。补库需 scons/VS 工具链编译该
-  GDExtension——按约束未安装任何软件。
-- **真实双区 e2e BLOCKED**：端口5432/8450/24700-24701 被既有
-  `template_nk_*` 容器（27h）与残留 `/tmp/go-zone.exe` 占用；脚本
-  按设计报 `port conflict:5432 (never killed)`、锁已释放、未动任何
-  既有进程/容器/数据（`e2e-real.log`、`e2e-report-copy.txt`）。
-  端口空闲后重跑即可；探针8 用例与限速探针的真实执行随之解禁。
-- 图形会话内的人工观察项（邀请键位、皇冠视觉、离线变灰、分享弹窗、
-  输入焦点）：数据与输入路径已由窗口模式引擎测试覆盖（真实
-  push_input 过真实弹窗/帧），完整会话验收待上面两条解禁。
-- 聊天 attempt10 图形验收、限速探针实跑：同待端口解禁。
+- **L4/L5 图形双窗口验收**：`--party-live` 角色探针对隔离栈执行
+  19 项玩家操作清单（弹窗/皇冠/离线变灰/焦点恢复、双区真实采样、
+  ≥3 角色踢人/转让），结果 `test-results/m6-2c-05/<run-id>/l5/`。
 - `CGO_ENABLED=1 go test -race`：需 gcc（本机无，未安装）。
 
 **未完成功能**：无。**文案待定**：组队 RPC 英文系统行（§16）仍待
