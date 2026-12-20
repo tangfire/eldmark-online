@@ -110,21 +110,19 @@ func _run() -> void:
 	for i: int in range(BURST):
 		var sent_ms: int = Time.get_ticks_msec() - base_ms
 		var payload := JSON.stringify({
-			"actor_ref": ref, "channel":1,
+			"actor_ref": ref,
+			# the SERVER's exact constant: chat_send.go chatChannelZone=1
+			# (ChatChannel.Id.ZONE) — the talk bucket the burst measures
+			"channel": ChatChannel.Id.ZONE,
 			"text": "burst line %d" % i,
 			"request_id": "burst-%s-%d" % [device_id, i],
 		})
 		var res = await socket.rpc_async("chat_send", payload)
-		var code: int = -1
-		var message: String = ""
-		if res == null:
-			message = "no answer"
-		elif res.is_exception():
-			code = int(res.get_exception().get("code", -1)) \
-					if "code" in res.get_exception() else -1
-			message = str(res.get_exception().message)
-		else:
-			code = 0
+		# the runtime code lives on NakamaException.status_code — there
+		# is NO "code" property (the old reader saw -1 on every refusal
+		# and misclassified real rate limits as "other") — M6-2C-04 E
+		var code: int = ProbeRpc.code_of(res)
+		var message: String = ProbeRpc.error_of(res)
 		_sends.append({"i": i, "sent_ms": sent_ms,
 				"delta_ms": sent_ms - (0 if i == 0 else int(_sends[i - 1].sent_ms)),
 				"code": code, "message": message})
@@ -211,4 +209,4 @@ func hmac_sha256_base64url(key: PackedByteArray, message: String) -> String:
 	outer.start(HashingContext.HASH_SHA256)
 	outer.update(opad)
 	outer.update(inner_hash)
-	return Marshalls.b64_encode(outer.finish()).replace("+", "-").replace("/", "_").replace("=", "")
+	return Marshalls.raw_to_base64(outer.finish()).replace("+", "-").replace("/", "_").replace("=", "")
