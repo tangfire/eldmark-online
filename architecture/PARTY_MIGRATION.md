@@ -846,9 +846,13 @@ leader_changed 指向现队长等）。失败输出 **seed + 步骤 + 完整操�
   （全仓286 个 CRLF 为既有）。
 
 **仍待实机/环境的项（准确原因）**：
-- **L4/L5 图形双窗口验收**：`--party-live` 角色探针对隔离栈执行
-  19 项玩家操作清单（弹窗/皇冠/离线变灰/焦点恢复、双区真实采样、
-  ≥3 角色踢人/转让），结果 `test-results/m6-2c-05/<run-id>/l5/`。
+- **L4/L5 图形双窗口验收：19/19 PASS**（`l5/summary.json`）：
+  `--party-live` 角色探针在真实窗口以真输入事件跑完19 项玩家操作
+  （弹窗 Y/N/U/O、聊天框输入、皇冠、离线变灰、焦点恢复、双区真实
+  采样 HP/位置、≥3 角色踢人/转让、好友菜单邀请、同名歧义拒绝）；
+  过程中实修 d6f56bb（Go Zone SPAWN 漏填 Realm → SocialTarget 恒
+  null，红绿测试 `TestSpawnEventCarriesRealm`），17 号复跑转 PASS。
+  证据 `test-results/m6-2c-05/20261220-221744/l5/attempt-1..11/`。
 - `CGO_ENABLED=1 go test -race`：需 gcc（本机无，未安装）。
 
 **未完成功能**：无。**文案待定**：组队 RPC 英文系统行（§16）仍待
