@@ -311,3 +311,35 @@ func TestQuestShareCrossDayBoundary(t *testing.T) {
 		t.Fatalf("fresh daily = %+v, want today's period at stage0", a)
 	}
 }
+
+// An UNNAMED offer shares the sender's OLDEST active quest — the client
+// keeps no quest state of its own, so the server derives it, the same
+// derive-when-absent contract as the invitation's target_ref
+// (M6-2C-03 §3). With nothing active there is simply nothing to share.
+func TestQuestShareOfferDerivesOldestActive(t *testing.T) {
+	board := NewQuestShareBoard()
+	// two held quests: fort_conquer was accepted FIRST (the older one)
+	q := &QuestProgress{Active: []ActiveQuest{
+		{QuestID: "fort_conquer", AcceptedAt: shareNow},
+		{QuestID: "ford_captain_felled", AcceptedAt: shareNow + 60},
+	}}
+	sender := member("cr_leader", "z1", q)
+	eligible := member("cr_mate", "z1", &QuestProgress{})
+	party := []ShareMember{sender, eligible}
+
+	offer, _, err := board.Offer("cr_leader", "", "z1", party, shareTestParty, shareNow)
+	if err != nil {
+		t.Fatalf("unnamed offer: %v", err)
+	}
+	if offer.QuestID != "fort_conquer" {
+		t.Fatalf("quest = %q, want the OLDEST active (fort_conquer)", offer.QuestID)
+	}
+
+	// a sender with nothing active is refused with the quest error —
+	// never a generic share failure
+	bare := member("cr_bare", "z1", &QuestProgress{})
+	if _, _, err := board.Offer("cr_bare", "", "z1",
+		[]ShareMember{bare, eligible}, shareTestParty, shareNow); !errors.Is(err, ErrQuestNotActive) {
+		t.Fatalf("no active quest: err = %v, want ErrQuestNotActive", err)
+	}
+}

@@ -121,6 +121,37 @@ func NewQuestShareBoard() *QuestShareBoard {
 	}
 }
 
+// oldestActive is the quest the sender accepted longest ago ("" when
+// they hold none) — the quest an unnamed offer shares. Active is
+// append-ordered; AcceptedAt makes the choice explicit.
+func oldestActive(q *QuestProgress) string {
+	best := ""
+	var oldest int64
+	for _, a := range q.Active {
+		if best == "" || a.AcceptedAt < oldest {
+			best, oldest = a.QuestID, a.AcceptedAt
+		}
+	}
+	return best
+}
+
+// SenderOffer returns the offer [param from] has live right now — the
+// pre-read the RPC needs so a superseded id can be CANCELLED instead of
+// dying silently under its recipients' prompts (M6-2C-03 §3).
+func (b *QuestShareBoard) SenderOffer(from string) (QuestShareOffer, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	id, live := b.bySender[from]
+	if !live {
+		return QuestShareOffer{}, false
+	}
+	o, ok := b.offers[id]
+	if !ok {
+		return QuestShareOffer{}, false
+	}
+	return *o, true
+}
+
 func shareMember(party []ShareMember, ref string) (ShareMember, bool) {
 	for _, m := range party {
 		if m.Ref == ref {
@@ -137,23 +168,36 @@ func shareMember(party []ShareMember, ref string) (ShareMember, bool) {
 // is in the SAME zone and for whom CanAccept passes right now ("reaches
 // whoever meets the requirements and has not done it").
 //
-// Validation order: definition → sender in party → sender holds the quest
-// active → cooldown. A refused attempt does not consume the3 s cooldown;
-// a new offer supersedes the sender's previous one.
+// Validation order: sender in party -> (an UNNAMED offer derives the
+// sender's oldest active quest) -> definition -> sender holds the quest
+// active -> cooldown. A refused attempt does not consume the3 s cooldown;
+// a new offer supersedes the sender's previous one - and its recipients
+// now receive an explicit cancellation (M6-2C-03 section 3).
 func (b *QuestShareBoard) Offer(from, questID, zone string, members []ShareMember,
 	partyID party.PartyID, now int64) (QuestShareOffer, []string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	def, ok := questDef(questID)
-	if !ok {
-		return QuestShareOffer{}, nil, ErrQuestNotFound
-	}
 	sender, ok := shareMember(members, from)
 	if !ok {
 		return QuestShareOffer{}, nil, ErrShareNotInParty
 	}
 	senderQ := progressOf(sender)
 	senderQ.resetExpiredDaily(now)
+	if questID == "" {
+		// No quest named: the client keeps no quest state of its own,
+		// so the server offers the sender's OLDEST active quest — the
+		// same derive-when-absent contract as the invitation's
+		// target_ref (M6-2C-03 §3). With nothing active there is
+		// simply nothing to share.
+		questID = oldestActive(senderQ)
+		if questID == "" {
+			return QuestShareOffer{}, nil, ErrQuestNotActive
+		}
+	}
+	def, ok := questDef(questID)
+	if !ok {
+		return QuestShareOffer{}, nil, ErrQuestNotFound
+	}
 	if !senderQ.IsActive(questID) {
 		// an offer is of a quest the sender HOLDS (active, unfinished)
 		return QuestShareOffer{}, nil, ErrQuestNotActive

@@ -471,3 +471,87 @@ func mustDef(t *testing.T, id string) QuestDefinition {
 	}
 	return def
 }
+
+// The UNNAMED offer end to end: the server derives the held quest, the
+// wire carries its TITLE (a prompt reads a title, never a raw id), and
+// a member with nothing active gets the Spanish refusal instead of a
+// generic failure (M6-2C-03 §3).
+func TestQuestShareOfferDerivesAndTitles(t *testing.T) {
+	f := newShareFixture(t)
+	aRef, bRef := f.alice.CharRef, f.bob.CharRef
+	f.holdQuest(t, "u-alice", "char-alice", "ford_captain_felled")
+
+	out, code := f.callShare(t, rpcIDQuestShareOffer, "u-alice", "sock-alice",
+		`{"actor_ref":"`+aRef+`","quest_id":""}`)
+	if code != 0 {
+		t.Fatalf("unnamed offer: code=%d", code)
+	}
+	var resp questShareResp
+	if err := json.Unmarshal([]byte(out), &resp); err != nil || !resp.OK || resp.OfferID == "" {
+		t.Fatalf("offer response %q: %v", out, err)
+	}
+	f.drain(t)
+	offers := f.rcv.Offers()
+	if len(offers) != 1 || offers[0].QuestID != "ford_captain_felled" {
+		t.Fatalf("receiver offers = %+v, want the derived quest", offers)
+	}
+	if offers[0].Title == "" {
+		t.Fatal("the wire offer carries no title for the prompt")
+	}
+
+	// the OTHER member holds nothing: an unnamed offer has nothing to
+	// share and says so (code9, the quest error family)
+	_, code = f.callShare(t, rpcIDQuestShareOffer, "u-bob", "sock-bob",
+		`{"actor_ref":"`+bRef+`","quest_id":""}`)
+	if code != 9 {
+		t.Fatalf("no active quest: code=%d, want9", code)
+	}
+}
+
+// A NEW offer supersedes the previous id WITH an explicit cancellation:
+// the recipients' prompt for the old id dies at once — never a silent
+// delete that leaves it lingering until the local TTL (M6-2C-03 §3).
+func TestQuestShareSupersededOfferCancelsPrompt(t *testing.T) {
+	f := newShareFixture(t)
+	aRef := f.alice.CharRef
+
+	prev := nowTick
+	now := time.Now().Unix()
+	nowTick = func() int64 { return now }
+	defer func() { nowTick = prev }()
+	f.holdQuest(t, "u-alice", "char-alice", "ford_captain_felled")
+
+	out, code := f.callShare(t, rpcIDQuestShareOffer, "u-alice", "sock-alice",
+		`{"actor_ref":"`+aRef+`","quest_id":"ford_captain_felled"}`)
+	if code != 0 {
+		t.Fatalf("first offer: code=%d", code)
+	}
+	var first questShareResp
+	if err := json.Unmarshal([]byte(out), &first); err != nil || !first.OK {
+		t.Fatalf("first response %q: %v", out, err)
+	}
+	f.drain(t)
+	if n := len(f.rcv.Offers()); n != 1 {
+		t.Fatalf("after the first offer: %d prompts, want1", n)
+	}
+
+	// past the3 s cooldown: the second offer supersedes the first id
+	now += questShareCooldownSeconds
+	out2, code := f.callShare(t, rpcIDQuestShareOffer, "u-alice", "sock-alice",
+		`{"actor_ref":"`+aRef+`","quest_id":"ford_captain_felled"}`)
+	if code != 0 {
+		t.Fatalf("second offer: code=%d", code)
+	}
+	var second questShareResp
+	if err := json.Unmarshal([]byte(out2), &second); err != nil || !second.OK {
+		t.Fatalf("second response %q: %v", out2, err)
+	}
+	if second.OfferID == first.OfferID {
+		t.Fatal("the second offer reused the id")
+	}
+	f.drain(t)
+	offers := f.rcv.Offers()
+	if len(offers) != 1 || offers[0].OfferID != second.OfferID {
+		t.Fatalf("after the supersede: prompts = %+v, want only %s", offers, second.OfferID)
+	}
+}

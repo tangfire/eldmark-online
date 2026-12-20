@@ -73,6 +73,9 @@ func questShareErr(err error) error {
 		return runtime.NewError("quest: not found", 5)
 	case ErrQuestActive:
 		return runtime.NewError("quest: already active", 9)
+	case ErrQuestNotActive:
+		// the unnamed offer found nothing active to share (M6-2C-03 §3)
+		return runtime.NewError("No tienes ninguna misión activa.", 9)
 	case ErrQuestCompleted:
 		return runtime.NewError("quest: already completed", 9)
 	case ErrQuestPrereq:
@@ -212,6 +215,11 @@ func (d *questShareDeps) rpcOffer(ctx context.Context, logger runtime.Logger, db
 	if err != nil {
 		return "", runtime.NewError("quest share: lookup failed, retry", shareCodeFailed)
 	}
+	// Pre-read the sender's live offer: a NEW offer supersedes it, and
+	// the old id must be CANCELLED for its recipients — the board
+	// deletes it silently, which would leave their prompts lingering
+	// until the local TTL (M6-2C-03 §3).
+	old, hadOld := d.board.SenderOffer(string(actor.Ref))
 	offer, recipients, err := d.board.Offer(string(actor.Ref), req.QuestID,
 		rec.ZoneID, members, ps.ID, nowTick())
 	if err != nil {
@@ -222,9 +230,12 @@ func (d *questShareDeps) rpcOffer(ctx context.Context, logger runtime.Logger, db
 	if len(recipients) > 0 {
 		msg := partywire.QuestShareOfferMsg{
 			Type: partywire.TypeShareOffer, OfferID: offer.OfferID,
-			QuestID: req.QuestID, From: string(actor.Ref),
+			QuestID: offer.QuestID, From: string(actor.Ref),
 			FromName: string(actor.Ref), // resolved by the wire layer later
 			TTL:      int(offer.ExpiresAt - nowTick()),
+		}
+		if def, ok := questDef(offer.QuestID); ok {
+			msg.Title = def.Title // the prompt shows a title, never a raw id
 		}
 		if wire, err := partywire.Marshal(msg); err == nil {
 			refs := make([]party.CharRef, 0, len(recipients))
@@ -232,6 +243,26 @@ func (d *questShareDeps) rpcOffer(ctx context.Context, logger runtime.Logger, db
 				refs = append(refs, party.CharRef(r))
 			}
 			d.push.Send(refs, wire)
+		}
+	}
+	// the superseded id dies with an explicit cancellation (reason
+	// "superseded"): never a silent delete under a live prompt
+	if hadOld && old.OfferID != offer.OfferID {
+		if wire, werr := partywire.Marshal(partywire.QuestShareOfferCancelledMsg{
+			Type:    partywire.TypeShareOfferCancelled,
+			OfferID: old.OfferID, Reason: "superseded",
+		}); werr == nil {
+			seen := map[string]bool{}
+			refs := make([]party.CharRef, 0, len(old.Recipients))
+			for _, r := range old.Recipients {
+				if r != "" && !seen[r] {
+					seen[r] = true
+					refs = append(refs, party.CharRef(r))
+				}
+			}
+			if len(refs) > 0 {
+				d.push.Send(refs, wire)
+			}
 		}
 	}
 	out, err := json.Marshal(questShareResp{OK: true, OfferID: offer.OfferID})

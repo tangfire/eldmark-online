@@ -209,9 +209,12 @@ const (
 
 // QuestShareOfferMsg is the pushed offer prompt.
 type QuestShareOfferMsg struct {
-	Type     string `json:"type"`
-	OfferID  string `json:"offer_id"`
-	QuestID  string `json:"quest_id"`
+	Type    string `json:"type"`
+	OfferID string `json:"offer_id"`
+	QuestID string `json:"quest_id"`
+	// Title is the quest's display title (empty on older servers — the
+	// prompt falls back to the id): a player reads a title, not an id.
+	Title    string `json:"title,omitempty"`
 	From     string `json:"from"` // CharRef of the offering member
 	FromName string `json:"from_name"`
 	TTL      int    `json:"ttl_seconds"`
