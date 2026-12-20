@@ -89,17 +89,27 @@ GODOT_BIN="${GODOT:-$ROOT/../.tools/Godot_v4.7.2-stable_win64.exe}"
   && ok "nakama addon" || miss_ "nakama addon"
 [ -d "$ROOT/godot-client/addons/terrain_3d" ] \
   && ok "Terrain3D addon (source)" || warn_ "Terrain3D addon directory missing"
-# the historical trap: Terrain3D's IMPORTED binary lives in .godot/ and is
-# git-ignored — a clean checkout cannot run the map until the editor
-# re-imports it once (never fetched by this script)
-if [ -d "$ROOT/godot-client/.godot" ]; then
-  if ls "$ROOT/godot-client/.godot/imported/"*terrain* >/dev/null 2>&1; then
-    ok "Terrain3D imported binary present"
+# M6-2C-05 §4: verify the NATIVE library at the path terrain.gdextension
+# ACTUALLY declares for this platform. An arbitrary terrain resource
+# under .godot/imported does NOT satisfy this — only the declared
+# binary does (the world scene fails to load without it).
+GD_EXT="$ROOT/godot-client/addons/terrain_3d/terrain.gdextension"
+if [ -f "$GD_EXT" ]; then
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) _gdkey="windows.debug.x86_64" ;;
+    *)                    _gdkey="linux.debug.x86_64" ;;
+  esac
+  # extract the declared path between quotes (no regex escaping traps)
+  _gdline=$(grep -E "^[[:space:]]*${_gdkey}[[:space:]]*=" "$GD_EXT" | head -1)
+  _gdres=$(printf '%s' "$_gdline" | cut -d'"' -f2) # res://addons/...
+  _gdrel=${_gdres#res://}                          # addons/...
+  if [ -n "$_gdrel" ] && [ -f "$ROOT/godot-client/$_gdrel" ]; then
+    ok "Terrain3D native library: $_gdrel (as declared by terrain.gdextension)"
   else
-    warn_ "Terrain3D imported binary absent (.godot/imported): run the editor ONCE to re-import before any real client run"
+    warn_ "Terrain3D native library MISSING: ${_gdrel:-<no ${_gdkey} entry>} — restore a version-matched local copy (cp from ../eldmark-online/godot-client/addons/terrain_3d/bin/ into godot-client/addons/terrain_3d/bin/, SHA256-equal to ../eldmark-original's same-named files), then re-run; bin/ stays git-ignored — never commit the DLL"
   fi
 else
-  warn_ ".godot/ absent: first editor run will import assets (expected on a clean checkout)"
+  warn_ "terrain.gdextension missing — the world scene cannot load"
 fi
 
 echo "-- environment variables (NAMES only, values never printed) --"
