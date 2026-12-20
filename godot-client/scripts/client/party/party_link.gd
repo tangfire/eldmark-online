@@ -16,6 +16,12 @@ extends RefCounted
 ## only and never appears in these messages. [member PartyState.Invitation.invite_id]
 ## round-trips on every accept/decline (a delayed click can never consume a
 ## replacement invitation — the server enforces it too).
+## [br][br]
+## [b]Activation.[/b] [member active] only turns true when chat_bind
+## confirmed THIS character on the live socket; callbacks are isolated
+## by the bound character and the connection generation, and a socket
+## loss or a character switch drops the view this link fed
+## (M6-2C-03 §3).
 
 ## The socket became unusable / a command failed (the UI may retry with a
 ## fresh request id or fall back to the binary path).
@@ -27,9 +33,19 @@ signal share_offer_received(offer: Dictionary)
 ## An incoming share cancellation (expired / superseded).
 signal share_offer_cancelled(offer_id: String)
 
-## True once the link is armed on a live socket (the chat box routes
-## party commands here instead of the binary path).
-var active: bool = false
+## True once chat_bind CONFIRMED a character on a live socket (the chat
+## box routes party commands here instead of the binary path). A socket
+## alone never activates an operation — commands stay refused until the
+## bind succeeds (M6-2C-03 §3).
+var active: bool:
+	get:
+		return _socket != null and not _actor_ref.is_empty()
+
+## True once a partywire message has been reduced into the state on
+## THIS link: the disconnect / character-switch cleanup only ever drops
+## what the Go path itself fed (a binary-path view belongs to the game
+## transport and must survive a chat-socket blip).
+var _go_fed: bool = false
 
 var _socket: NakamaSocket = null
 var _generation: int = 0
@@ -47,21 +63,37 @@ var _pending_respond: String = ""
 ## [param actor_ref] is the bound character (as chat_bind confirmed it).
 func bind(socket: NakamaSocket, generation: int, actor_ref: String,
 		party_state: PartyState) -> void:
+	# a DIFFERENT confirmed character: the old character's view (roster,
+	# status, cards) is not theirs — mark its party dead for late pushes
+	# and drop the view before arming the new one (M6-2C-03 §3)
+	if not actor_ref.is_empty() and not _actor_ref.is_empty() \
+			and actor_ref != _actor_ref and _go_fed and party_state != null:
+		party_state.switch_character_view()
+		_go_fed = false
+	if not actor_ref.is_empty() and actor_ref != _actor_ref:
+		_pending_respond = "" # the old character's in-flight answer dies here
 	_socket = socket
 	_generation = generation
 	_actor_ref = actor_ref
 	_party_state = party_state
-	active = socket != null
+	# the state asks for a snapshot on a revision gap: pull it (the
+	# pending flag inside the state keeps a burst to ONE request)
+	if party_state != null and not party_state.resync_requested.is_connected(_on_resync):
+		party_state.resync_requested.connect(_on_resync)
 
 
 ## Drops the binding (socket lost or a new session took over): pending
-## commands die with their generation, exactly like ChatLink's.
+## commands die with their generation, exactly like ChatLink's, and the
+## Go view this link fed is dropped — the reconnect's snapshot restores
+## it (M6-2C-03 §3). A state this link never fed is left alone.
 func reset() -> void:
+	if _go_fed and _party_state != null:
+		_party_state.clear_go_view()
+	_go_fed = false
 	_socket = null
 	_generation = 0
 	_actor_ref = ""
 	_pending_respond = ""
-	active = false
 
 
 # --- commands (C→S) -----------------------------------------------------------------
@@ -170,8 +202,14 @@ func dispatch(data: Dictionary) -> bool:
 	var ptype := str(data.get("type", ""))
 	if ptype.is_empty():
 		return false
+	var ours := ptype.begins_with("party_") or ptype.begins_with("quest_share_")
 	if _party_state == null:
-		return ptype.begins_with("party_") or ptype.begins_with("quest_share_")
+		return ours
+	if not ours:
+		return false
+	# recognized Go traffic: the view belongs to the Go path — the
+	# disconnect / character-switch cleanup may drop it (M6-2C-03 §3)
+	_go_fed = true
 	match ptype:
 		"party_roster":
 			_party_state.apply_roster_json(data)
@@ -191,7 +229,7 @@ func dispatch(data: Dictionary) -> bool:
 		"quest_share_offer_cancelled":
 			share_offer_cancelled.emit(str(data.get("offer_id", "")))
 		_:
-			return false
+			return false # a party_* type we do not know yet
 	return true
 
 
@@ -199,7 +237,7 @@ func dispatch(data: Dictionary) -> bool:
 
 func _rpc(rpc: String, payload: Dictionary) -> bool:
 	if _socket == null or _actor_ref.is_empty():
-		command_failed.emit(rpc, -1, "not connected")
+		command_failed.emit(rpc, -1, "Sin conexión con el servidor.")
 		return false
 	# every gameplay command carries the bound actor and a request id
 	payload["actor_ref"] = _actor_ref
@@ -212,9 +250,13 @@ func _rpc(rpc: String, payload: Dictionary) -> bool:
 func _rpc_async(rpc: String, body: String, my_generation: int) -> void:
 	if _socket == null or my_generation != _generation:
 		return
+	# callbacks are isolated by the bound character AND the connection
+	# generation (M6-2C-03 §3): a late answer for the old character can
+	# never retire the new one's card or touch the new one's state
+	var my_ref := _actor_ref
 	var res: Variant = await _socket.rpc_async(rpc, body)
-	if my_generation != _generation:
-		return # a newer session took over: the late answer is dropped
+	if my_generation != _generation or my_ref != _actor_ref:
+		return # a newer session or character took over: the late answer dies
 	if res == null:
 		_failed(rpc, -1, "no answer")
 		return
@@ -244,6 +286,10 @@ func _rpc_async(rpc: String, body: String, my_generation: int) -> void:
 		command_ok.emit(rpc, answered)
 		return
 	if answered.get("ok", false):
+		if rpc == "party_snapshot" and _party_state != null:
+			# answered ok WITHOUT the wire message: nothing was applied,
+			# so the next revision gap may ask again
+			_party_state.drop_resync()
 		# A CONFIRMED respond retires the card it was sent for — by id,
 		# so a late answer can never delete a newer invitation; a
 		# temporary failure keeps the card (retryable), an unknown-state
@@ -268,4 +314,15 @@ func _failed(rpc: String, code: int, message: String) -> void:
 		_pending_respond = ""
 		if code == -1:
 			request_snapshot()
+	if rpc == "party_snapshot" and _party_state != null:
+		# the request failed: the next gap may ask again (the reconnect
+		# bind pulls one regardless)
+		_party_state.drop_resync()
 	command_failed.emit(rpc, code, message)
+
+
+## The state hit a revision gap or a status before the roster: pull the
+## authoritative snapshot (the state's pending flag keeps a burst to
+## ONE request; a failure clears it so the next gap can retry).
+func _on_resync() -> void:
+	request_snapshot()

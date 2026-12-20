@@ -63,10 +63,13 @@ func get_frames() -> PartyFrames:
 func handle_command(command: ChatCommandParser.Command) -> bool:
 	if not is_instance_valid(_client):
 		return false
-	# Go mode: the JSON link owns the commands when it is armed; the
-	# original binary path stays for the non-Go servers (compatibility).
+	# Go mode: the JSON link owns the commands whenever this session HAS
+	# one; the original binary path stays for the non-Go servers (a
+	# session without a link — compatibility). An unarmed link (chat_bind
+	# not confirmed yet) refuses cleanly instead of misrouting the
+	# command down the binary path (M6-2C-03 §3).
 	var link: PartyLink = _client.get_party_link()
-	if link != null and link.active:
+	if link != null:
 		var req := "hud-%d-%d" % [Time.get_ticks_msec(), _req_seq]
 		_req_seq += 1
 		match command.kind:

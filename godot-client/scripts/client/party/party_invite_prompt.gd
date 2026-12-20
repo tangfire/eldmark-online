@@ -119,7 +119,10 @@ func respond(accept: bool) -> bool:
 	# consume a replacement invitation); the binary path stays as-is.
 	if not invitation.invite_id.is_empty():
 		var link: PartyLink = _client.get_party_link()
-		if link != null and link.active:
+		# a Go card is answered ONLY by the link — an unarmed one refuses
+		# cleanly (the card stays for a retry) instead of falling into the
+		# binary path, which could never retire it (M6-2C-03 §3)
+		if link != null:
 			# echo the card's inviter (target_ref): the server validates
 			# it — or derives it when absent — and the card retires only
 			# on the CONFIRMED answer (M6-2C-03 §2.1)

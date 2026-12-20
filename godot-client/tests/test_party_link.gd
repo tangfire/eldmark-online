@@ -282,3 +282,290 @@ func test_prompt_contract_wire_journey() -> void:
 	var revoked := _msg(str(_contract_case("revoked_invite").get("payload", "")))
 	state.cancel_invitation_json(revoked)
 	assert_true(state.get_invitations().is_empty(), "the revocation retires the card")
+
+
+# --- M6-2C-03 §3: receiver rules on the real Godot path -------------------
+# The Go reference receiver's ordering rules, replayed through the SAME
+# reducers the live socket feeds: late/reordered rosters drop, a GAP asks
+# for the snapshot instead of guessing (once per burst), a same-party
+# roster never resets the status stream, a cancelled invitation id is
+# retired forever, an empty invite list refreshes the UI, a disbanded id
+# is dead forever while a leave may rejoin, and the disconnect /
+# character-switch cleanup drops only what the Go link fed.
+# STATIC-CHECK ONLY (no engine run this session).
+
+
+func test_roster_revision_gaps_resync_once() -> void:
+	var state: PartyState = PartyState.new()
+	var resyncs: Array = []
+	state.resync_requested.connect(func() -> void: resyncs.append(1))
+	state.apply_roster_json({"type": "party_roster", "party_id": "7",
+			"revision": "42", "leader": "cr_a",
+			"members": [{"ref": "cr_a", "name": "A", "online": true}]})
+	assert_eq(state.party_id, "7", "the first roster baselines the revision")
+	# a LATE / reordered roster never wins
+	state.apply_roster_json({"type": "party_roster", "party_id": "7",
+			"revision": "41", "leader": "cr_b",
+			"members": [{"ref": "cr_b", "name": "B", "online": true}]})
+	assert_eq(state.get_member_count(), 1, "the late roster was dropped")
+	assert_eq(state.leader_ref, "cr_a", "the late leader never applied")
+	# the idempotent echo of the CURRENT revision applies
+	state.apply_roster_json({"type": "party_roster", "party_id": "7",
+			"revision": "42", "leader": "cr_a",
+			"members": [{"ref": "cr_a", "name": "A", "online": true},
+				{"ref": "cr_b", "name": "B", "online": true}]})
+	assert_eq(state.get_member_count(), 2, "the same-revision echo applied")
+	# the next contiguous revision applies too
+	state.apply_roster_json({"type": "party_roster", "party_id": "7",
+			"revision": "43", "leader": "cr_a",
+			"members": [{"ref": "cr_a", "name": "A", "online": true}]})
+	assert_eq(state.get_member_count(), 1, "the contiguous revision applied")
+	# a GAP is not guessed: the state asks for the snapshot instead
+	state.apply_roster_json({"type": "party_roster", "party_id": "7",
+			"revision": "45", "leader": "cr_a",
+			"members": [{"ref": "cr_a", "name": "A", "online": true},
+				{"ref": "cr_c", "name": "C", "online": true}]})
+	assert_eq(resyncs.size(), 1, "the gap asked for exactly one snapshot")
+	assert_eq(state.get_member_count(), 1, "the gapped roster did not apply")
+	# the pending flag keeps a burst to ONE request
+	state.apply_roster_json({"type": "party_roster", "party_id": "7",
+			"revision": "46", "leader": "cr_a",
+			"members": [{"ref": "cr_a", "name": "A", "online": true}]})
+	assert_eq(resyncs.size(), 1, "a second gap does not stack requests")
+	# the authoritative snapshot applies and clears the pending flag
+	state.apply_snapshot_json({"type": "party_snapshot", "party_id": "7",
+			"revision": "46", "leader": "cr_a",
+			"members": [{"ref": "cr_a", "name": "A", "online": true}],
+			"invites": [], "status_seq": "0", "status": []})
+	assert_eq(state.party_id, "7", "the snapshot applied")
+	state.apply_roster_json({"type": "party_roster", "party_id": "7",
+			"revision": "49", "leader": "cr_a",
+			"members": [{"ref": "cr_a", "name": "A", "online": true}]})
+	assert_eq(resyncs.size(), 2, "after the snapshot a gap asks again")
+
+
+func test_status_party_gate_and_roster_keeps_seq() -> void:
+	var state: PartyState = PartyState.new()
+	state.apply_roster_json({"type": "party_roster", "party_id": "7",
+			"revision": "1", "leader": "cr_a",
+			"members": [{"ref": "cr_a", "name": "A", "online": true}]})
+	state.apply_status_json({"type": "party_status", "party_id": "7",
+			"seq": "9", "members": [{"ref": "cr_a", "health_q": 200,
+			"stamina": null, "status": 0, "x": 0.0, "y": 0.0, "z": 0.0,
+			"zone": "z1", "online": true, "stale": false}]})
+	var member: PartyState.Member = state.get_member_by_ref("cr_a")
+	assert_eq(member.health_q, 200, "the fresh frame applied")
+	# a same-party roster (a member join) must NOT reset the status
+	# stream — the old bug let a late frame win after every roster
+	state.apply_roster_json({"type": "party_roster", "party_id": "7",
+			"revision": "2", "leader": "cr_a",
+			"members": [{"ref": "cr_a", "name": "A", "online": true},
+				{"ref": "cr_b", "name": "B", "online": true}]})
+	state.apply_status_json({"type": "party_status", "party_id": "7",
+			"seq": "8", "members": [{"ref": "cr_a", "health_q": 10}]})
+	assert_eq(member.health_q, 200,
+			"the older frame still loses after a roster receipt")
+	# a frame naming ANOTHER party never mutates the view
+	var resyncs: Array = []
+	state.resync_requested.connect(func() -> void: resyncs.append(1))
+	state.apply_status_json({"type": "party_status", "party_id": "9",
+			"seq": "50", "members": [{"ref": "cr_a", "health_q": 5}]})
+	assert_eq(member.health_q, 200, "the foreign frame did not apply")
+	assert_eq(resyncs.size(), 1, "the foreign frame asked for the snapshot")
+	# a frame for a party we LEFT drops silently (no resync loop)
+	state.apply_roster_json({"type": "party_roster", "party_id": "7",
+			"revision": "0", "leader": "", "members": []})
+	state.apply_status_json({"type": "party_status", "party_id": "7",
+			"seq": "99", "members": [{"ref": "cr_a", "health_q": 5}]})
+	assert_eq(resyncs.size(), 1, "a dead party's frame never resyncs")
+
+
+func test_cancelled_invitation_never_resurrects() -> void:
+	var state: PartyState = PartyState.new()
+	state.apply_invitation_json({"type": "party_invitation",
+			"invite_id": "9", "from": "cr_a", "from_name": "A",
+			"ttl_seconds": 60})
+	state.cancel_invitation_json({"type": "party_invitation_cancelled",
+			"invite_id": "9", "reason": "answered"})
+	assert_eq(state.get_invitations().size(), 0, "the cancel removed the card")
+	# a DELAYED duplicate of the create must not resurrect it
+	state.apply_invitation_json({"type": "party_invitation",
+			"invite_id": "9", "from": "cr_a", "from_name": "A",
+			"ttl_seconds": 60})
+	assert_eq(state.get_invitations().size(), 0, "a retired id never resurrects")
+	# a snapshot that still lists it must not revive it either
+	state.apply_snapshot_json({"type": "party_snapshot", "party_id": "0",
+			"revision": "0", "leader": "", "members": [],
+			"invites": [{"type": "party_invitation", "invite_id": "9",
+				"from": "cr_a", "from_name": "A", "ttl_seconds": 60}],
+			"status_seq": "0", "status": []})
+	assert_eq(state.get_invitations().size(), 0,
+			"the snapshot cannot revive a retired id")
+
+
+func test_empty_snapshot_invites_refresh_the_ui() -> void:
+	var state: PartyState = PartyState.new()
+	state.apply_invitation_json({"type": "party_invitation",
+			"invite_id": "9", "from": "cr_a", "from_name": "A",
+			"ttl_seconds": 60})
+	var notified: Array = []
+	state.invitation_changed.connect(func() -> void: notified.append(1))
+	# the authoritative snapshot says "no invitations": the card goes AND
+	# the prompt is told to redraw (the old code cleared silently)
+	state.apply_snapshot_json({"type": "party_snapshot", "party_id": "0",
+			"revision": "0", "leader": "", "members": [],
+			"invites": [], "status_seq": "0", "status": []})
+	assert_eq(state.get_invitations().size(), 0, "the authoritative list is empty")
+	assert_eq(notified.size(), 1, "the EMPTY invite list refreshed the UI")
+
+
+func test_disbanded_is_dead_forever_and_keeps_invitations() -> void:
+	var state: PartyState = PartyState.new()
+	state.apply_roster_json({"type": "party_roster", "party_id": "7",
+			"revision": "4", "leader": "cr_a",
+			"members": [{"ref": "cr_a", "name": "A", "online": true}]})
+	# a pending card for ANOTHER party: it addresses the player, not the
+	# party — a disband must not swallow it
+	state.apply_invitation_json({"type": "party_invitation",
+			"invite_id": "5", "from": "cr_b", "from_name": "B",
+			"ttl_seconds": 60})
+	var resyncs: Array = []
+	state.resync_requested.connect(func() -> void: resyncs.append(1))
+	state.apply_party_event_json({"type": "party_disbanded",
+			"party_id": "7", "revision": "5"})
+	assert_eq(state.get_member_count(), 0, "the disband cleared the view")
+	assert_eq(state.party_id, "", "the dead id does not survive")
+	assert_eq(state.get_invitations().size(), 1,
+			"pending invitations survive a disband")
+	# late traffic for the dead id: dropped, NEVER a resync
+	state.apply_party_event_json({"type": "party_member_left",
+			"party_id": "7", "revision": "6", "subject": "cr_a",
+			"reason": "left"})
+	state.apply_status_json({"type": "party_status", "party_id": "7",
+			"seq": "999", "members": [{"ref": "cr_a", "health_q": 1}]})
+	state.apply_roster_json({"type": "party_roster", "party_id": "7",
+			"revision": "7", "leader": "cr_a",
+			"members": [{"ref": "cr_a", "name": "A", "online": true}]})
+	assert_eq(resyncs.size(), 0, "a dead id never asks for a snapshot")
+	assert_eq(state.get_member_count(), 0, "nothing revived the dead party")
+	# H4: a snapshot for the DISBANDED id is stale forever
+	state.apply_snapshot_json({"type": "party_snapshot", "party_id": "7",
+			"revision": "99", "leader": "cr_a",
+			"members": [{"ref": "cr_a", "name": "A", "online": true}],
+			"invites": [], "status_seq": "0", "status": []})
+	assert_eq(state.get_member_count(), 0,
+			"a snapshot cannot revive a disbanded id")
+	# a genuinely rebuilt party arrives under a NEW id and recovers
+	state.apply_snapshot_json({"type": "party_snapshot", "party_id": "8",
+			"revision": "1", "leader": "cr_a",
+			"members": [{"ref": "cr_a", "name": "A", "online": true}],
+			"invites": [], "status_seq": "0", "status": []})
+	assert_eq(state.party_id, "8", "a rebuilt party (new id) recovers")
+
+
+func test_leave_then_rejoin_same_party_returns() -> void:
+	var state: PartyState = PartyState.new()
+	state.apply_roster_json({"type": "party_roster", "party_id": "7",
+			"revision": "4", "leader": "cr_a",
+			"members": [{"ref": "cr_a", "name": "A", "online": true},
+				{"ref": "cr_b", "name": "B", "online": true}]})
+	# the leaver's authoritative clear (a soft-dead id)
+	state.apply_roster_json({"type": "party_roster", "party_id": "7",
+			"revision": "0", "leader": "", "members": []})
+	assert_eq(state.party_id, "", "the clear removed the party")
+	# the SAME id comes back with a member roster (a genuine re-join —
+	# the server keeps the id while the party lives)
+	state.apply_roster_json({"type": "party_roster", "party_id": "7",
+			"revision": "9", "leader": "cr_c",
+			"members": [{"ref": "cr_a", "name": "A", "online": true},
+				{"ref": "cr_c", "name": "C", "online": true}]})
+	assert_eq(state.party_id, "7", "the re-join returned the membership")
+	assert_eq(state.get_member_count(), 2, "the rejoined roster applied")
+	assert_true(state.is_leader_ref("cr_c"), "the rejoined leader is carried")
+
+
+func test_snapshot_older_dropped_and_switch_applies() -> void:
+	var state: PartyState = PartyState.new()
+	state.apply_roster_json({"type": "party_roster", "party_id": "99",
+			"revision": "4", "leader": "cr_x",
+			"members": [{"ref": "cr_x", "name": "X", "online": true}]})
+	# an OLDER snapshot for the same party never wins
+	state.apply_snapshot_json({"type": "party_snapshot", "party_id": "99",
+			"revision": "3", "leader": "cr_y",
+			"members": [{"ref": "cr_y", "name": "Y", "online": true}],
+			"invites": [], "status_seq": "0", "status": []})
+	assert_eq(state.get_member_count(), 1, "the older snapshot was dropped")
+	assert_eq(state.leader_ref, "cr_x", "the older leader never applied")
+	# the authoritative snapshot for ANOTHER party switches the view
+	state.apply_snapshot_json({"type": "party_snapshot", "party_id": "3",
+			"revision": "12", "leader": "cr_a",
+			"members": [{"ref": "cr_a", "name": "A", "online": true},
+				{"ref": "cr_b", "name": "B", "online": true}],
+			"invites": [], "status_seq": "0", "status": []})
+	assert_eq(state.party_id, "3", "the snapshot switched the party")
+	assert_eq(state.get_member_count(), 2, "the snapshot's members applied")
+	assert_true(state.get_member_by_ref("cr_x") == null,
+			"the old party's members are gone")
+
+
+func test_disconnect_and_character_switch_cleanup() -> void:
+	var state: PartyState = PartyState.new()
+	var link: PartyLink = PartyLink.new()
+	link.bind(null, 1, "cr_a", state) # chat_bind confirmed char A
+	link.dispatch({"type": "party_roster", "party_id": "7",
+			"revision": "4", "leader": "cr_a",
+			"members": [{"ref": "cr_a", "name": "A", "online": true}]})
+	link.dispatch({"type": "party_invitation", "invite_id": "5",
+			"from": "cr_b", "from_name": "B", "ttl_seconds": 60})
+	assert_eq(state.get_member_count(), 1, "the dispatch fed the state")
+	assert_eq(state.get_invitations().size(), 1, "the card landed")
+	# a DIFFERENT confirmed character: the old character's view goes and
+	# its party is dead for late pushes (no resync loop)
+	link.bind(null, 2, "cr_new", state)
+	assert_eq(state.get_member_count(), 0, "the switch dropped the view")
+	assert_eq(state.get_invitations().size(), 0, "the old cards went too")
+	var resyncs: Array = []
+	state.resync_requested.connect(func() -> void: resyncs.append(1))
+	state.apply_status_json({"type": "party_status", "party_id": "7",
+			"seq": "99", "members": [{"ref": "cr_a", "health_q": 1}]})
+	assert_eq(resyncs.size(), 0, "the old character's frame never resyncs")
+	# re-arming the SAME character (a zone switch) keeps the view
+	link.bind(null, 3, "cr_new", state)
+	link.dispatch({"type": "party_roster", "party_id": "8",
+			"revision": "1", "leader": "cr_new",
+			"members": [{"ref": "cr_new", "name": "N", "online": true}]})
+	assert_eq(state.party_id, "8", "the new connection fed its own view")
+	# the socket dies: ONLY the Go-fed view is dropped (a binary-path
+	# state this link never fed must survive its reset)
+	link.reset()
+	assert_eq(state.get_member_count(), 0, "the disconnect dropped the Go view")
+	assert_eq(state.party_id, "", "the dead membership id does not survive")
+	assert_true(not link.active, "reset disarms the link")
+	var other_state: PartyState = PartyState.new()
+	var other_link: PartyLink = PartyLink.new()
+	other_link.bind(null, 1, "cr_a", other_state)
+	other_state.apply_roster_json({"type": "party_roster", "party_id": "9",
+			"revision": "2", "leader": "cr_a",
+			"members": [{"ref": "cr_a", "name": "A", "online": true}]})
+	other_link.reset()
+	assert_eq(other_state.get_member_count(), 1,
+			"a state this link never fed survives its reset")
+
+
+func test_unarmed_link_refuses_commands_cleanly() -> void:
+	var state: PartyState = PartyState.new()
+	var link: PartyLink = PartyLink.new()
+	link.bind(null, 1, "", state) # socket open, chat_bind NOT confirmed
+	var failures: Array = []
+	link.command_failed.connect(func(rpc: String, code: int, message: String) -> void:
+		failures.append([rpc, code, message]))
+	assert_true(not link.active, "no confirmed character means inactive")
+	assert_true(not link.send_invitation("cr_b", "", "req-1"),
+			"an unarmed link refuses instead of firing")
+	assert_eq(failures.size(), 1, "the refusal is reported exactly once")
+	assert_eq(str(failures[0][2]), "Sin conexión con el servidor.",
+			"the refusal names the problem (ES)")
+	# a confirmed character still needs the LIVE socket to activate
+	link.bind(null, 1, "cr_a", state)
+	assert_true(not link.active,
+			"activation additionally requires the live socket")

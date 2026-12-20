@@ -192,11 +192,6 @@ func bind(actor_ref: String, zone_id: String, attempt: int = 0) -> void:
 		return
 	_actor_ref = actor_ref
 	_zone_id = zone_id
-	if party_link != null:
-		# the party commands are only valid once chat_bind confirmed the
-		# character on THIS socket (the same activation choke point the
-		# server uses for the session generation)
-		party_link.bind(_socket, generation, actor_ref, party_state)
 	var my_generation: int = generation
 	var payload: String = JSON.stringify({"char_ref": actor_ref, "zone_id": zone_id})
 	var res = await _socket.rpc_async("chat_bind", payload)
@@ -221,6 +216,13 @@ func bind(actor_ref: String, zone_id: String, attempt: int = 0) -> void:
 		return
 	_bound = true
 	print("[ChatLink] bound zone=%s" % zone_id)
+	# chat_bind CONFIRMED the character on THIS socket: only now arm the
+	# party link with the confirmed ref — commands stay inactive until
+	# this point (the same activation choke point the server uses for
+	# the session generation, M6-2C-03 §3), and a DIFFERENT ref is a
+	# character switch that drops the old one's view first
+	if party_link != null:
+		party_link.bind(_socket, generation, actor_ref, party_state)
 	# reconnect restore: the server never pushes the party state on bind,
 	# so pull the authoritative snapshot (roster + pending invitations —
 	# M6-2C §7.3; without this every reconnect kept stale/lost state).
