@@ -31,9 +31,11 @@ static func beat(client: NakamaClient, session: NakamaSession,
 		"zone_id": zone_id, "host": host, "port": port, "protocol": 1,
 		"max_players": 0, "sessions": PROBE_SESSIONS, "tick": 0,
 		"state": "live", "ts": ts, "sig": sig})
-	# Nakama's HTTP RPC endpoint wants the payload as a JSON *string*
-	var res = await client.rpc_async(session, "zone_heartbeat",
-			JSON.stringify(body))
+	# rpc_func_async already JSON.stringify's the payload for the HTTP
+	# body — passing an object TEXT here, not a re-quoted copy of it
+	# (double encoding made Nakama hand the handler a still-quoted
+	# string, which json.Unmarshal rightly refused with code13)
+	var res = await client.rpc_async(session, "zone_heartbeat", body)
 	if res == null or (res is NakamaAsyncResult and res.is_exception()):
 		return {"ok": false, "error": ProbeRpc.error_of(res)}
 	return {"ok": true, "error": ""}

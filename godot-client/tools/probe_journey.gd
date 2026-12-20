@@ -295,9 +295,11 @@ func run() -> bool:
 		for c: ProbeClient in [client_a, client_b]:
 			if not _find_offer(c, offer1_id).is_empty():
 				leak_recips.append(c.char_ref)
+	# an EMPTY offer_id must never fake this pass (M6-2C-05 §4): the
+	# observation only counts when the offer actually exists with an id
 	_case("cross_zone_share_reaches_nobody",
 			bool(accepted.get("ok", false)) and bool(offer1.get("ok", false))
-					and leak_recips.is_empty(),
+					and not offer1_id.is_empty() and leak_recips.is_empty(),
 			leak_recips,
 			[],
 			"accept=%s offer=%s receivers=%s" % [
