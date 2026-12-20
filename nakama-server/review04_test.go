@@ -125,7 +125,7 @@ func TestReview04GenerationGap(t *testing.T) {
 
 // One batch past the cap must evict down to statusEntryCap exactly
 // (finding6: the old loop bound shrank while deleting —4106 written,
-//4101 left).
+// 4101 left).
 func TestReview04CacheBatch(t *testing.T) {
 	resetChatPresence(t)
 	refs := make([]string, statusEntryCap+10)
