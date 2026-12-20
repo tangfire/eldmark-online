@@ -68,32 +68,33 @@ type questShareResp struct {
 }
 
 func questShareErr(err error) error {
+	// Every message a player can see is Spanish (M6-2C-03 §3: the
+	// share UI speaks Spanish end to end); the CODES are the contract.
 	switch err {
 	case ErrQuestNotFound:
-		return runtime.NewError("quest: not found", 5)
+		return runtime.NewError("Misión no encontrada.", 5)
 	case ErrQuestActive:
-		return runtime.NewError("quest: already active", 9)
-	case ErrQuestNotActive:
-		// the unnamed offer found nothing active to share (M6-2C-03 §3)
-		return runtime.NewError("No tienes ninguna misión activa.", 9)
+		return runtime.NewError("Esa misión ya está activa.", 9)
 	case ErrQuestCompleted:
-		return runtime.NewError("quest: already completed", 9)
+		return runtime.NewError("Esa misión ya está completada.", 9)
 	case ErrQuestPrereq:
-		return runtime.NewError("quest: prerequisite missing", 9)
+		return runtime.NewError("Misión bloqueada: completa antes la anterior.", 9)
+	case ErrQuestNotActive:
+		return runtime.NewError("No tienes ninguna misión activa.", 9)
 	case ErrShareOfferNotFound:
-		return runtime.NewError("quest share: offer not found", shareCodeNotFound)
+		return runtime.NewError("La oferta de misión ya no existe.", shareCodeNotFound)
 	case ErrShareOfferExpired:
-		return runtime.NewError("quest share: offer expired", shareCodeExpired)
+		return runtime.NewError("La oferta de misión ha expirado.", shareCodeExpired)
 	case ErrShareAlreadyResponded:
-		return runtime.NewError("quest share: already answered", shareCodeResponded)
+		return runtime.NewError("Ya has respondido a esta oferta.", shareCodeResponded)
 	case ErrShareWrongZone:
-		return runtime.NewError("quest share: not in the offer's zone", shareCodeWrongZone)
+		return runtime.NewError("No estás en la zona de esta oferta.", shareCodeWrongZone)
 	case ErrShareNotInParty:
 		return runtime.NewError("No estás en un grupo.", shareCodeNotInParty)
 	case ErrShareRateLimited:
-		return runtime.NewError("quest share: wait before offering again", shareCodeRateLimited)
+		return runtime.NewError("Espera un poco antes de ofrecer otra misión.", shareCodeRateLimited)
 	default:
-		return runtime.NewError("quest share: failed, retry", shareCodeFailed)
+		return runtime.NewError("No se pudo compartir la misión; inténtalo de nuevo.", shareCodeFailed)
 	}
 }
 
@@ -209,11 +210,11 @@ func (d *questShareDeps) rpcOffer(ctx context.Context, logger runtime.Logger, db
 	}
 	rec := chatPresenceOf(string(actor.Ref))
 	if rec == nil {
-		return "", runtime.NewError("quest share: not in the world", 9)
+		return "", runtime.NewError("No estás en el mundo.", 9)
 	}
 	members, err := d.sharePartyMembers(ctx, ps, actor.Ref, nil)
 	if err != nil {
-		return "", runtime.NewError("quest share: lookup failed, retry", shareCodeFailed)
+		return "", runtime.NewError("No se pudo consultar el grupo; inténtalo de nuevo.", shareCodeFailed)
 	}
 	// Pre-read the sender's live offer: a NEW offer supersedes it, and
 	// the old id must be CANCELLED for its recipients — the board
@@ -290,7 +291,7 @@ func (d *questShareDeps) rpcRespond(ctx context.Context, logger runtime.Logger, 
 	}
 	rec := chatPresenceOf(string(actor.Ref))
 	if rec == nil {
-		return "", runtime.NewError("quest share: not in the world", 9)
+		return "", runtime.NewError("No estás en el mundo.", 9)
 	}
 	ps, ok := d.svc.PartyOf(actor.Ref)
 	if !ok {
