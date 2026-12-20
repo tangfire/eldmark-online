@@ -4,7 +4,9 @@ extends SceneTree
 ## live Nakama; run from scripts/m6_party_e2e.sh real mode or manually):
 ##
 ##   godot --headless --path godot-client -s res://tools/rate_burst_probe.gd -- \
-##     --host=127.0.0.1:8450 --key=<ZONE_TICKET_KEY> --report=/abs/path/rate.json
+##     --host=127.0.0.1:8450 --key=<ZONE_TICKET_KEY> --report=/abs/path/rate.json \
+##     --run-id=<run id>   (echoed into the report so the e2e validator
+##                         can reject a stale file from an earlier run)
 ##
 ## What it pins (the STABLE rate acceptance, independent of any frame
 ## rate — typing speed must not decide the verdict):
@@ -24,6 +26,7 @@ var _failures: PackedStringArray = []
 var _sends: Array = []
 var _report_path: String = ""
 var _key: String = ""
+var _run_id: String = ""
 var _done: bool = false
 
 
@@ -51,6 +54,8 @@ func _run() -> void:
 			_report_path = arg.trim_prefix("--report=")
 		elif arg.begins_with("--key="):
 			_key = arg.trim_prefix("--key=")
+		elif arg.begins_with("--run-id="):
+			_run_id = arg.trim_prefix("--run-id=")
 	if _key.is_empty():
 		_fail("missing --key (ZONE_TICKET_KEY): the presence report is signed")
 		return
@@ -150,6 +155,7 @@ func _write_report() -> void:
 			and rate_refused >0 and admitted >0
 	var out: Dictionary = {
 		"ok": ok,
+		"run_id": _run_id,
 		"errors": _failures,
 		"burst": BURST,
 		"admitted": admitted,
