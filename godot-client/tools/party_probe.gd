@@ -378,6 +378,10 @@ func _run() -> void:
 	await _journey.run()
 	_backend.cleanup()
 	_done = true
+	# persist FIRST: the success path used to build the report in memory
+	# and quit without ever writing it, so a green run had no probe.json
+	# for the e2e validator to read
+	_write_report()
 	var report: Dictionary = _journey.build_report(_backend.errors)
 	print("[Probe] ok=%s cases=%d errors=%d" % [
 			str(report.get("ok", false)), (_journey.cases as Array).size(),
