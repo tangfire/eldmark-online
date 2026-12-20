@@ -361,20 +361,48 @@ note "nakama=$st"
 
 # --- the plugin THIS run built: hash + image + a live RPC answer ---
 echo "== plugin build evidence ==" | tee -a "$REPORT"
-SO_SHA="$("${DC[@]}" exec -T nakama sha256sum /nakama/data/modules/backend.so 2>/dev/null | awk '{print $1}')"
+# sh -c keeps the in-container path OUT of argv: Git Bash would
+# MSYS-convert a leading-slash argument to a bogus Windows path
+SO_SHA="$("${DC[@]}" exec -T nakama sh -c 'sha256sum /nakama/data/modules/backend.so' 2>/dev/null | awk '{print $1}')"
 IMG_ID=$(docker inspect -f '{{.Image}}' "$cid" 2>/dev/null || true)
 IMG_CREATED=$(docker inspect -f '{{.Created}}' "$cid" 2>/dev/null || true)
 GIT_SHA=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)
 note "plugin: sha256=${SO_SHA:-unreadable} image=${IMG_ID} created=${IMG_CREATED} git=$GIT_SHA"
 [ -n "$SO_SHA" ] || finish FAIL 1 "backend.so unreadable in the container (plugin not built?)"
-RPC_OUT=$(curl -s -m5 -X POST "http://127.0.0.1:$M6E2E_HTTP_PORT/v2/rpc/zone_heartbeat" \
-  -u "defaultkey:" -H 'Content-Type: application/json' -d '"{}"' 2>/dev/null || true)
+# POSITIVE proof: a correctly SIGNED heartbeat through /v2/rpc — only
+# this build's zone_heartbeat handler accepts it and answers ok:true
+# (an absent plugin answers "not found"-shaped and never ok). The
+# canonical string mirrors Go's heartbeatSigInput byte for byte; the
+# record is "draining" so the check zone can never be allocated.
+HB_JSON=$(python - "$KEY" <<'PY'
+import base64, hashlib, hmac, json, sys, time
+key = sys.argv[1].encode()
+zone, host, port, proto, mx, sess, tick, state = (
+    "m6e2e-plugincheck", "127.0.0.1", 0, 1, 0, 1, 0, "draining")
+ts = int(time.time())
+sig_in = "zone|%s|%s|%d|%d|%d|%d|%d|%s|%d" % (
+    zone, host, port, proto, mx, sess, tick, state, ts)
+sig = base64.urlsafe_b64encode(
+    hmac.new(key, sig_in.encode(), hashlib.sha256).digest()
+).rstrip(b"=").decode()
+inner = json.dumps({"zone_id": zone, "host": host, "port": port,
+                    "protocol": proto, "max_players": mx, "sessions": sess,
+                    "tick": tick, "state": state, "ts": ts, "sig": sig})
+print(json.dumps(inner))  # Nakama's HTTP RPC wants a JSON *string*
+PY
+)
+[ -n "$HB_JSON" ] || finish FAIL 1 "cannot build the plugin check heartbeat"
+# /v2/rpc authenticates with Nakama's RUNTIME HTTP key (default
+# "defaulthttpkey" — our stack does not override it; the SERVER key
+# defaultkey is only for /v2/account/*)
+RPC_OUT=$(curl -s -m5 -u "defaulthttpkey:" \
+  -X POST "http://127.0.0.1:$M6E2E_HTTP_PORT/v2/rpc/zone_heartbeat" \
+  -H 'Content-Type: application/json' -d "$HB_JSON" 2>/dev/null || true)
 case "$RPC_OUT" in
-  *"not found"*|*"unknown rpc"*)
-    finish FAIL 1 "zone_heartbeat not registered — wrong plugin build: $RPC_OUT" ;;
+  *'"ok":true'*) : ;;
+  *) finish FAIL 1 "zone_heartbeat did not answer ok — plugin missing/wrong build: $RPC_OUT" ;;
 esac
-[ -n "$RPC_OUT" ] || finish FAIL 1 "zone_heartbeat gave no answer (plugin not loaded?)"
-note "OK   plugin RPC answers: $RPC_OUT"
+note "OK   plugin RPC answers (signed heartbeat): $RPC_OUT"
 
 NAKAMA="127.0.0.1:$M6E2E_HTTP_PORT"
 

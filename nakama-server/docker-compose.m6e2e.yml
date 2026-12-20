@@ -35,7 +35,11 @@ services:
   nakama:
     build: .
     depends_on:
-      - postgres
+      postgres:
+        # start ONLY after postgres is READY — the entrypoint migrates
+        # immediately, and an acceptance run must observe real crashes
+        # instead of depending on a restart loop to survive the race
+        condition: service_healthy
     environment:
       - ZONE_TICKET_KEY=${ZONE_TICKET_KEY:?set ZONE_TICKET_KEY}
       - ZONE_ID=${ZONE_ID:-vado_gris}
