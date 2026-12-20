@@ -1,6 +1,10 @@
 package control
 
-import "testing"
+import (
+	"log/slog"
+	"testing"
+	"time"
+)
 
 // The heartbeat response's party roster sync: absorbed wholesale (one
 // consistent version per beat), malformed/empty bodies never clear the
@@ -107,5 +111,42 @@ func TestHeartbeatRosterAuthoritativeClear(t *testing.T) {
 	a.absorbHeartbeatResponse([]byte(`{not json`))
 	if len(a.Rosters()) != 1 {
 		t.Fatal("a malformed response cleared the roster")
+	}
+}
+
+// M6-2C-05 finding1 (long-outage policy): a roster cache whose last
+// successful replace is older than rosterMaxAge degrades to empty —
+// the kill path must not read membership from a cache that outlived
+// its heartbeats. A fresh cache and a never-absorbed one are untouched.
+func TestHeartbeatRosterExpiresOnOutage(t *testing.T) {
+	r := New("localhost:1", "", []byte("fixture"), "z1", "localhost", 24700,
+		1, 32, time.Second, nil, slog.Default())
+	r.rosterMaxAge = 30 * time.Second
+	r.rosters = []PartyRosterSync{{PartyID: "7", Leader: "a", Members: []string{"a", "b"}}}
+
+	// stale: older than the max age → cleared
+	r.lastAbsorb = time.Now().Add(-31 * time.Second)
+	r.expireRosters(time.Now())
+	if got := r.Rosters(); got != nil {
+		t.Fatalf("stale cache = %+v, want cleared", got)
+	}
+
+	// fresh: within the max age → kept
+	r2 := New("localhost:1", "", []byte("fixture"), "z1", "localhost", 24700,
+		1, 32, time.Second, nil, slog.Default())
+	r2.rosterMaxAge = 30 * time.Second
+	r2.rosters = []PartyRosterSync{{PartyID: "7", Leader: "a", Members: []string{"a", "b"}}}
+	r2.lastAbsorb = time.Now()
+	r2.expireRosters(time.Now())
+	if got := r2.Rosters(); len(got) != 1 {
+		t.Fatalf("fresh cache = %+v, want kept", got)
+	}
+
+	// never absorbed (empty cache): no-op, no panic
+	r3 := New("localhost:1", "", []byte("fixture"), "z1", "localhost", 24700,
+		1, 32, time.Second, nil, slog.Default())
+	r3.expireRosters(time.Now())
+	if got := r3.Rosters(); got != nil {
+		t.Fatalf("never-absorbed cache = %+v, want nil", got)
 	}
 }

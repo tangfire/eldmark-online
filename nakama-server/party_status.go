@@ -126,6 +126,15 @@ func (t *zoneStatusTable) Apply(zoneID string, gen uint64, ts int64, samples []S
 	if zoneID == "" {
 		return
 	}
+	// Presence-confirmed instance gate (M6-2C-05 finding5): the
+	// directory can already confirm a NEWER instance (chat_presence
+	// lands before the restarted process's first status report) — a
+	// late report from the old instance is dropped whole here, and the
+	// frame builder marks entries that PREDATE the takeover stale.
+	if confirmed := chatZoneGen(zoneID); confirmed > gen {
+		t.stats.DroppedOldGen += len(samples)
+		return
+	}
 	if gen < t.zoneGens[zoneID] {
 		// an OLD process reporting: reject the whole report (the same
 		// instance gate the chat presence uses)
@@ -198,7 +207,14 @@ func (t *zoneStatusTable) evictOldestLocked() {
 		}
 		return list[i].ref < list[j].ref // deterministic tie-break
 	})
-	for i := 0; i < len(t.entries)-statusEntryCap; i++ {
+	// M6-2C-05 finding6: the bound must be FIXED before deleting —
+	// recomputing len(t.entries)-cap every iteration shrinks it while
+	// the loop runs (4106 written → only5 evicted →4101 left).
+	toRemove := len(t.entries) - statusEntryCap
+	if toRemove <= 0 {
+		return
+	}
+	for i := 0; i < toRemove && i < len(list); i++ {
 		delete(t.entries, list[i].ref)
 	}
 }
@@ -251,6 +267,12 @@ func buildPartyStatus(svc *partyapp.Service, table *zoneStatusTable,
 			continue
 		}
 		isStale := !m.Online || now.Sub(e.receivedAt) > statusStaleAfter
+		// M6-2C-05 finding5: the directory may already confirm a NEWER
+		// instance than this sample's — surface the line as stale, never
+		// fresh (the new instance's next report replaces it).
+		if chatZoneGen(e.zone) > e.gen {
+			isStale = true
+		}
 		msg.Members = append(msg.Members, partywire.StatusMember{
 			Ref:     string(m.CharRef),
 			HealthQ: e.sample.HealthQ,

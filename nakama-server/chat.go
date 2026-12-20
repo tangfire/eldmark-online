@@ -222,6 +222,17 @@ func upsertChatPresence(zoneID, queryAddr string, refs []string, ts int64, gen, 
 	return true
 }
 
+// chatZoneGen returns the greatest instance generation the presence
+// directory has confirmed for the zone (0 = never reported). The status
+// pipeline compares samples against it, so a restarted zone's late data
+// can never pose as the live instance — the directory, not the status
+// table, is the instance authority (M6-2C-05 finding5).
+func chatZoneGen(zoneID string) uint64 {
+	chatPresenceMu.RLock()
+	defer chatPresenceMu.RUnlock()
+	return chatZoneInsts[zoneID].gen
+}
+
 // chatPresenceOf returns the FRESH in-world record for a character
 // (nil when absent or expired) — the bind/send admission check.
 func chatPresenceOf(ref string) *chatPresenceRecord {

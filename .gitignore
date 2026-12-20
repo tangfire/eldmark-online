@@ -28,3 +28,4 @@ godot-client/export_presets.cfg
 **/reports/
 **/test-results/
 *.exe
+godot-client/review_addr.txt

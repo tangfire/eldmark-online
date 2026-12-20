@@ -73,11 +73,10 @@ func InitModule(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runti
 		return err
 	}
 	if err := initializer.RegisterRpc(rpcIdZoneHeartbeat, rpcZoneHeartbeat(zoneReg, zoneCfg.TicketKey,
-		// late-bound: by the time a beat arrives the party Service exists
-		// (nil while ELDMARK_PARTY_RPC=off → the pre-party response shape)
-		func(zoneID string) []partyRosterOut {
-			return partyRostersForZone(partyChatService, zoneID)
-		})); err != nil {
+		// late-bound: by the time a beat arrives the party Service
+		// exists; nil (ELDMARK_PARTY_RPC=off) must report the feature
+		// OFF so the response keeps the pre-party shape (finding1)
+		zoneHeartbeatRosters(func() *partyapp.Service { return partyChatService }))); err != nil {
 		return err
 	}
 	if err := initializer.RegisterRpc(rpcIdGetZones, rpcGetZones(zoneReg)); err != nil {

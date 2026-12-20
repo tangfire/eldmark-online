@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"testing"
 	"time"
+
+	"github.com/heroiclabs/nakama-project-template/internal/partyapp"
 )
 
 // The heartbeat RESPONSE carries the zone's authoritative party rosters
@@ -25,13 +27,13 @@ func TestZoneHeartbeatCarriesPartyRosters(t *testing.T) {
 	}
 
 	// party feature on: the rosters func contributes this zone's parties
-	fn := rpcZoneHeartbeat(reg, key, func(zoneID string) []partyRosterOut {
+	fn := rpcZoneHeartbeat(reg, key, func(zoneID string) ([]partyRosterOut, bool) {
 		if zoneID != "vado_gris_a" {
-			return nil
+			return nil, true
 		}
 		return []partyRosterOut{
 			{PartyID: "3", Leader: "cr_a", Members: []string{"cr_a", "cr_b"}},
-		}
+		}, true
 	})
 	out, err := fn(context.Background(), silentLogger{}, nil, nil, string(body))
 	if err != nil {
@@ -87,8 +89,8 @@ func TestZoneHeartbeatAlwaysCarriesRostersField(t *testing.T) {
 
 	// feature ON, zone currently has NO parties → the key must be there
 	// as an explicit empty list (the authoritative clear)
-	fn := rpcZoneHeartbeat(reg, key, func(zoneID string) []partyRosterOut {
-		return nil
+	fn := rpcZoneHeartbeat(reg, key, func(zoneID string) ([]partyRosterOut, bool) {
+		return nil, true
 	})
 	out, err := fn(context.Background(), silentLogger{}, nil, nil, string(body))
 	if err != nil {
@@ -118,5 +120,57 @@ func TestZoneHeartbeatAlwaysCarriesRostersField(t *testing.T) {
 	}
 	if _, present := raw2["party_rosters"]; present {
 		t.Fatalf("feature-off response must keep the old shape (got %s)", out2)
+	}
+}
+
+// M6-2C-05 finding1 (the main.go assembly): the heartbeat's roster
+// callback must report the party feature OFF when the service is nil —
+// the old closure was non-nil even with ELDMARK_PARTY_RPC=off, so the
+// party_rosters key leaked into the pre-party response — and ON (with
+// an explicit [] for a zone without parties) once the service exists.
+func TestZoneHeartbeatRostersWiring(t *testing.T) {
+	resetChatPresence(t)
+	key := []byte("shared-zone-key-0123456789abcdef")
+	reg := newZoneRegistry(time.Minute)
+	h := heartbeatRequest{
+		ZoneID: "z1", Host: "127.0.0.1", Port: 24700, Protocol: 1,
+		MaxPlayers: 32, Sessions: 0, Tick: 1, State: "live", TS: time.Now().Unix(),
+	}
+	h.Sig = SignHeartbeat(h, key)
+	body, err := json.Marshal(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	// feature OFF (nil service): the key must be ABSENT (old shape)
+	off := rpcZoneHeartbeat(reg, key, zoneHeartbeatRosters(
+		func() *partyapp.Service { return nil }))
+	out, err := off(ctx, silentLogger{}, nil, nil, string(body))
+	if err != nil {
+		t.Fatalf("off heartbeat: %v", err)
+	}
+	var rawOff map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(out), &rawOff); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := rawOff["party_rosters"]; present {
+		t.Fatalf("feature off must keep the pre-party shape (got %s)", out)
+	}
+
+	// feature ON, zone has no parties: explicit []
+	on := rpcZoneHeartbeat(reg, key, zoneHeartbeatRosters(
+		func() *partyapp.Service { return &partyapp.Service{} }))
+	out2, err := on(ctx, silentLogger{}, nil, nil, string(body))
+	if err != nil {
+		t.Fatalf("on heartbeat: %v", err)
+	}
+	var rawOn map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(out2), &rawOn); err != nil {
+		t.Fatal(err)
+	}
+	val, present := rawOn["party_rosters"]
+	if !present || string(val) != "[]" {
+		t.Fatalf("feature on with no parties = %s, want the explicit []", out2)
 	}
 }

@@ -98,6 +98,13 @@ type Reporter struct {
 	// Stored wholesale (a beat replaces the slice, never mutates it), so
 	// the kill path's single load is one consistent version.
 	rosters []PartyRosterSync
+	// lastAbsorb is when party_rosters last SUCCESSFULLY replaced the
+	// cache (zero = never). rosterMaxAge bounds how long a cache may
+	// survive WITHOUT such a replace: a long Nakama outage degrades the
+	// kill path to "no party eligibility" instead of immortal
+	// membership (M6-2C-05 finding1).
+	lastAbsorb   time.Time
+	rosterMaxAge time.Duration
 }
 
 // New creates a reporter. interval <=0 defaults to2 s (the registry's
@@ -110,10 +117,11 @@ func New(nakamaHTTP, serverKey string, ticketKey []byte, zoneID, host string,
 		interval = 2 * time.Second
 	}
 	return &Reporter{
-		wake:       make(chan struct{}, 1),
-		nakamaHTTP: nakamaHTTP,
-		serverKey:  serverKey,
-		key:        ticketKey,
+		wake:         make(chan struct{}, 1),
+		nakamaHTTP:   nakamaHTTP,
+		serverKey:    serverKey,
+		key:          ticketKey,
+		rosterMaxAge: 15 * interval, //15 beats without a replace = stale
 		hb: Heartbeat{
 			ZoneID: zoneID, Host: host, Port: port, Protocol: protocol,
 			MaxPlayers: maxPlayers, State: "live",
@@ -195,30 +203,50 @@ func RosterParties(rs []PartyRosterSync) [][]string {
 }
 
 // absorbHeartbeatResponse parses a zone_heartbeat response body and
-// stores its party rosters (testable without HTTP). Three cases
-// (M6-2C-04 D):
+// stores its party rosters (testable without HTTP).
+//
+// Step 0 (M6-2C-05 finding1): Nakama's default RpcFuncHttp wraps the
+// handler's JSON string as {"payload":"<inner>"} — unwrap it FIRST,
+// the same way the reward client does (reward.go postRPC), otherwise
+// the roster field is never seen and a joined party reads as0 teams.
+//
+// Then four cases (M6-2C-04 D + finding1):
 //
 //   - malformed body → keep: a failed beat never clears the roster;
 //   - field ABSENT or null (older Nakama without the party wiring) →
 //     keep: no information, no destruction;
 //   - field PRESENT — even as an explicit [] → REPLACE this zone's
-//     snapshot wholesale: the empty list is the authoritative clear
-//     (everyone left, the party dissolved), so the kill path can never
-//     read an indefinitely stale party eligibility.
+//     snapshot wholesale AND stamp lastAbsorb: the empty list is the
+//     authoritative clear (everyone left, the party dissolved), so the
+//     kill path can never read an indefinitely stale party eligibility;
+//   - a cache whose last replace is older than rosterMaxAge is
+//     degraded to empty by expireRosters (long Nakama outage — the
+//     roster may not outlive the outage).
 //
 // The reporter holds ONLY its own zone's rosters (the heartbeat names
 // the zone); another zone's reporter is a separate cache and is never
 // touched here. Called from the reporter's own loop goroutine — the
 // TickFire 60 Hz tick never waits on this RPC.
 func (r *Reporter) absorbHeartbeatResponse(raw []byte) {
+	// Unwrap {"payload":"..."} when present (Nakama's default RPC
+	// envelope); a direct inner body (older tests / unwrap mode) parses
+	// as-is because the envelope has no payload string.
+	var envelope struct {
+		Payload string `json:"payload"`
+	}
+	inner := raw
+	if json.Unmarshal(raw, &envelope) == nil && envelope.Payload != "" {
+		inner = []byte(envelope.Payload)
+	}
 	var resp struct {
 		PartyRosters *[]PartyRosterSync `json:"party_rosters"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil || resp.PartyRosters == nil {
+	if err := json.Unmarshal(inner, &resp); err != nil || resp.PartyRosters == nil {
 		return
 	}
 	r.mu.Lock()
 	r.rosters = *resp.PartyRosters
+	r.lastAbsorb = time.Now()
 	r.mu.Unlock()
 }
 
@@ -230,7 +258,28 @@ func (r *Reporter) Rosters() []PartyRosterSync {
 	return r.rosters
 }
 
+// expireRosters degrades a cache that has gone stale without a
+// successful replace (clears it and stops warning until the next
+// absorb). Called from the beat loop only — never from the tick, never
+// from the kill path (M6-2C-05 finding1: long-outage policy).
+func (r *Reporter) expireRosters(now time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.lastAbsorb.IsZero() || r.rosterMaxAge <= 0 {
+		return // never absorbed (cache is empty anyway)
+	}
+	if now.Sub(r.lastAbsorb) > r.rosterMaxAge {
+		r.log.Warn("party roster degraded: heartbeat outage, clearing stale cache",
+			"age", now.Sub(r.lastAbsorb).String(), "max", r.rosterMaxAge.String())
+		r.rosters = nil
+		r.lastAbsorb = time.Time{}
+	}
+}
+
 func (r *Reporter) beat() {
+	// degrade-first: a cache older than rosterMaxAge must not survive
+	// into this beat even if the POST below succeeds with no field
+	r.expireRosters(time.Now())
 	h := r.hb
 	if r.status != nil {
 		st := r.status()

@@ -171,8 +171,24 @@ func zonePresenceRefs(zoneID string) []string {
 
 // rpcZoneHeartbeat: rosters may be nil (party feature off) — the
 // response then matches the pre-party shape exactly.
+// zoneHeartbeatRosters adapts the LATE-BOUND party service to the
+// heartbeat's roster callback: ELDMARK_PARTY_RPC=off leaves the
+// service nil → (nil, false) → the pre-party response shape (no
+// party_rosters key); on → this zone's rosters, where a nil list means
+// "no parties" (the explicit []). Extracted from main.go so the
+// assembly itself is testable (M6-2C-05 finding1).
+func zoneHeartbeatRosters(svc func() *partyapp.Service) func(string) ([]partyRosterOut, bool) {
+	return func(zoneID string) ([]partyRosterOut, bool) {
+		s := svc()
+		if s == nil {
+			return nil, false
+		}
+		return partyRostersForZone(s, zoneID), true
+	}
+}
+
 func rpcZoneHeartbeat(reg *zoneRegistry, ticketKey []byte,
-	rosters func(zoneID string) []partyRosterOut) nakamaRpcFunc {
+	rosters func(zoneID string) ([]partyRosterOut, bool)) nakamaRpcFunc {
 	return func(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runtime.NakamaModule, payload string) (string, error) {
 		req := heartbeatRequest{}
 		if err := json.Unmarshal([]byte(payload), &req); err != nil {
@@ -195,16 +211,21 @@ func rpcZoneHeartbeat(reg *zoneRegistry, ticketKey []byte,
 		}
 		out := map[string]any{"ok": true}
 		// The field rides EVERY successful beat while the party feature
-		// is on — an explicit [] is the authoritative "this zone has no
-		// party members right now" the zone reporter replaces its
-		// snapshot with (M6-2C-04 D). Omitting it froze the zone on its
-		// last non-empty roster forever. Feature off (nil func) keeps
-		// the pre-party shape byte for byte.
-		r := rosters(req.ZoneID) // nil here means "no parties", not "off"
-		if r == nil {
-			r = []partyRosterOut{}
+		// is ON (the callback's second result) — an explicit [] is the
+		// authoritative "this zone has no party members right now" the
+		// zone reporter replaces its snapshot with (M6-2C-04 D).
+		// Omitting it froze the zone on its last non-empty roster
+		// forever; the feature-OFF shape (no key at all) is decided by
+		// the same callback (M6-2C-05 finding1: main.go's old closure
+		// was non-nil even with the service nil, so the key leaked into
+		// the pre-party response).
+		r, on := rosters(req.ZoneID)
+		if on {
+			if r == nil {
+				r = []partyRosterOut{}
+			}
+			out["party_rosters"] = r
 		}
-		out["party_rosters"] = r
 		body, err := json.Marshal(out)
 		if err != nil {
 			return "", errMarshal
