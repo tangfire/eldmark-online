@@ -66,3 +66,57 @@ func TestZoneHeartbeatCarriesPartyRosters(t *testing.T) {
 		t.Fatalf("old shape broken: %s", out2)
 	}
 }
+
+// M6-2C-04 D: a successful heartbeat with the party feature ON carries
+// the party_rosters field on EVERY beat — an explicit [] when the zone
+// currently has no party members. Omitting the field (the old shape)
+// leaves the zone reporter frozen on its last non-empty roster forever,
+// so dissolved parties stay kill-eligible indefinitely.
+func TestZoneHeartbeatAlwaysCarriesRostersField(t *testing.T) {
+	key := []byte("shared-zone-key-0123456789abcdef")
+	reg := newZoneRegistry(time.Minute)
+	h := heartbeatRequest{
+		ZoneID: "vado_gris_a", Host: "127.0.0.1", Port: 24700, Protocol: 1,
+		MaxPlayers: 32, Sessions: 0, Tick: 8, State: "live", TS: time.Now().Unix(),
+	}
+	h.Sig = SignHeartbeat(h, key)
+	body, err := json.Marshal(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// feature ON, zone currently has NO parties → the key must be there
+	// as an explicit empty list (the authoritative clear)
+	fn := rpcZoneHeartbeat(reg, key, func(zoneID string) []partyRosterOut {
+		return nil
+	})
+	out, err := fn(context.Background(), silentLogger{}, nil, nil, string(body))
+	if err != nil {
+		t.Fatalf("heartbeat: %v", err)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(out), &raw); err != nil {
+		t.Fatal(err)
+	}
+	val, ok := raw["party_rosters"]
+	if !ok {
+		t.Fatalf("feature-on success must include party_rosters (got %s)", out)
+	}
+	if string(val) != "[]" {
+		t.Fatalf("empty rosters = %s, want the explicit []", val)
+	}
+
+	// feature OFF (nil rosters func): the pre-party shape keeps no key
+	fn2 := rpcZoneHeartbeat(reg, key, nil)
+	out2, err := fn2(context.Background(), silentLogger{}, nil, nil, string(body))
+	if err != nil {
+		t.Fatalf("heartbeat: %v", err)
+	}
+	var raw2 map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(out2), &raw2); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := raw2["party_rosters"]; present {
+		t.Fatalf("feature-off response must keep the old shape (got %s)", out2)
+	}
+}

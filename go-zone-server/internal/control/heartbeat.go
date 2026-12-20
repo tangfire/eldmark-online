@@ -195,18 +195,30 @@ func RosterParties(rs []PartyRosterSync) [][]string {
 }
 
 // absorbHeartbeatResponse parses a zone_heartbeat response body and
-// stores its party rosters (testable without HTTP). Malformed or empty
-// responses leave the previous snapshot untouched — a failed beat never
-// clears the roster.
+// stores its party rosters (testable without HTTP). Three cases
+// (M6-2C-04 D):
+//
+//   - malformed body → keep: a failed beat never clears the roster;
+//   - field ABSENT or null (older Nakama without the party wiring) →
+//     keep: no information, no destruction;
+//   - field PRESENT — even as an explicit [] → REPLACE this zone's
+//     snapshot wholesale: the empty list is the authoritative clear
+//     (everyone left, the party dissolved), so the kill path can never
+//     read an indefinitely stale party eligibility.
+//
+// The reporter holds ONLY its own zone's rosters (the heartbeat names
+// the zone); another zone's reporter is a separate cache and is never
+// touched here. Called from the reporter's own loop goroutine — the
+// TickFire 60 Hz tick never waits on this RPC.
 func (r *Reporter) absorbHeartbeatResponse(raw []byte) {
 	var resp struct {
-		PartyRosters []PartyRosterSync `json:"party_rosters"`
+		PartyRosters *[]PartyRosterSync `json:"party_rosters"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil || len(resp.PartyRosters) == 0 {
+	if err := json.Unmarshal(raw, &resp); err != nil || resp.PartyRosters == nil {
 		return
 	}
 	r.mu.Lock()
-	r.rosters = resp.PartyRosters
+	r.rosters = *resp.PartyRosters
 	r.mu.Unlock()
 }
 

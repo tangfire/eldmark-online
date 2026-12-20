@@ -194,9 +194,17 @@ func rpcZoneHeartbeat(reg *zoneRegistry, ticketKey []byte,
 			return `{"ok":true}`, nil
 		}
 		out := map[string]any{"ok": true}
-		if r := rosters(req.ZoneID); len(r) > 0 {
-			out["party_rosters"] = r
+		// The field rides EVERY successful beat while the party feature
+		// is on — an explicit [] is the authoritative "this zone has no
+		// party members right now" the zone reporter replaces its
+		// snapshot with (M6-2C-04 D). Omitting it froze the zone on its
+		// last non-empty roster forever. Feature off (nil func) keeps
+		// the pre-party shape byte for byte.
+		r := rosters(req.ZoneID) // nil here means "no parties", not "off"
+		if r == nil {
+			r = []partyRosterOut{}
 		}
+		out["party_rosters"] = r
 		body, err := json.Marshal(out)
 		if err != nil {
 			return "", errMarshal

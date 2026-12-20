@@ -359,3 +359,55 @@ func itoaNow() string {
 	b, _ := json.Marshal(time.Now().Unix())
 	return string(b)
 }
+
+// M6-2C-04 B: the per-zone sequence contract a presence RENEW must
+// obey — the same gen with seq <= applied is rejected WHOLESALE (a
+// renew that reuses seq=1 is dropped right after the first report, so
+// the record expires15 s later), a higher seq applies, a gen bump opens
+// a fresh sequence space, an old instance stays stale, and each zone's
+// space is independent (returning to a zone continues ITS counter, it
+// never borrows the other zone's).
+func TestPresencePerZoneSequenceOrdering(t *testing.T) {
+	resetChatPresence(t)
+	report := func(zone string, gen, seq uint64, ref string) bool {
+		return upsertChatPresence(zone, "127.0.0.1:1", []string{ref},
+			time.Now().Unix(), gen, seq)
+	}
+
+	// the first report applies
+	if !report("vado_gris_a", 5, 1, "cr_a") {
+		t.Fatal("first report refused")
+	}
+	// a renew REUSING seq=1 (the probe's old bug) is rejected wholesale
+	if report("vado_gris_a", 5, 1, "cr_a") {
+		t.Fatal("a renew reusing seq=1 was accepted")
+	}
+	// a rising seq applies — renewals work
+	if !report("vado_gris_a", 5, 2, "cr_a") {
+		t.Fatal("the rising renew was refused")
+	}
+	// a reordered (older) report loses, even after a newer one landed
+	if report("vado_gris_a", 5, 1, "cr_a") {
+		t.Fatal("a reordered older seq was accepted")
+	}
+	// the OTHER zone has an independent sequence space
+	if !report("vado_gris_b", 9, 1, "cr_b") {
+		t.Fatal("the other zone's fresh space was refused")
+	}
+	// returning to zone A continues A's SAME instance: the seq must
+	// exceed A's last applied (2) with the same gen
+	if report("vado_gris_a", 5, 2, "cr_a") {
+		t.Fatal("a replayed seq was accepted on return to the zone")
+	}
+	if !report("vado_gris_a", 5, 3, "cr_a") {
+		t.Fatal("the continuation on return was refused")
+	}
+	// a gen bump (a new zone instance) opens a fresh sequence space
+	if !report("vado_gris_a", 6, 1, "cr_a") {
+		t.Fatal("the new instance's seq=1 was refused")
+	}
+	// a LATE report from the old instance stays stale
+	if report("vado_gris_a", 5, 9, "cr_a") {
+		t.Fatal("an old instance's report was accepted")
+	}
+}
