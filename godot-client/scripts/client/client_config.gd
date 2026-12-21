@@ -189,6 +189,14 @@ var party_live_role: String = ""
 ## party-live report so evidence is traceable by run batch and build
 ## (M6-2C-06 §2.5). Empty = unknown batch (the summary rejects it).
 var e2e_run: String = ""
+## M6-3A §C: run the NpcObserveProbe — a normal graphical client that
+## records the fort guards' snapshot trajectories + screenshots and writes
+## its report to --e2e-report (no E2E driver runs).
+var npc_observe: bool = false
+## Marker file the NpcObserveProbe creates once it stands at its safe
+## observation spot (the orchestrator waits for both observers' markers
+## before it releases the live protocol observer).
+var e2e_ready: String = ""
 ## Email the bot logs in with ([code]--login=<email>[/code]).
 var login: String = ""
 ## File with the bot's password ([code]--password-file=<path>[/code]): never on the command line.
@@ -303,6 +311,7 @@ static func from_args(args: PackedStringArray, exported: bool = false) -> Client
 	config.e2e_role = _string_option(args, "--e2e=").to_lower()
 	config.e2e_report = _string_option(args, "--e2e-report=")
 	config.e2e_shots = _string_option(args, "--e2e-shots=")
+	config.e2e_ready = _string_option(args, "--e2e-ready=")
 	config.e2e_run = _string_option(args, "--e2e-run=")
 	config.e2e_peer_name = _string_option(args, "--e2e-peer-name=")
 	config.e2e_switch_target = _string_option(args, "--e2e-switch-target=")
@@ -310,6 +319,8 @@ static func from_args(args: PackedStringArray, exported: bool = false) -> Client
 		config.menu_probe = true
 	if args.has("--social-probe"):
 		config.social_probe = true
+	if args.has("--npc-observe"):
+		config.npc_observe = true
 	# M6-2C-05 §4: --party-live=<role> runs the graphical party probe.
 	config.party_live_role = _string_option(args, "--party-live=").to_lower()
 	if not config.nakama_address.is_empty():

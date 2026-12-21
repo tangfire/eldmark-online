@@ -398,3 +398,26 @@ func test_locale_forces_the_interface_language_and_boot_does_not_report_it() -> 
 	assert_true(bad.warnings[0].contains("klingon"))
 	var options: Dictionary = BootScript.parse_client_options(PackedStringArray(["--locale=en", "--l10n-strict"]))
 	assert_eq(options["warnings"], PackedStringArray(), "boot lists --locale and --l10n-strict among its arguments")
+
+
+func test_probe_arguments_are_parsed() -> void:
+	# M6-3A: the NPC observer flag and the party-live batch arguments.
+	var base: ClientConfig = ClientConfig.from_args(PackedStringArray())
+	assert_false(base.npc_observe, "npc_observe is off by default")
+	assert_eq(base.party_live_role, "", "no party-live role by default")
+	assert_eq(base.e2e_run, "", "no run batch by default")
+	var obs: ClientConfig = ClientConfig.from_args(PackedStringArray([
+		"--npc-observe", "--e2e-report=r.json", "--e2e-shots=shots",
+		"--e2e-ready=ready_a",
+	]))
+	assert_true(obs.npc_observe, "--npc-observe enables the NPC observer")
+	assert_eq(obs.e2e_report, "r.json")
+	assert_eq(obs.e2e_shots, "shots")
+	assert_eq(obs.e2e_ready, "ready_a", "--e2e-ready is kept verbatim")
+	assert_eq(base.e2e_ready, "", "no ready marker by default")
+	assert_false(obs.social_probe, "the other probes stay off")
+	var party: ClientConfig = ClientConfig.from_args(PackedStringArray([
+		"--party-live=INVITER", "--e2e-run=batch-7",
+	]))
+	assert_eq(party.party_live_role, "inviter", "the role is lowercased")
+	assert_eq(party.e2e_run, "batch-7", "the run batch is kept verbatim")

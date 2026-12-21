@@ -485,6 +485,14 @@ func _begin_session() -> void:
 		party_live.name = "PartyLiveProbe"
 		add_child(party_live)
 		party_live.begin(config, self)
+	# M6-3A §C: a normal graphical client that watches the fort guards of a
+	# live zone (snapshot trajectories + screenshots), never the E2E driver.
+	if config != null and config.npc_observe and not _is_bot() \
+			and get_node_or_null("NpcObserveProbe") == null:
+		var npc_observe := NpcObserveProbe.new()
+		npc_observe.name = "NpcObserveProbe"
+		add_child(npc_observe)
+		npc_observe.begin(config, self)
 	# M6-2A Phase3 social probe: the friends & blocks window driven with
 	# input events (Esc → Friends → …), never the E2E driver. Takes
 	# precedence over the zone-switch probe when both flags are set.
