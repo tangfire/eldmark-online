@@ -835,15 +835,16 @@ leader_changed 指向现队长等）。失败输出 **seed + 步骤 + 完整操�
   双 Go Zone、探针11 用例+报告校验全绿（`e2e-real/`）。六项复核发现
   先红后绿（`a1-red/a1-green`、`probe-red/probe-green/probe-s1`）。
 - **L6 限速：`RATE_BURST=PASS`**：真实角色、SAY 频道同 talk 桶、探针
-  自建带签名 `/chat_peers` 端点；突发8→5放行3拒（首拒248ms）→
-  +3.5s 恢复成功→放行各回显恰一次、拒收零投递；WS 恒 code7 故按服务端
-  文案判拒；服务端规则未放宽（§2/验收手册有细节）。
-- Go 侧：nakama vet+test4 包 ok；zone game/reward/control ok、
-  `internal/e2e` **单包全绿112s**（`./...` 并行负载下
-  `TestSnapshotImpairRecovery` 偶发 roster56/57——该包本轮零改动且
-  不 import 所改 control，单测/单包均过：`go-final.log`、
-  `go-zone-retry.log`、`go-e2e-alone.log`）；gofmt 触及文件干净
-  （全仓286 个 CRLF 为既有）。
+  自建带签名 `/chat_peers` 端点；突发8→5放行3拒（首拒242ms）→
+  +3.5s 恢复成功（3759ms）→放行各回显恰一次、拒收零投递（均以
+  rate.json 为准）；WS 恒 code7 故按服务端文案判拒；服务端规则未放宽
+  （§2/验收手册有细节）。
+- Go 侧：nakama vet+test4 包 ok；zone game/reward/control ok；
+  `internal/e2e` 只留有单项单跑 20.76s 通过（`go-e2e-alone.log`），
+  整包在 `./...` 下 `TestSnapshotImpairRecovery` 偶发 roster56/57 未绿
+  （`go-final.log`/`go-zone-retry.log` 均红；该包零改动且不 import 所改
+  control）——M6-2C-06 已以带截止时间的名册收敛修复并补齐三轮整包
+  通过记录；gofmt 触及文件干净（全仓286 个 CRLF 为既有）。
 
 **仍待实机/环境的项（准确原因）**：
 - **L4/L5 图形双窗口验收：19/19 PASS**（`l5/summary.json`）：
@@ -852,7 +853,12 @@ leader_changed 指向现队长等）。失败输出 **seed + 步骤 + 完整操�
   采样 HP/位置、≥3 角色踢人/转让、好友菜单邀请、同名歧义拒绝）；
   过程中实修 d6f56bb（Go Zone SPAWN 漏填 Realm → SocialTarget 恒
   null，红绿测试 `TestSpawnEventCarriesRealm`），17 号复跑转 PASS。
-  证据 `test-results/m6-2c-05/20261220-221744/l5/attempt-1..11/`。
+  如实说明：attempt-9 的 inviter/third 因17 号腿（d6f56bb 前）ok=false、
+  attempt-11 单补17 号；16 号当时没有独立 PASS finding；归档的
+  `l4-presence.log` 是 18 行截断样本，364/18/890 式的聚合不能据它复算；
+  headless e2e 的跨区状态样本来自探针端点，真实 Zone 采样只在图形
+  试跑（端口 25710/25712）里出现。证据
+  `test-results/m6-2c-05/20261220-221744/l5/attempt-1..11/`。
 - `CGO_ENABLED=1 go test -race`：需 gcc（本机无，未安装）。
 
 **未完成功能**：无。**文案待定**：组队 RPC 英文系统行（§16）仍待

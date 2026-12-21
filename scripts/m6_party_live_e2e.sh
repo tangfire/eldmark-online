@@ -81,6 +81,13 @@ reclaim() {
 cleanup() {
   [ -n "$ZONE_A_PID" ] && kill_pid "$ZONE_A_PID"
   [ -n "$ZONE_B_PID" ] && kill_pid "$ZONE_B_PID"
+  # archive THIS run's Nakama logs (real Zone presence/heartbeat lines) before
+  # the stack is reclaimed - the per-run dual-zone truth, never a cross-run mix
+  if [ "$STARTED_COMPOSE" = 1 ]; then
+    docker logs "${PROJ}-nakama-1" > "$RES/nakama-logs.txt" 2>&1 || true
+    grep -E "chat_presence ok zone=vado_gris|zone_heartbeat zone=vado_gris" \
+      "$RES/nakama-logs.txt" > "$RES/zone-presence.log" 2>/dev/null || true
+  fi
   reclaim || true
   note "PARTY_LIVE=$STATUS"
   note "reason: $STATUS_REASON"
