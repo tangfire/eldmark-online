@@ -183,39 +183,40 @@ sleep 3
 note "OK   zones ready (A=$ZA_PORT B=$ZB_PORT)"
 
 # --- pre-arrange the inviter<->third friendship (RPC; same chars the clients use) ----
-FRIEND_OUT=$(python - "$M6E2E_HTTP_PORT" <<'PY'
-import base64, json, sys, urllib.request
-port = sys.argv[1]
-def call(path, body, token=None):
-    req = urllib.request.Request("http://127.0.0.1:%s%s" % (port, path), data=json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json"})
-    if token:
-        req.add_header("Authorization", "Bearer " + token)
-    else:
-        req.add_header("Authorization", "Basic " + base64.b64encode(b"defaultkey:").decode())
-    return json.loads(urllib.request.urlopen(req, timeout=8).read().decode())
-def rpc(token, rid, payload):
-    r = call("/v2/rpc/" + rid, json.dumps(payload), token)
-    p = r.get("payload", r)
-    if isinstance(p, str):
-        p = json.loads(p)
-    return p
-def auth(device):
-    return call("/v2/account/authenticate/device?create=true", {"id": device})["token"]
-ta = auth("m62c06-ana-1")
-tc = auth("m62c06-cato-1")
-pa = rpc(ta, "get_profile", {"character_id": "char-GraphAna", "character_name": "GraphAna", "realm": 1})
-pc = rpc(tc, "get_profile", {"character_id": "char-GraphCatoD", "character_name": "GraphCatoD", "realm": 1})
-ra, rc = pa.get("char_ref", ""), pc.get("char_ref", "")
-if not ra or not rc:
-    print("ERR no char_ref: %r %r" % (pa, pc)); sys.exit(1)
-print("refs ana=%s cato=%s" % (ra, rc))
-# already friends (idempotent on a re-run)? try request then accept
-r1 = rpc(ta, "social_request", {"actor_ref": ra, "char_ref": rc})
-r2 = rpc(tc, "social_accept", {"actor_ref": rc, "char_ref": ra})
-print("request=%s accept=%s" % (str(r1)[:120], str(r2)[:120]))
-PY
-)
+# every HTTP call goes through curl so the doubles can intercept it (M6-3A §A)
+api() { # api <method> <path> <body> [bearer]
+  if [ -n "${4:-}" ]; then
+    curl -s -m8 -H "Authorization: Bearer $4" -X "$1" "http://127.0.0.1:$M6E2E_HTTP_PORT$2" -H 'Content-Type: application/json' -d "$3"
+  else
+    curl -s -m8 -u "defaultkey:" -X "$1" "http://127.0.0.1:$M6E2E_HTTP_PORT$2" -H 'Content-Type: application/json' -d "$3"
+  fi
+}
+rpc_json() { # rpc_json <rpc-id> <payload-object> <bearer> -> inner payload JSON (unwraps the envelope)
+  local body out
+  body=$(python -c "import json,sys; print(json.dumps(sys.argv[1]))" "$2")
+  out=$(api POST "/v2/rpc/$1" "$body" "$3")
+  python -c "
+import json,sys
+try:
+    r=json.load(sys.stdin); p=r.get('payload',r)
+    if isinstance(p,str): p=json.loads(p)
+    print(json.dumps(p))
+except Exception: print('{}')
+" <<< "$out"
+}
+json_field() { python -c "import json,sys; d=json.load(sys.stdin); print(d.get(sys.argv[1],''))" "$1" 2>/dev/null; }
+TA=$(api POST "/v2/account/authenticate/device?create=true" '{"id":"m62c06-ana-1"}' | json_field token)
+TC=$(api POST "/v2/account/authenticate/device?create=true" '{"id":"m62c06-cato-1"}' | json_field token)
+RA=$(rpc_json get_profile '{"character_id":"char-GraphAna","character_name":"GraphAna","realm":1}' "$TA" | json_field char_ref)
+RC=$(rpc_json get_profile '{"character_id":"char-GraphCatoD","character_name":"GraphCatoD","realm":1}' "$TC" | json_field char_ref)
+FRIEND_OUT="refs ana=$RA cato=$RC"
+if [ -n "$RA" ] && [ -n "$RC" ]; then
+  R1=$(rpc_json social_request "{\"actor_ref\":\"$RA\",\"char_ref\":\"$RC\"}" "$TA")
+  R2=$(rpc_json social_accept "{\"actor_ref\":\"$RC\",\"char_ref\":\"$RA\"}" "$TC")
+  FRIEND_OUT="$FRIEND_OUT request=${R1:0:80} accept=${R2:0:80}"
+else
+  FRIEND_OUT="ERR no char_ref: ana=$RA cato=$RC"
+fi
 note "friend pre-arrange: $FRIEND_OUT"
 case "$FRIEND_OUT" in ERR*) finish FAIL 1 "friend pre-arrangement failed: $FRIEND_OUT" ;; esac
 
@@ -259,6 +260,12 @@ wait "$INV_PID"; INV_RC=$?
 wait "$REJ_PID"; REJ_RC=$?
 wait "$THIRD_PID"; THIRD_RC=$?
 note "journey rcs: inviter=$INV_RC invitee-rejoin=$REJ_RC third=$THIRD_RC"
+# M6-3A §A: a non-zero exit of a normally-exiting role fails the acceptance;
+# the invitee is the EXPECTED disconnect branch (hold marker + valid report)
+BAD_RC=""
+[ "$INV_RC" -ne 0 ] && BAD_RC="$BAD_RC inviter=$INV_RC"
+[ "$REJ_RC" -ne 0 ] && BAD_RC="$BAD_RC invitee-rejoin=$REJ_RC"
+[ "$THIRD_RC" -ne 0 ] && BAD_RC="$BAD_RC third=$THIRD_RC"
 
 # --- item 18: same-name ambiguity (inviter2 + two GraphSam) -------------------------
 ATT18="$RES/attempt-item18"
@@ -279,6 +286,11 @@ wait "$IV2_PID"; IV2_RC=$?
 wait "$S1_PID"; S1_RC=$?
 wait "$S2_PID"; S2_RC=$?
 note "item18 rcs: inviter2=$IV2_RC sam1=$S1_RC sam2=$S2_RC"
+[ "$IV2_RC" -ne 0 ] && BAD_RC="$BAD_RC inviter2=$IV2_RC"
+[ "$S1_RC" -ne 0 ] && BAD_RC="$BAD_RC sam1=$S1_RC"
+[ "$S2_RC" -ne 0 ] && BAD_RC="$BAD_RC sam2=$S2_RC"
+printf "inviter=%s\ninvitee=expected-disconnect\ninvitee-rejoin=%s\nthird=%s\ninviter2=%s\nsam1=%s\nsam2=%s\n" \
+  "$INV_RC" "$REJ_RC" "$THIRD_RC" "$IV2_RC" "$S1_RC" "$S2_RC" > "$RES/role-rc.txt" 2>/dev/null || true
 
 # --- zone truth + summary -----------------------------------------------------------
 curl -s "http://127.0.0.1:$ZA_METRICS/status" > "$RES/zone-a-status.json" 2>/dev/null || true
@@ -286,9 +298,15 @@ curl -s "http://127.0.0.1:$ZB_METRICS/status" > "$RES/zone-b-status.json" 2>/dev
 BUILD=$("$GODOT" --headless --path "$CLIENT" -s res://tools/print_build_id.gd 2>/dev/null | sed -n 's/^BUILD_ID=//p' | tr -d '\r' | head -1)
 GITVER=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)
 note "== summary: build=$BUILD version=$GITVER =="
+if [ -z "$BUILD" ]; then
+  finish FAIL 1 "empty build id from print_build_id.gd (build/version must be recorded)"
+fi
 if python "$ROOT/scripts/m6_party_live_summary.py" --run-id "$RUN_ID" --build "$BUILD" \
     --version "$GITVER" --out "$RES/summary.json" "$ATT" "$ATT18" >> "$REPORT" 2>&1; then
-  finish PASS 0 "all 19 items PASS across the role reports (run $RUN_ID)"
+  if [ -n "$BAD_RC" ]; then
+    finish FAIL 1 "role(s) exited non-zero:$BAD_RC even though the summary says PASS (see $RES/role-rc.txt)"
+  fi
+  finish PASS 0 "all 19 items PASS across the seven role reports (run $RUN_ID)"
 else
-  finish FAIL 1 "summary verdict is not PASS (see $RES/summary.json)"
+  finish FAIL 1 "summary verdict is not PASS (see $RES/summary.json; role rcs:$BAD_RC)"
 fi
