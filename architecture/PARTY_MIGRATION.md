@@ -802,17 +802,54 @@ leader_changed 指向现队长等）。失败输出 **seed + 步骤 + 完整操�
 | `party_leave` | actor_ref, party_id(可选绑定), request_id | 同上 | {ok, party_id} |63不在队/74绑定不符 |
 | `party_kick` / `party_transfer` | actor_ref, target_ref, party_id, request_id | 同上+队长(核心判) | {ok, revision} |64非队长/65非成员/66踢自己/67已是队长 |
 | `party_snapshot` | actor_ref | 同上 | partywire.PartySnapshot（无队=NoPartyID 显式空快照，带未决邀请）|40/41/42/43 |
-| `quest_share_offer` | actor_ref, quest_id | 同上+本队成员 | {ok, offer_id} |94不在队/95冷却/9任务不可接 |
-| `quest_share_respond` | actor_ref, offer_id, accept | 同上+本队成员+在场 | {ok} |90无此 offer/91过期/92已应答/93异区/99前置等 |
+| `quest_share_offer` | actor_ref, quest_id | 会话属主+在场+**当前代次**+本队成员 | {ok, offer_id} |94不在队/95冷却/**96旧会话**/9任务不可接 |
+| `quest_share_respond` | actor_ref, offer_id, accept | 同上+本队成员+在场+**当前代次**（OCC 写闭包内再验） | {ok} |90无此 offer/91过期/92已应答/93异区/**96旧会话**/99前置等 |
 | `chat_send`(channel3) | actor_ref, channel=3, text, request_id | 绑定+在场+限速 | {message_id} |8限速/9不在队(原版文案"No estás en un grupo.")/13绑定列表失败 |
 
+- **会话归属与显示名（M6-2C-06）**：重连/接管后只有**当前绑定**
+  （会话注册表的当前代次）能改变分享状态，旧连接的命令在入口、慢读取
+  之后与 OCC 写闭包内三处校验，被拒为分享码 96 且不改任务进度/待决
+  邀请；提示推送的发送者名解析为**显示名**（快照邀请与分享推送皆
+  如此，仅解析失败才回退 CharRef），内部仍按 CharRef 区分同名者。
 - **降级行为**：`ELDMARK_PARTY_RPC=off` → 组队/分享 RPC 不注册、
   channel3 回答原版"Ese canal aún no está disponible."、心跳响应无
   party_rosters 键（旧形状逐字节不变）；推送失败=计数+日志，状态由
   快照恢复（推送永不回滚已提交命令）；目录查询失败=整命令拒绝
   （ErrDirectory），绝不读成否定事实。
 
-##17. 待引擎/实机验证清单（05 后更新：隔离栈与限速已实跑，余下为图形层）
+##17. 待引擎/实机验证清单（06 后更新：三项复核清理完成，图形/限速回归可复跑）
+
+**06 轮已实际执行（证据 `test-results/m6-2c-06/20261221-151609/`）**：
+- **§1.1 分享旧会话（1046226，先红后绿）**：`quest_share_offer/respond`
+  在入口、慢读取之后（offer）与 OCC 写闭包内（accept）校验会话当前
+  代次；旧连接拒为分享码 96 且不改任务进度/待决邀请；红 `share-red.log`
+  → 绿 `share-green.log`（`TestReview06ShareRebind` + 既有 20 项分享/
+  拒绝/重连对照）。
+- **§1.2 Linux Race**（golang:1.25-bookworm，go1.25.14）：`-race` 覆盖
+  nakama 4 包 + zone control/game/reward/auth；reward
+  `TestSubmitGameplayPostsProgressEvent` 修前红（`race-reward-red.log`，
+  测试代码竞态）→ 修后 `-race -count=20` 与整包绿
+  （`race-reward-green.log`）；全量 `race-linux.log` rc=0。
+- **§1.3 弱网名册收敛（823dfb6）**：`TestSnapshotImpairRecovery` 改为
+  带 5s 截止的收敛判断（56 唯一玩家 ID + 同一假人；超时打印缺失 ID、
+  最新 tick、到达数），确定性小测 ×6（旧帧/永缺一人/错假人/缺假人/
+  旧后新/完成收敛）；三轮整包绿（111.9/112.4/111.4s）+ `-v` 收敛日志
+  `roster converged: 56 players + dummy 1`；丢包/重复/抖动/分片字节/
+  测量窗/恢复断言原样保留。
+- **§2 图形报告可靠判错（b200165/3d3376b/90fc298）**：`evaluate_report`
+  纯函数（FAIL/BLOCKED/缺必测项/冲突/errors 即非 PASS，合法重复不冲突，
+  无报告文件时退出码随判定）、报告带 run_id/build；14/16 拆分、15 协议
+  成功+标记窗、18 歧义（WS 7/HTTP 52，文案判别）+双方零弹窗、7/8 采样窗
+  与 2 Hz 间隔、10 离线/过时分离、弹窗显示名（`cr_` 不出现）；
+  `tests/test_party_live_report.gd` 14 项、`scripts/m6_party_live_summary.py`
+  自测 12 项；实机 `scripts/m6_party_live_e2e.sh` **`PARTY_LIVE=PASS`**
+  （l5-run3：19/19，7 角色报告有效、无拒收，run_id/build/version 可追溯，
+  按次归档 `zone-presence.log` 真实 Zone 在场）。
+- Go/工具：nakama vet+test ok；zone vet+build+test（e2e 116.7s）ok；
+  Dockerfile（pluginbuilder:3.26.0）插件构建 sha=`a8aed2fb…` 与运行插件
+  一致；e2e dry-run、doubles 156/0；隔离真实 WS `PARTY_E2E=PASS`（11 用例）
+  + `RATE_BURST=PASS`（e2e-real2：首拒 248ms、恢复 3777ms、6 回显）；
+  Godot L1：import rc=0 + 7 过滤器 **92 次执行/91 去重**全 PASS。
 
 **05 轮已实际执行（证据 `test-results/m6-2c-05/20261220-221744/`）**：
 - **Terrain3D 已恢复**（审计方自 eldmark-online 拷回，两个 DLL 与
@@ -846,7 +883,9 @@ leader_changed 指向现队长等）。失败输出 **seed + 步骤 + 完整操�
   control）——M6-2C-06 已以带截止时间的名册收敛修复并补齐三轮整包
   通过记录；gofmt 触及文件干净（全仓286 个 CRLF 为既有）。
 
-**仍待实机/环境的项（准确原因）**：
+**仍待的项（准确原因）**：
+- **六窗口聊天压测**：未运行（资源/时长考量；轻量客户端与独立限速
+  探针证据保留，见 05/06 轮）。
 - **L4/L5 图形双窗口验收：19/19 PASS**（`l5/summary.json`）：
   `--party-live` 角色探针在真实窗口以真输入事件跑完19 项玩家操作
   （弹窗 Y/N/U/O、聊天框输入、皇冠、离线变灰、焦点恢复、双区真实
@@ -859,7 +898,7 @@ leader_changed 指向现队长等）。失败输出 **seed + 步骤 + 完整操�
   headless e2e 的跨区状态样本来自探针端点，真实 Zone 采样只在图形
   试跑（端口 25710/25712）里出现。证据
   `test-results/m6-2c-05/20261220-221744/l5/attempt-1..11/`。
-- `CGO_ENABLED=1 go test -race`：需 gcc（本机无，未安装）。
+- `-race` 已由 Linux Docker（golang:1.25-bookworm）承担，不再是阻塞项。
 
 **未完成功能**：无。**文案待定**：组队 RPC 英文系统行（§16）仍待
 码表；分享错误已全西语。
