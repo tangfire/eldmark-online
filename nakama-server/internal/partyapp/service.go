@@ -524,14 +524,22 @@ func (s *Service) Snapshot(a Actor) (party.Snapshot, partywire.PartySnapshot, er
 		return party.Snapshot{}, partywire.PartySnapshot{}, err
 	}
 	snap := s.mgr.Snapshot(a.Ref)
-	var names map[party.CharRef]string
+	names := make(map[party.CharRef]string, len(snap.Invites))
 	if snap.InParty && snap.Party != nil {
-		names = make(map[party.CharRef]string, len(snap.Party.Members))
 		for _, m := range snap.Party.Members {
 			names[m.CharRef] = s.dir.Name(m.CharRef)
 		}
-	} else {
-		names = map[party.CharRef]string{}
+	}
+	// Pending invitations belong to partyless characters too: their
+	// inviter's display name must resolve here as well (M6-2C-06 §2.4 —
+	// the old map only held party members, so the snapshot fell back to
+	// the raw CharRef for every pending invitation).
+	for _, inv := range snap.Invites {
+		if inv.Inviter != "" {
+			if _, ok := names[inv.Inviter]; !ok {
+				names[inv.Inviter] = s.dir.Name(inv.Inviter)
+			}
+		}
 	}
 	wire := partywire.Snapshot(snap, names, nil, 0, s.clk.Now())
 	return snap, wire, nil

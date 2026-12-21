@@ -120,6 +120,18 @@ func (d *questShareDeps) shareActor(ctx context.Context, uid, actorRef string) (
 	}, st.CharacterID, nil
 }
 
+// shareFromName resolves the sender's DISPLAY name for the prompt; the
+// CharRef is only the fallback when the name cannot be resolved (the
+// prompt prefers the name, identity stays the CharRef — M6-2C-06 §2.4).
+func (d *questShareDeps) shareFromName(ctx context.Context, uid, charID string,
+	ref party.CharRef) string {
+	if st, found, err := peekCharacter(ctx, d.store, uid, charID); err == nil &&
+		found && st != nil && st.Name != "" {
+		return st.Name
+	}
+	return string(ref)
+}
+
 // currentSession refuses a command whose session generation is not the
 // character's CURRENT one: after a reconnect or takeover the registry
 // maps only the new binding to the current generation, so the old
@@ -219,7 +231,7 @@ func (d *questShareDeps) rpcOffer(ctx context.Context, logger runtime.Logger, db
 	if err := json.Unmarshal([]byte(payload), &req); err != nil {
 		return "", errUnmarshal
 	}
-	actor, _, err := d.shareActor(ctx, uid, req.ActorRef)
+	actor, charID, err := d.shareActor(ctx, uid, req.ActorRef)
 	if err != nil {
 		return "", mapSocialErr(err)
 	}
@@ -259,7 +271,7 @@ func (d *questShareDeps) rpcOffer(ctx context.Context, logger runtime.Logger, db
 		msg := partywire.QuestShareOfferMsg{
 			Type: partywire.TypeShareOffer, OfferID: offer.OfferID,
 			QuestID: offer.QuestID, From: string(actor.Ref),
-			FromName: string(actor.Ref), // resolved by the wire layer later
+			FromName: d.shareFromName(ctx, uid, charID, actor.Ref),
 			TTL:      int(offer.ExpiresAt - nowTick()),
 		}
 		if def, ok := questDef(offer.QuestID); ok {
