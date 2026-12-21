@@ -13,11 +13,14 @@ import (
 // sight occluders in the flat arena, light attack only, corpse kept until
 // respawn, PostRadius is an approximation).
 
-// NpcState mirrors HfsmBrain.State minus PATROL (no routes in the slice).
+// NpcState mirrors HfsmBrain.State: REPOSO → PATRULLA → ALERTA → COMBATE
+// → REGRESO (M6-3A added the PATROL state; NPCs without a route stay at
+// their post).
 type NpcState uint8
 
 const (
 	NpcRest NpcState = iota
+	NpcPatrol
 	NpcAlert
 	NpcCombat
 	NpcReturn
@@ -42,6 +45,23 @@ const (
 	// NpcAttackReach is the shared light-attack sector range (2.6 m): the NPC
 	// swings when it can actually hit, claiming the token up to +3 m.
 	NpcAttackReach = 2.6
+
+	// Patrol constants (hfsm_brain.gd, M6-3A).
+	// NpcArriveDistance is ARRIVE_DISTANCE: horizontal distance at which a
+	// patrol point or the post is considered reached.
+	NpcArriveDistance = 1.2
+	// NpcPatrolRestMin/Max are PATROL_REST_TICKS: the pause at each patrol
+	// point (3..7 s at 60 Hz).
+	NpcPatrolRestMin = 180
+	NpcPatrolRestMax = 420
+	// Stuck detection (STUCK_CHECK_TICKS / STUCK_MIN_MOVE / MAX_STUCK):
+	// within 90 ticks it must have moved 0.5 m while its plan asked to move;
+	// MAX_STUCK consecutive checks give up (COMBAT -> return; RETURN ->
+	// teleport home; PATROL -> skip the unreachable point, M6-3A bounded
+	// recovery).
+	NpcStuckCheckTicks = 90
+	NpcStuckMinMove    = 0.5
+	NpcMaxStuck        = 3
 )
 
 // NpcDefinition mirrors npc_definition.gd exports for one NPC type.
@@ -62,8 +82,15 @@ type NpcDefinition struct {
 	FirstAttackMaxTicks int
 	CircleDistance      float64 // circle when tokenless (m)
 	ChaseSpeedScale     float64 // fraction of run speed
-	RespawnTicks        int     // respawn_base_s * 60
-	PostRadius          float64 // slice: within this the NPC rests instead of
+	// PatrolSpeedScale is the fraction of run speed while walking a patrol
+	// route (npc_definition.gd default 0.45).
+	PatrolSpeedScale float64
+	// Route is the patrol route bound to this spawn (world points, scene
+	// order; nil or < 2 points = a fixed post). Set per spawn from the
+	// scene's GuardPost, never shared mutable state.
+	Route        []Vec3
+	RespawnTicks int     // respawn_base_s * 60
+	PostRadius   float64 // slice: within this the NPC rests instead of
 	// returning after losing its target (upstream routes back to a "post"
 	// concept without a published radius; 10 m keeps the behavior testable
 	// inside the +/-16 m courtyard).
@@ -104,6 +131,7 @@ func BanditSwordsman() NpcDefinition {
 		FirstAttackMaxTicks: 18,
 		CircleDistance:      3.5,
 		ChaseSpeedScale:     0.85, // chase_speed_scale
+		PatrolSpeedScale:    0.45, // patrol_speed_scale (npc_definition.gd default)
 		RespawnTicks:        120 * 60,
 		PostRadius:          10,
 		Level:               4, // bandit_swordsman.tres level_min (no camp scaling in the slice)
@@ -142,6 +170,21 @@ type NpcBrain struct {
 	// damageLedger is the upstream Combatant ledger: damage received from
 	// each attacker, the first term of the target score.
 	damageLedger map[uint16]uint32
+
+	// Patrol state (M6-3A; hfsm_brain.gd _route/_route_index/_route_direction/
+	// _rest_until/_rest_yaw): the route is static scene data; the current
+	// point, direction, rest deadline and rest facing belong to THIS NPC.
+	route      []Vec3
+	routeIndex int
+	routeDir   int
+	restUntil  uint32
+	restYaw    float64
+	// Stuck detection (hfsm _stuck_reference/_stuck_tick/_stuck_count/
+	// _wants_to_move).
+	stuckRef   Vec3
+	stuckTick  uint32
+	stuckCount int
+	wantsMove  bool
 }
 
 // newNpcBrain seeds the RNG from identity so the same spawn always replays
@@ -156,10 +199,17 @@ func newNpcBrain(def NpcDefinition, netID uint16, spawnTick uint32) *NpcBrain {
 		rng:           rand.New(rand.NewSource(seed)),
 		nextThinkTick: spawnTick + uint32(int(netID)%NpcThinkIntervalTicks),
 		damageLedger:  make(map[uint16]uint32),
+		route:         def.Route,
+		routeDir:      1,
+		stuckTick:     spawnTick,
 	}
 }
 
-// ThinkInterval returns the current cadence (calm NPCs think slower).
+// ThinkInterval returns the current cadence: resting NPCs think slower
+// (NpcCalmThinkInterval, the slice's calm LOD); patrolling, alert, combat
+// and returning NPCs think every NpcThinkIntervalTicks (upstream
+// calm_interval default = THINK_INTERVAL_TICKS; patrol needs the 6-tick
+// cadence to catch the 1.2 m arrival radius at walking speed).
 func (b *NpcBrain) ThinkInterval() uint32 {
 	if b.State == NpcRest {
 		return NpcCalmThinkInterval
@@ -190,27 +240,49 @@ func (b *NpcBrain) think(tick uint32, self *Entity, w *World) {
 		return
 	}
 	switch b.State {
-	case NpcRest, NpcAlert:
+	case NpcRest:
+		// _think_rest: stay at the post facing the rest heading, react to
+		// a threat, and start the route when the rest expires (routes of
+		// 2+ points; a fixed post or a single point never patrols).
+		b.planIdle(b.restYaw)
+		if b.reactToThreat(tick, self, w) {
+			break
+		}
+		if len(b.route) >= 2 && tick >= b.restUntil {
+			b.enterState(NpcPatrol, tick, pos)
+		}
+	case NpcPatrol:
+		// _think_patrol: threat first; arriving at the current point
+		// advances the route, rests 180..420 ticks facing the arrival yaw
+		// and enters REST; otherwise walk toward the point at
+		// patrol_speed_scale.
+		if b.reactToThreat(tick, self, w) {
+			break
+		}
+		goal := b.route[b.routeIndex]
+		if horizontalDist(pos, goal) <= NpcArriveDistance {
+			b.advanceRoute()
+			b.restUntil = tick + uint32(b.randRange(NpcPatrolRestMin, NpcPatrolRestMax))
+			b.restYaw = yaw
+			b.enterState(NpcRest, tick, pos)
+			b.planIdle(b.restYaw)
+			break
+		}
+		b.walkTo(goal, pos, b.Def.PatrolSpeedScale)
+	case NpcAlert:
 		target := b.scan(self, pos, yaw, w)
 		damaged := tick-self.LastDamagedTick <= NpcAggroWindowTicks && self.LastDamagedTick != 0
 		if target == nil && !damaged {
-			if b.State == NpcAlert {
-				// Reaction aborted: nobody to fight anymore.
-				b.State = NpcRest
-				b.planIdle(yaw)
-			}
-			return
+			// Reaction aborted: nobody to fight anymore.
+			b.State = NpcRest
+			b.planIdle(b.restYaw)
+			break
 		}
 		if target == nil && damaged {
 			// Hit from outside the vision cone: engage anyway; the combat
 			// rescore finds the attacker inside the lose radius.
 			b.enterCombat(tick, pos, w)
-			return
-		}
-		if b.State == NpcRest {
-			b.State = NpcAlert
-			b.reactionUntil = tick + uint32(b.randRange(b.Def.ReactionMinTicks, b.Def.ReactionMaxTicks))
-			b.planIdle(yawToward(pos, target.Char.Pos))
+			break
 		}
 		if damaged || tick >= b.reactionUntil {
 			b.enterCombat(tick, pos, w)
@@ -220,11 +292,118 @@ func (b *NpcBrain) think(tick uint32, self *Entity, w *World) {
 	case NpcReturn:
 		b.thinkReturn(tick, self, w)
 	}
+	b.checkStuck(tick, pos, w)
+}
+
+// reactToThreat is the threat half of _think_rest / _think_patrol: an
+// enemy in sight (or hearing) moves the NPC to ALERT (reaction delay) and
+// to COMBAT at once when it has been damaged in the last second. Returns
+// true when the calm state was left.
+func (b *NpcBrain) reactToThreat(tick uint32, self *Entity, w *World) bool {
+	pos := self.Char.Pos
+	yaw := self.Char.Yaw
+	target := b.scan(self, pos, yaw, w)
+	damaged := tick-self.LastDamagedTick <= NpcAggroWindowTicks && self.LastDamagedTick != 0
+	if target == nil && !damaged {
+		return false
+	}
+	if target == nil {
+		// Hit from outside the vision cone: engage anyway.
+		b.enterCombat(tick, pos, w)
+		return true
+	}
+	b.targetID = target.NetID
+	b.State = NpcAlert
+	b.reactionUntil = tick + uint32(b.randRange(b.Def.ReactionMinTicks, b.Def.ReactionMaxTicks))
+	b.planIdle(yawToward(pos, target.Char.Pos))
+	if damaged {
+		b.enterCombat(tick, pos, w)
+	}
+	return true
+}
+
+// enterState is the clean transition of _enter: the new state starts with
+// an idle plan, no stuck history, and the think cadence rescheduled from
+// the new state.
+func (b *NpcBrain) enterState(state NpcState, tick uint32, pos Vec3) {
+	b.State = state
+	b.planMoveX, b.planMoveY = 0, 0
+	b.planButtons = 0
+	b.stuckCount = 0
+	b.stuckTick = tick
+	b.stuckRef = pos
+	b.wantsMove = false
+}
+
+// walkTo plans one tick's walk toward goal at speedScale of run speed
+// (hfsm _walk_to): forward input, facing the goal.
+func (b *NpcBrain) walkTo(goal, pos Vec3, speedScale float64) {
+	b.planYaw = yawToward(pos, goal)
+	b.planMoveX, b.planMoveY = 0, int8(math.Round(speedScale*127))
+	b.wantsMove = true
+}
+
+// advanceRoute moves to the next point, bouncing at both ends
+// (hfsm _advance_route: endpoint reversal, route of 2+ points).
+func (b *NpcBrain) advanceRoute() {
+	if len(b.route) < 2 {
+		return
+	}
+	next := b.routeIndex + b.routeDir
+	if next < 0 || next >= len(b.route) {
+		b.routeDir = -b.routeDir
+		next = b.routeIndex + b.routeDir
+	}
+	if next < 0 {
+		next = 0
+	}
+	if next >= len(b.route) {
+		next = len(b.route) - 1
+	}
+	b.routeIndex = next
+}
+
+// checkStuck is the bounded stuck detector (hfsm _check_stuck): every
+// NpcStuckCheckTicks, an NPC whose plan asked to move but advanced less
+// than NpcStuckMinMove is one step closer to giving up. COMBAT gives up to
+// RETURN; RETURN teleports home; PATROL skips the unreachable point and
+// rests (M6-3A bounded recovery — the upstream repaths through the
+// navigation mesh instead, which the Go slice does not have).
+func (b *NpcBrain) checkStuck(tick uint32, pos Vec3, w *World) {
+	if tick-b.stuckTick < NpcStuckCheckTicks {
+		return
+	}
+	moved := horizontalDist(pos, b.stuckRef)
+	if b.wantsMove && moved < NpcStuckMinMove {
+		b.stuckCount++
+		if b.stuckCount >= NpcMaxStuck {
+			switch b.State {
+			case NpcCombat:
+				b.beginReturn(tick, w)
+			case NpcPatrol:
+				if w != nil {
+					w.patrolStuck.Add(1)
+				}
+				b.advanceRoute()
+				b.restUntil = tick + uint32(b.randRange(NpcPatrolRestMin, NpcPatrolRestMax))
+				b.enterState(NpcRest, tick, pos)
+			}
+		}
+	} else {
+		b.stuckCount = 0
+	}
+	b.stuckRef = pos
+	b.stuckTick = tick
+	b.wantsMove = false
 }
 
 // enterCombat transitions to COMBAT and wakes the group (group alert).
 func (b *NpcBrain) enterCombat(tick uint32, pos Vec3, w *World) {
 	b.State = NpcCombat
+	b.stuckCount = 0
+	b.stuckTick = tick
+	b.stuckRef = pos
+	b.wantsMove = false
 	b.nextAttackTick = tick + uint32(b.randRange(b.Def.FirstAttackMinTicks, b.Def.FirstAttackMaxTicks))
 	w.alertNpcGroup(b.NetID, pos, b.Def.AlertRadius, tick)
 }
@@ -235,7 +414,7 @@ func (b *NpcBrain) thinkCombat(tick uint32, self *Entity, w *World) {
 	post := self.SpawnPos
 	target := b.chooseTarget(self, tick, pos, w)
 	if target == nil {
-		b.loseTarget(pos, post, w)
+		b.loseTarget(tick, self, w)
 		return
 	}
 	// LOST_TARGET_TICKS: outside perception (but inside the lose radius) the
@@ -243,7 +422,7 @@ func (b *NpcBrain) thinkCombat(tick uint32, self *Entity, w *World) {
 	if b.perceives(pos, yaw, target, w) {
 		b.targetSinceTick = tick
 	} else if tick-b.targetSinceTick > NpcLostTargetTicks {
-		b.loseTarget(pos, post, w)
+		b.loseTarget(tick, self, w)
 		return
 	}
 	b.targetID = target.NetID
@@ -291,6 +470,7 @@ func (b *NpcBrain) thinkCombat(tick uint32, self *Entity, w *World) {
 	// No token (or out of reach): close in, or circle at circle_distance
 	// when already at the circle ring without a token.
 	b.planButtons = 0
+	b.wantsMove = true
 	if b.tokenTarget == 0 && dist <= b.Def.CircleDistance+0.5 {
 		// Circle: strafe right at the circle distance.
 		b.planMoveX, b.planMoveY = 127, 0
@@ -305,39 +485,53 @@ func (b *NpcBrain) thinkReturn(tick uint32, self *Entity, w *World) {
 	pos := self.Char.Pos
 	b.planYaw = yawToward(pos, post)
 	b.planButtons = 0
-	if horizontalDist(pos, post) <= 1.5 || tick-b.returnStartTick >= NpcReturnMaxTicks {
-		// Arrived (or the upstream teleport after RETURN_MAX_TICKS): home,
-		// regenerated, back to rest.
-		if tick-b.returnStartTick >= NpcReturnMaxTicks {
+	teleport := tick-b.returnStartTick >= NpcReturnMaxTicks || b.stuckCount >= NpcMaxStuck
+	if horizontalDist(pos, post) <= 1.5 || teleport {
+		// Arrived (or the upstream teleport after RETURN_MAX_TICKS /
+		// MAX_STUCK): home, regenerated, back to rest.
+		if horizontalDist(pos, post) > 1.5 {
 			self.Char.Pos = post
 			self.Char.Vel = Vec3{}
+			self.Char.Grounded = true
 		}
-		self.Health = self.MaxHealth
-		b.State = NpcRest
-		b.targetID = 0
-		b.loseRadiusOverride = 0
-		b.planMoveX, b.planMoveY = 0, 0
-		b.planYaw = self.SpawnYaw
-		b.nextThinkTick = tick + NpcCalmThinkInterval
+		b.arriveHome(tick, self.Char.Yaw, self)
 		return
 	}
 	b.planMoveX, b.planMoveY = 0, int8(math.Round(b.Def.ChaseSpeedScale*127))
+	b.wantsMove = true
 }
 
-// loseTarget: nobody within the lose radius. Near the post it rests, otherwise
-// it goes home.
-func (b *NpcBrain) loseTarget(pos, post Vec3, w *World) {
+// arriveHome is the upstream _arrive_home: regenerated at the post, the
+// rest heading becomes the arrival yaw for patrolling NPCs, the next rest
+// is 180..420 ticks and the state is REST (a patrolling NPC resumes its
+// route from the preserved index after the rest).
+func (b *NpcBrain) arriveHome(tick uint32, yaw float64, self *Entity) {
+	self.Health = self.MaxHealth
+	b.targetID = 0
+	b.loseRadiusOverride = 0
+	b.pressUntil = 0
+	if len(b.route) >= 2 {
+		b.restYaw = yaw
+	}
+	b.restUntil = tick + uint32(b.randRange(NpcPatrolRestMin, NpcPatrolRestMax))
+	b.enterState(NpcRest, tick, self.Char.Pos)
+	b.planIdle(b.restYaw)
+	b.nextThinkTick = tick + b.ThinkInterval()
+}
+
+// loseTarget: nobody within the lose radius. Near the post it regenerates
+// and rests (then resumes its patrol after the rest), otherwise it goes
+// home (beginReturn -> RETURN).
+func (b *NpcBrain) loseTarget(tick uint32, self *Entity, w *World) {
 	w.releaseNpcTokens(b.NetID)
 	b.targetID = 0
 	b.tokenTarget = 0
 	b.loseRadiusOverride = 0
-	if horizontalDist(pos, post) <= b.Def.PostRadius {
-		b.State = NpcRest
-		b.planMoveX, b.planMoveY = 0, 0
-		b.nextThinkTick = w.Tick + NpcCalmThinkInterval
+	pos := self.Char.Pos
+	if horizontalDist(pos, self.SpawnPos) <= b.Def.PostRadius {
+		b.arriveHome(tick, self.Char.Yaw, self)
 	} else {
-		b.State = NpcReturn
-		b.returnStartTick = w.Tick
+		b.beginReturn(tick, w)
 	}
 }
 
@@ -351,11 +545,16 @@ func (b *NpcBrain) beginReturn(tick uint32, w *World) {
 	b.loseRadiusOverride = 0
 	b.State = NpcReturn
 	b.returnStartTick = tick
+	b.stuckCount = 0
+	b.wantsMove = false
 	b.planButtons = 0
 }
 
-// OnRespawn resets the brain for a spawner respawn (state back to rest).
-func (b *NpcBrain) OnRespawn(tick uint32) {
+// OnRespawn resets the brain for a spawner respawn: a fresh brain in all
+// but identity (state REST facing the spawn yaw, route from its first
+// point, direction +1, no rest pending, no stuck history) — so a dead
+// patrolling guard resumes the route from Patrol1 (M6-3A).
+func (b *NpcBrain) OnRespawn(tick uint32, spawnYaw float64) {
 	b.State = NpcRest
 	b.targetID = 0
 	b.tokenTarget = 0
@@ -363,6 +562,13 @@ func (b *NpcBrain) OnRespawn(tick uint32) {
 	b.pressUntil = 0
 	b.planMoveX, b.planMoveY = 0, 0
 	b.planButtons = 0
+	b.routeIndex = 0
+	b.routeDir = 1
+	b.restUntil = 0
+	b.restYaw = spawnYaw
+	b.stuckCount = 0
+	b.stuckTick = tick
+	b.wantsMove = false
 	b.nextThinkTick = tick + uint32(int(b.NetID)%NpcThinkIntervalTicks)
 }
 
@@ -604,6 +810,7 @@ func FordCaptain() NpcDefinition {
 	def.AttackGapMaxTicks = 90
 	def.CircleDistance = 4
 	def.PostRadius = 6
+	def.PatrolSpeedScale = 0.4 // ford_captain.tres patrol_speed_scale
 	def.RespawnTicks = math.MaxInt32
 	return def
 }

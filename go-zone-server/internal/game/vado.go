@@ -71,16 +71,11 @@ func VadoGate() (center Vec3, half Vec3) {
 // not count in presence).
 func VadoCaptainSpawn() Vec3 { return Vec3{X: -8.5, Y: 10.2, Z: 0} }
 
-// VadoGuardSpawns are the four GuardSpawn markers (courtyard, outside the
-// circle).
-func VadoGuardSpawns() []Vec3 {
-	return []Vec3{
-		{X: -4.5, Y: 10.2, Z: -5},
-		{X: -4.5, Y: 10.2, Z: 5},
-		{X: -12.5, Y: 10.2, Z: -6},
-		{X: -12.5, Y: 10.2, Z: 6},
-	}
-}
+// VadoGuardSpawns / VadoGuardPosts live in patrol_routes.go: the four scene
+// GuardSpawn markers (HollowSpawner1..4) with their facing and the patrol
+// routes bound to the two east posts (M6-3A: the old slice placed four
+// hand-picked points around the circle; the scene's real posts are the two
+// gate corners (-14,±14) and the two east ramps (12,±12)).
 
 // VadoCamps are the slice's per-realm camp respawn markers (always valid for
 // their own realm; the original places them in front of the gates, outside
@@ -123,6 +118,6 @@ func VadoFortressLayout() FortressLayout {
 		GateCenter:   gateCenter,
 		GateHalf:     gateHalf,
 		CaptainSpawn: VadoCaptainSpawn(),
-		GuardSpawns:  VadoGuardSpawns(),
+		GuardPosts:   VadoGuardPosts(),
 	}
 }

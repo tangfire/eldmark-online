@@ -403,6 +403,8 @@ func main() {
 			fmt.Fprintf(w, "game_hits_resolved %d\n", adapter.World().HitsResolved())
 			fmt.Fprintf(w, "game_hits_rejected %d\n", adapter.World().HitsRejected())
 			fmt.Fprintf(w, "game_deaths %d\n", adapter.World().Deaths())
+			// M6-3A: bounded patrol recovery events (unreachable point skipped)
+			fmt.Fprintf(w, "game_patrol_stuck %d\n", adapter.World().PatrolStuck())
 		})
 		// M6-1: JSON capacity/tick snapshot for scripts and tests
 		// (requirement8: record every zone's tick, sessions and capacity).

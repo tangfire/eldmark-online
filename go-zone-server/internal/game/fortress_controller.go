@@ -21,7 +21,9 @@ type FortressLayout struct {
 	GateCenter   Vec3
 	GateHalf     Vec3
 	CaptainSpawn Vec3
-	GuardSpawns  []Vec3
+	// GuardPosts are the guard markers in scene order: world position,
+	// spawn facing and the patrol route bound to each (nil = fixed post).
+	GuardPosts []GuardPost
 }
 
 // FortressSite is the controller's knowledge of one fort.
@@ -347,7 +349,7 @@ func (w *World) spawnMissingGuards(site *FortressSite, tick uint32) {
 			delete(site.defenders, id)
 		}
 	}
-	missing := len(site.Layout.GuardSpawns) - len(site.guards)
+	missing := len(site.Layout.GuardPosts) - len(site.guards)
 	if missing <= 0 {
 		return
 	}
@@ -363,12 +365,18 @@ func (w *World) spawnMissingGuards(site *FortressSite, tick uint32) {
 		def = GarrisonGuard()
 	}
 	spawned := 0
-	for marker := 0; marker < len(site.Layout.GuardSpawns) && spawned < missing; marker++ {
+	for marker := 0; marker < len(site.Layout.GuardPosts) && spawned < missing; marker++ {
 		if used[marker] {
 			continue
 		}
-		pos := site.Layout.GuardSpawns[marker]
-		e := w.SpawnNpc(name, def, pos, yawToward(pos, site.Layout.CircleCenter), tick)
+		// Each post is its own job (M6-3A): the two gate corners are fixed
+		// posts, the two east posts patrol hollow_north/hollow_south — the
+		// same posts and routes for the neutral Hollow and the owner's
+		// garrison (npc_spawner_system.gd: "the garrison comes out of the
+		// same posts ... with the same patrol route").
+		post := site.Layout.GuardPosts[marker]
+		def.Route = post.Route
+		e := w.SpawnNpc(name, def, post.Pos, post.Yaw, tick)
 		applyDefenderMode(e, site.Def)
 		e.Side = side
 		site.guards[e.NetID] = marker

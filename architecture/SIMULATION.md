@@ -65,17 +65,95 @@ Go Zone 不运行 Godot CharacterBody3D。当前采用：
    扩展轨迹（新增 fixture 段），先量化误差再决定是否需要更精细的碰撞移植；
    在此之前预测校正策略保持不变。
 
-## NPC AI（M5 切片：仇恨/攻击/拴绳/重生）
+## NPC AI（M5 切片：仇恨/攻击/拴绳/重生；M6-3A 增：巡逻/堡垒守卫路线）
 
 实现位置：`internal/game/npc.go`（NpcBrain 状态机）+ `world.go`（Step 第0步合成
-输入、令牌表、警戒广播、伤害台账/免疫、按 respawn_base 重生）。**TickFire 零改动**：
-NPC 全部在 adapter 的 `zone.Game` 实现内，minimal-zone 未涉及。
+输入、令牌表、警戒广播、伤害台账/免疫、按 respawn_base 重生）+ `patrol_routes.go`
+（M6-3A：场景导出的路线与岗位）+ `fortress_controller.go`（按岗位生成守卫并带入
+路线）。**TickFire 零改动**：NPC 全部在 adapter 的 `zone.Game` 实现内。
 
 数值逐项对照上游（bandit_swordsman.tres / npc_definition.gd / hfsm_brain.gd /
-attack_tokens.gd），测试见 TEST_RESULTS.md §M5。切片简化（如实记录）：
+attack_tokens.gd），测试见 TEST_RESULTS.md §M5。
 
-- **无 PATROL/导航**：状态机为 REST→ALERT→COMBAT→RETURN；移动为直奔目标/桩
-  （平地直线），无寻路网格。
+### M6-3A 巡逻（REPOSO ↔ PATRULLA）
+
+- **状态机**：`REST(0) → PATROL(1) → ALERT(2) → COMBAT(3) → RETURN(4)`（与上游
+  `HfsmBrain.State` 同序）。`REST` 时朝向 `restYaw`；有 ≥2 点路线且
+  `tick >= restUntil` 进入 `PATROL`；`PATROL` 每 6 tick 思考：先 `reactToThreat`
+  （视线/听觉/受击窗口 → `ALERT`，受击直接 `COMBAT`），再朝 `route[routeIndex]`
+  以 `patrol_speed_scale`（默认 0.45，队长 0.4）行走；水平距离 ≤ **1.2 m**
+  （`ARRIVE_DISTANCE`）判到点：`advanceRoute()`（**端点折返** `routeDir=±1`），
+  休息 `180..420 tick`（`PATROL_REST_TICKS`）并令 `restYaw = 到达朝向`，回到
+  `REST`。无路线或单点 = **固定岗**，永不离开岗位。
+- **每 NPC 状态与静态数据分离**：路线（`route []Vec3`）来自场景导出、只读；
+  当前点/方向/休息截止/休息朝向/卡住计数属于该 NPC 的 brain。`OnRespawn` 按
+  「新 brain」复位（`routeIndex=0, routeDir=+1, restUntil=0, restYaw=出生朝向`）。
+- **威胁/脱战**：`PATROL` 与 `REST` 共用 `reactToThreat`（`scan` + 最近受击）；
+  `COMBAT` 失去目标沿用切片 `PostRadius` 规则：离桩 ≤ `PostRadius` 就地
+  `arriveHome`（满血、`restYaw=到达朝向`、`restUntil=rand(180..420)`、回 `REST`
+  后按**保留的 `routeIndex`** 续巡）；否则 `RETURN` 归桩，到达/超时/卡住则
+  `arriveHome`。`routeIndex` 在战斗/归途期间**不清零**（与上游一致），只有
+  重生才回到首站。
+- **卡住检测与不可达恢复**（`checkStuck`，上游 `_check_stuck`）：每 90 tick 检查
+  「计划在移动却前进 < 0.5 m」；连续 3 次：`COMBAT` → `RETURN`；`RETURN` →
+  瞬移回桩（上游同款）；**`PATROL` → 跳过不可达点**（`advanceRoute` + 休息）并
+  记 `World.PatrolStuck()`（metrics `game_patrol_stuck`）——上游靠导航网格绕行，
+  Go 切片没有寻路网格，这是**有界恢复**而非静默重试。
+- **路线数据来自真实场景**：`godot-client/tools/export_patrol_routes.gd` 读
+  `vado_gris.tscn → Fuerte → vado_gris_fort.tscn` 导出
+  `testdata/vado_patrol_routes.json`（go:embed，`patrol_routes.go` 校验
+  format/version）。坐标对照（堡垒节点位于世界 `(0, 10.2, 0)`、无旋转，局部
+  加 `(0, 10.2, 0)` 即世界）：
+
+  | 标记 | 场景局部 | 世界 | 说明 |
+  |---|---|---|---|
+  | PatrolNorth1 / South1 | (7, 0.05, ∓7) | (7, 10.25, ∓7) | 院坝地面 |
+  | PatrolNorth2 / South2 | (7, 3.4, ∓18.77) | (7, 13.6, ∓18.77) | 走道（顶面 y=13.55）|
+  | PatrolNorth3 / South3 | (-12, 3.4, ∓18.77) | (-12, 13.6, ∓18.77) | 走道近城门端 |
+  | HollowSpawner1 | (-14, 0.05, -14) | (-14, 10.25, -14) | **固定岗**（朝西 yaw=+π/2）|
+  | HollowSpawner2 | (-14, 0.05, 14) | (-14, 10.25, 14) | **固定岗** |
+  | HollowSpawner3 | (12, 0.05, -12) | (12, 10.25, -12) | 路线 **hollow_north** |
+  | HollowSpawner4 | (12, 0.05, 12) | (12, 10.25, 12) | 路线 **hollow_south** |
+
+  出生器朝向 `Basis(UP, π/2)` → yaw=+π/2（面向城门 −X）；中立 Hollow 与占领方
+  Garrison 用**同一组岗位与同一路线**（原版 `npc_spawner_system.gd`：驻军从
+  同一批 post 出、同一条巡逻路线）。旧切片把 4 个守卫手选在法阵周围
+  `(-4.5,±5)/(-12.5,±6)` 且不绑定岗位——M6-3A 改为场景真实岗位；`-fort-passive-garrison`
+  （图形 E2E 用的雕像模式）仍让守卫原地不动。
+- **真实几何验证**（`TestPatrolRealGeometryNorthSouthRoutes`，VadoArena）：北/南
+  守卫从东侧岗位出发 → 院坝点 (7, 10.25, ∓7) → 经 `RampaNorte/Sur` 坡道登上
+  走道（y=13.55）→ 走到 (−12, 13.6, ∓18.77) → **折返**回 (7, ∓18.77) → 下坡回
+  院坝点；5 段全部走通、直线偏差 0.00 m、卡住事件 0。日志（节选，60 Hz）：
+
+  | 段 | 目的点 | tick 数 | 到达 tick | 到达位置 | y 范围 |
+  |---|---|---|---|---|---|
+  | 岗位→P0 | (7, 10.25, ∓7) | 168 | 169 | (7.73, 10.24, ∓7.73) | 10.24..10.26 |
+  | P0→P1 | (7, 13.6, ∓18.77) | 516 | 685 | (7.06, 13.55, ∓17.78) | 10.24..13.55（上坡）|
+  | P1→P2 | (-12, 13.6, ∓18.77) | 906 | 1591 | (-10.85, 13.55, ∓18.71) | 13.55 |
+  | P2→P1（折返）| (7, 13.6, ∓18.77) | 876 | 2467 | (5.96, 13.55, ∓18.77) | 13.55 |
+  | P1→P0 | (7, 10.25, ∓7) | 504 | 2971 | (6.91, 10.24, ∓8.05) | 13.55..10.24（下坡）|
+
+  （到达距离阈值 1.2 m + 0.35 m 容差；南北对称。单元测试另覆盖：无路线/单点
+  不动、两点/三点折返次序与首站、休息边界 180..420 与休息朝向、巡逻中威胁→
+  ALERT→COMBAT 且保留索引、受击立即 COMBAT、重生回到首站、同种子逐 tick 重放
+  一致、不可达点跳过 + `PatrolStuck`、换防后新驻军同岗位同路线、被动驻军不动。）
+- **一次实际定位过程（面试可复述）**：第一次把岗位改到场景坐标后，`TestGuardPostsFromScene`
+  报「guard posts = 5」——原因不是坐标而是过滤器：`Fuerte` 下的出生器含
+  `FordCaptainSpawner`（npc_id=ford_captain），我的 `fort == Fuerte` 条件把它也
+  当成守卫岗位（`VadoFortressLayout.GuardPosts` 变成 5 个 → `spawnMissingGuards`
+  会多刷一个守卫）。定位：对比导出 JSON 的 `spawners` 列表（5 个 fort 出生器：
+  4 个 hollow + 1 个 ford_captain）与 `VadoGuardPosts()` 长度；修复：按
+  `npc_id == "hollow"` 过滤。第二个失败 `restYaw = 0.000` 同理是测试自身：第一次
+  PATROL→REST 发生在首站 A（出生点就是 route[0]，yaw 0），不是到达 B 的那次——
+  把断言限定在到达 B 的休息段后通过。
+
+切片简化（如实记录）：
+
+- **无寻路网格**：移动为朝目标直线（`_steer` 的路径分支未迁）；真实路线的
+  直线段恰好沿坡道/走道可走（上表）；不可达点由 `checkStuck` 有界恢复。
+- **`PATROL` 6 tick 思考**：上游 `calm_interval` 默认即 6 tick；切片 REST 沿用
+  30 tick 的平静 LOD（上游 `NEAR_THINK_INTERVAL_TICKS` 只在 LOD 判定为远处玩家
+  时使用），故休息结束后的起步最多延迟 0.5 s。
 - **视线**：平地庭院没有内部遮挡物，LoS 恒为真——只保留半径+锥角+听觉；
   上游的物理射线遮挡未迁（有墙场景时需补）。
 - **攻击**：NPC 按共享轻击出拳（windup12/伤害90、扇形2.6m/100°），未迁

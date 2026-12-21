@@ -180,6 +180,7 @@ type World struct {
 	hitsRejected   atomic.Uint64
 	deaths         atomic.Uint64
 	respawns       atomic.Uint64
+	patrolStuck    atomic.Uint64
 
 	// InputDebug logs one line per player tick that carries buttons or an
 	// active combat action (cmd flag -debug-inputs): the E2E trace that
@@ -207,6 +208,10 @@ func (w *World) HitsResolved() uint64   { return w.hitsResolved.Load() }
 func (w *World) HitsRejected() uint64   { return w.hitsRejected.Load() }
 func (w *World) Deaths() uint64         { return w.deaths.Load() }
 func (w *World) Respawns() uint64       { return w.respawns.Load() }
+
+// PatrolStuck counts bounded-recovery events: a patrolling NPC that could
+// not advance for MAX_STUCK checks skipped the unreachable point (M6-3A).
+func (w *World) PatrolStuck() uint64 { return w.patrolStuck.Load() }
 
 // Entity looks a body up by net id.
 func (w *World) Entity(netID uint16) *Entity {
@@ -267,6 +272,8 @@ func (w *World) SpawnNpc(name string, def NpcDefinition, pos Vec3, yaw float64, 
 		SpawnPos: pos, SpawnYaw: yaw,
 	}
 	e.Npc = newNpcBrain(def, id, spawnTick)
+	e.Npc.restYaw = yaw
+	e.Npc.stuckRef = pos
 	w.add(e)
 	w.emitSpawn(e)
 	return e
@@ -764,7 +771,7 @@ func (w *World) stepLifecycle(tick uint32) {
 					}
 				}
 				if e.Npc != nil {
-					e.Npc.OnRespawn(tick)
+					e.Npc.OnRespawn(tick, e.SpawnYaw)
 					// Same net id after a respawn is a NEW life
 					// (M6-2C.1b): the old contribution ledger must never
 					// bleed into the next fight.
@@ -816,13 +823,19 @@ func (w *World) alertNpcGroup(from uint16, pos Vec3, radius float64, tick uint32
 			continue
 		}
 		e := w.entities[id]
-		if e.Type != EntityNpc || e.Npc == nil || e.Dead || e.Npc.State != NpcRest {
+		// hfsm receive_alert: only a RESTING or PATROLLING companion wakes;
+		// a woken NPC stops moving until its first alert thought.
+		if e.Type != EntityNpc || e.Npc == nil || e.Dead ||
+			(e.Npc.State != NpcRest && e.Npc.State != NpcPatrol) {
 			continue
 		}
 		if horizontalDist(pos, e.Char.Pos) > radius {
 			continue
 		}
 		e.Npc.State = NpcAlert
+		e.Npc.planMoveX, e.Npc.planMoveY = 0, 0
+		e.Npc.planButtons = 0
+		e.Npc.wantsMove = false
 		e.Npc.reactionUntil = tick + uint32(e.Npc.randRange(
 			e.Npc.Def.ReactionMinTicks, e.Npc.Def.ReactionMaxTicks))
 	}

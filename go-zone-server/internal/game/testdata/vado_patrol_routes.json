@@ -1,0 +1,176 @@
+{
+  "format": "eldmark-patrol-routes",
+  "godot": "4.7.2-stable (official)",
+  "routes": [
+    {
+      "name": "hollow_north",
+      "points": [
+        {
+          "name": "PatrolNorth1",
+          "pos": [
+            7.0,
+            10.25,
+            -7.0
+          ]
+        },
+        {
+          "name": "PatrolNorth2",
+          "pos": [
+            7.0,
+            13.6000003814697,
+            -18.7700004577637
+          ]
+        },
+        {
+          "name": "PatrolNorth3",
+          "pos": [
+            -12.0,
+            13.6000003814697,
+            -18.7700004577637
+          ]
+        }
+      ]
+    },
+    {
+      "name": "hollow_south",
+      "points": [
+        {
+          "name": "PatrolSouth1",
+          "pos": [
+            7.0,
+            10.25,
+            7.0
+          ]
+        },
+        {
+          "name": "PatrolSouth2",
+          "pos": [
+            7.0,
+            13.6000003814697,
+            18.7700004577637
+          ]
+        },
+        {
+          "name": "PatrolSouth3",
+          "pos": [
+            -12.0,
+            13.6000003814697,
+            18.7700004577637
+          ]
+        }
+      ]
+    }
+  ],
+  "source": "res://scenes/world/zones/vado_gris/vado_gris.tscn",
+  "spawners": [
+    {
+      "fort": "Fuerte",
+      "name": "HollowSpawner1",
+      "npc_id": "hollow",
+      "pos": [
+        -14.0,
+        10.25,
+        -14.0
+      ],
+      "route": "",
+      "yaw": 1.57079637050628
+    },
+    {
+      "fort": "Fuerte",
+      "name": "HollowSpawner2",
+      "npc_id": "hollow",
+      "pos": [
+        -14.0,
+        10.25,
+        14.0
+      ],
+      "route": "",
+      "yaw": 1.57079637050628
+    },
+    {
+      "fort": "Fuerte",
+      "name": "HollowSpawner3",
+      "npc_id": "hollow",
+      "pos": [
+        12.0,
+        10.25,
+        -12.0
+      ],
+      "route": "hollow_north",
+      "yaw": 1.57079637050628
+    },
+    {
+      "fort": "Fuerte",
+      "name": "HollowSpawner4",
+      "npc_id": "hollow",
+      "pos": [
+        12.0,
+        10.25,
+        12.0
+      ],
+      "route": "hollow_south",
+      "yaw": 1.57079637050628
+    },
+    {
+      "fort": "Fuerte",
+      "name": "FordCaptainSpawner",
+      "npc_id": "ford_captain",
+      "pos": [
+        -6.0,
+        10.25,
+        4.0
+      ],
+      "route": "",
+      "yaw": 1.57079637050628
+    },
+    {
+      "fort": "",
+      "name": "GateGuardianVardheim1",
+      "npc_id": "gate_guardian",
+      "pos": [
+        -11.0,
+        6.25019264221191,
+        -142.5
+      ],
+      "route": "",
+      "yaw": -3.14159256616702
+    },
+    {
+      "fort": "",
+      "name": "GateGuardianVardheim2",
+      "npc_id": "gate_guardian",
+      "pos": [
+        11.0,
+        6.25015449523926,
+        -142.5
+      ],
+      "route": "",
+      "yaw": -3.14159256616702
+    },
+    {
+      "fort": "",
+      "name": "GateGuardianSolmarch1",
+      "npc_id": "gate_guardian",
+      "pos": [
+        -11.0,
+        6.250168800354,
+        142.5
+      ],
+      "route": "",
+      "yaw": 0.0
+    },
+    {
+      "fort": "",
+      "name": "GateGuardianSolmarch2",
+      "npc_id": "gate_guardian",
+      "pos": [
+        11.0,
+        6.2501335144043,
+        142.5
+      ],
+      "route": "",
+      "yaw": 0.0
+    }
+  ],
+  "version": 1
+}

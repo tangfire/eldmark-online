@@ -27,7 +27,7 @@
 | 计分/奖励（score_keeper：captures、gate_damage、circle_ticks、defend_ticks；`fortress_captured` 信号给圈内攻方+1 captures；objective merits） | `score_keeper.gd`、§1.6 | `game.WarScore`（captures/gateDamage/circleTicks per player）；占领完成→圈内新阵营玩家各 +1 capture（`onCaptured` 触发点） | **简化**：奖励=计数触发点（progression/merits 属平台层，跳过）；`defend_ticks`/`objective_time` 不做 |
 | 每 tick presence 重数节流、OBJECT_STATE6tick 节流、under_attack 字段60tick 门槛 | controller | presence6 tick 同；状态随全量快照每2 tick 自然携带（无需字段级节流） | 适配 |
 | debug 命令 fort_reset/fort_owner/fort_kill_captain/fort_capture_speed | controller | 状态机方法公开（单测直接调用）；无网络命令通道（TickFire 协议无命令消息） | **跳过**（测试经 Go API 驱动；周期性 reset_to_neutral_s 字段保留） |
-| fortress_persistence（平台持久化）、battle_log/battle_summary、approach_routes、siege_view、realm_catalog、HUD/地图/记分板（§6）、Gate Guardians、Hollow 巡逻路线 | war/* | — | **跳过**（切片范围：状态机+占领+城门+驻军+通知+重生点+计数；平台/导航/UI 细节属后续矩阵项） |
+| fortress_persistence（平台持久化）、battle_log/battle_summary、approach_routes、siege_view、realm_catalog、HUD/地图/记分板（§6）、Gate Guardians、**Hollow 巡逻路线（M6-3A 已迁：见 SIMULATION.md 巡逻节）** | war/* | — | **跳过**（切片范围：状态机+占领+城门+驻军+通知+重生点+计数；平台/导航/UI 细节属后续矩阵项；巡逻路线在 M6-3A 落地） |
 
 ## 2. Wire 映射（协议冻结，TickFire v0.2）
 
