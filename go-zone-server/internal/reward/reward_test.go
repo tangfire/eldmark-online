@@ -49,7 +49,10 @@ func TestGoldenGameplaySignature(t *testing.T) {
 
 func TestSubmitGameplayPostsProgressEvent(t *testing.T) {
 	key := []byte("shared-zone-key-0123456789abcdef")
-	var gotEvent map[string]any
+	// The handler goroutine decodes into a LOCAL map and hands it over
+	// through a buffered channel: writing a shared map from the handler
+	// while the test read it was a real data race (M6-2C-06 §1.2).
+	posted := make(chan map[string]any, 1)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v2/account/authenticate/device", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"token":"tok"}`)
@@ -61,7 +64,17 @@ func TestSubmitGameplayPostsProgressEvent(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		_ = json.Unmarshal([]byte(wrapped), &gotEvent)
+		var event map[string]any
+		if err := json.Unmarshal([]byte(wrapped), &event); err != nil {
+			t.Errorf("decode event: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		select {
+		case posted <- event:
+		default:
+			t.Error("unexpected extra progress_event")
+		}
 		body, _ := json.Marshal(map[string]any{"payload": `{"applied":1}`})
 		_, _ = w.Write(body)
 	})
@@ -77,12 +90,12 @@ func TestSubmitGameplayPostsProgressEvent(t *testing.T) {
 		Participants: []EventSubject{{UserID: "u1", CharacterID: "c1"}},
 	}
 	s.SubmitGameplay(e)
-	// The worker posts asynchronously; poll briefly.
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) && gotEvent == nil {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if gotEvent == nil {
+	// The worker posts asynchronously: receive with a deadline instead
+	// of polling shared state.
+	var gotEvent map[string]any
+	select {
+	case gotEvent = <-posted:
+	case <-time.After(3 * time.Second):
 		t.Fatal("progress_event never arrived")
 	}
 	if gotEvent["event_id"] != "kill:z:5:3" || gotEvent["type"] != "kill_npc" ||
