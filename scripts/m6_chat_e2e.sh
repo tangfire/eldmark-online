@@ -1,18 +1,22 @@
 #!/usr/bin/env bash
-# M6-2B chat acceptance (M6-2B-CHAT.md §3 and 交付).
+# M6-2B chat acceptance (M6-2B-CHAT.md §3) — ISOLATED STACK (M6-3A §D2).
 #
-#   phase0 — minimal integration against the REAL Nakama plugin: the
-#            socket RPC context carries the session id, the server can
-#            join the caller into the chat stream and StreamSend a
-#            directed push that the client receives (chat_probe).
-#   later phases (added as they land) — four-account matrix through the
-#            real input box, zone routing, switch/reconnect recovery.
+#   phase0 — minimal integration against the REAL Nakama plugin (chat_probe).
+#   phase2 — six-client chat matrix through the real input box: distance
+#            boundary (29.9/30/30.1 m), zone channel, cross-zone whisper +
+#            /r reply, enemy refusal, block window, same-name ambiguity,
+#            zone-switch routing, message-id/UI dedup, reconnect.
 #
-# Every run writes to its OWN results directory (test-results/m6-2b/
-# run-<timestamp>/ by default — previous runs are never overwritten) and
-# only kills processes this script starts.
+# Isolation (same rules as m6_party_live_e2e.sh): own compose project
+# m6chat-<ts>-<pid> (auto names), dynamic free host ports, postgres
+# internal only, plugin built from this branch and verified with a signed
+# heartbeat; ONLY this run's compose project, zone children, client
+# children and sampler are reclaimed. It NEVER kills by process name or
+# port, never touches the user's stack, never wipes a database (the
+# isolated project starts with its own fresh volume).
 #
-# Usage: ZONE_TICKET_KEY=... bash scripts/m6_chat_e2e.sh   (from eldmark-online/)
+# Usage: E2E_RESULTS=<dir> bash scripts/m6_chat_e2e.sh
+# Env:   GODOT=<exe>  ZONE_TICKET_KEY=<key>
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GODOT="${GODOT:-$ROOT/../.tools/Godot_v4.7.2-stable_win64.exe}"
@@ -20,34 +24,109 @@ KEY="${ZONE_TICKET_KEY:-m6-chat-key-2026}"
 RUN_ID="$(date +%Y%m%d-%H%M%S)"
 RES="${E2E_RESULTS:-$ROOT/test-results/m6-2b/run-$RUN_ID}"
 CLIENT="$ROOT/godot-client"
-NAKAMA="127.0.0.1:8450"
+COMPOSE_FILE="$ROOT/nakama-server/docker-compose.m6e2e.yml"
+NAKAMA_BASES="18450 18460 18470"
+ZONE_BASES="25700 25710 25720"
+PROJ="m6chat-$RUN_ID-$$"
+DC=()
+M6E2E_HTTP_PORT=""; M6E2E_RT_PORT=""; M6E2E_CONSOLE_PORT=""
+ZA_PORT=""; ZA_METRICS=""; ZB_PORT=""; ZB_METRICS=""
+ZONE_A_PID=""; ZONE_B_PID=""
+PIDS=()
+SAMPLER_PIDS=()
+STARTED_COMPOSE=0
+STATUS="FAIL"; STATUS_CODE=1
 mkdir -p "$RES/client"
-echo "results: $RES"
+REPORT="$RES/report.txt"
+note() { echo "$*" | tee -a "$REPORT"; }
+port_busy() { netstat -ano 2>/dev/null | grep -E "TCP[[:space:]].*:$1[[:space:]].*LISTENING|UDP[[:space:]].*:$1[[:space:]]" | grep -q .; }
+winpid_of() { ps -p "$1" 2>/dev/null | awk 'NR==2{print $4}'; }
+kill_own() { # kill one of OUR children by its bash PID (PowerShell, exact id)
+  local wp; wp="$(winpid_of "$1")"
+  [ -n "$wp" ] && powershell -Command "Stop-Process -Id $wp -Force" >/dev/null 2>&1 || true
+}
+reclaim() {
+  [ "$STARTED_COMPOSE" = 1 ] || return 0
+  if [ ${#DC[@]} -gt 0 ]; then
+    "${DC[@]}" down --volumes --remove-orphans >/dev/null 2>&1 \
+      && note "reclaim: compose -p $PROJ down --volumes (this run's project only)" \
+      || note "WARN reclaim: compose -p $PROJ down failed"
+  fi
+  STARTED_COMPOSE=0
+}
+cleanup() {
+  for _p in "${PIDS[@]:-}"; do [ -n "$_p" ] && kill_own "$_p"; done
+  for _p in "${SAMPLER_PIDS[@]:-}"; do [ -n "$_p" ] && kill_own "$_p"; done
+  [ -n "$ZONE_A_PID" ] && kill_own "$ZONE_A_PID"
+  [ -n "$ZONE_B_PID" ] && kill_own "$ZONE_B_PID"
+  if [ "$STARTED_COMPOSE" = 1 ]; then
+    docker logs "${PROJ}-nakama-1" > "$RES/nakama-logs.txt" 2>&1 || true
+  fi
+  reclaim || true
+  note "CHAT_E2E=$STATUS"
+}
+trap cleanup EXIT
 
-echo "== clean leftovers (Godot procs + zone ports only) =="
-taskkill //IM Godot_v4.7.2-stable_win64.exe //F >/dev/null 2>&1
-for port in 24700 24701 24702 24703; do
-  for pid in $(netstat -ano | grep ":$port" | grep -oE "[0-9]+$" | sort -u); do
-    taskkill //PID "$pid" //F >/dev/null 2>&1
-  done
+note "== m6_chat_e2e $(date -Is) run=$RUN_ID =="
+[ -f "$COMPOSE_FILE" ] || { note "FAIL compose file missing"; exit 1; }
+grep -q "container_name:" "$COMPOSE_FILE" && { note "FAIL compose pins container_name"; exit 1; }
+[ -f "$GODOT" ] || { note "BLOCKED godot missing"; exit 2; }
+command -v docker >/dev/null 2>&1 || { note "BLOCKED docker missing"; exit 2; }
+command -v go >/dev/null 2>&1 || { note "BLOCKED go missing"; exit 2; }
+
+# --- dynamic free ports (busy candidate = next set; never killed) -----------------
+for b in $NAKAMA_BASES; do
+  if ! port_busy $((b-1)) && ! port_busy "$b" && ! port_busy $((b+1)); then
+    M6E2E_RT_PORT=$((b-1)); M6E2E_HTTP_PORT="$b"; M6E2E_CONSOLE_PORT=$((b+1)); break
+  fi
 done
-sleep 1
+[ -n "$M6E2E_HTTP_PORT" ] || { note "BLOCKED no free nakama port set ($NAKAMA_BASES)"; exit 3; }
+for b in $ZONE_BASES; do
+  if ! port_busy "$b" && ! port_busy $((b+1)) && ! port_busy $((b+2)) && ! port_busy $((b+3)); then
+    ZA_PORT="$b"; ZA_METRICS=$((b+1)); ZB_PORT=$((b+2)); ZB_METRICS=$((b+3)); break
+  fi
+done
+[ -n "$ZA_PORT" ] || { note "BLOCKED no free zone port set ($ZONE_BASES)"; exit 3; }
+NAKAMA="127.0.0.1:$M6E2E_HTTP_PORT"
+note "OK   ports: HTTP=$M6E2E_HTTP_PORT RT=$M6E2E_RT_PORT CONSOLE=$M6E2E_CONSOLE_PORT zones=$ZA_PORT,$ZA_METRICS,$ZB_PORT,$ZB_METRICS"
 
-echo "== start nakama (plugin rebuilt with the chat RPCs) =="
-(cd "$ROOT/nakama-server" && ZONE_TICKET_KEY="$KEY" ZONE_ID=vado_gris_a \
-  docker compose up -d --build postgres nakama) || exit 1
+# --- isolated stack --------------------------------------------------------------
+DC=(docker compose -p "$PROJ" -f "$COMPOSE_FILE")
+export ZONE_TICKET_KEY="$KEY" M6E2E_HTTP_PORT M6E2E_RT_PORT M6E2E_CONSOLE_PORT
+STARTED_COMPOSE=1
+"${DC[@]}" up -d --build >> "$REPORT" 2>&1 || { note "FAIL compose up failed"; exit 1; }
 st=""
-for _i in $(seq 1 40); do
-  st=$(docker inspect -f '{{.State.Health.Status}}' template_nk_backend 2>/dev/null)
+for _i in $(seq 1 60); do
+  st=$(docker inspect -f '{{.State.Health.Status}}' "${PROJ}-nakama-1" 2>/dev/null || true)
   [ "$st" = "healthy" ] && break
   sleep 3
 done
-echo "nakama=$st"
-[ "$st" = "healthy" ] || exit 1
-
-echo "== reset storage (fresh accounts per run) =="
-docker exec template_nk_postgres psql -U postgres -d nakama -c \
-  "DELETE FROM storage WHERE collection='eldmark';" >/dev/null 2>&1 || true
+[ "$st" = "healthy" ] || { note "FAIL nakama never became healthy (status=$st)"; exit 1; }
+PLUGIN_SHA=$(docker exec "${PROJ}-nakama-1" sh -c 'sha256sum /nakama/data/modules/backend.so' 2>/dev/null | awk '{print $1}')
+note "OK   nakama healthy (${PROJ}-nakama-1) plugin sha256=${PLUGIN_SHA:-unknown}"
+HB_JSON=$(python - "$KEY" <<'PY'
+import base64, hashlib, hmac, json, sys, time
+key = sys.argv[1].encode()
+zone, host, port, proto, mx, sess, tick, state = ("m6chat-check", "127.0.0.1", 1, 1, 0, 1, 0, "draining")
+ts = int(time.time())
+sig_in = "zone|%s|%s|%d|%d|%d|%d|%d|%s|%d" % (zone, host, port, proto, mx, sess, tick, state, ts)
+sig = base64.urlsafe_b64encode(hmac.new(key, sig_in.encode(), hashlib.sha256).digest()).rstrip(b"=").decode()
+inner = json.dumps({"zone_id": zone, "host": host, "port": port, "protocol": proto,
+                    "max_players": mx, "sessions": sess, "tick": tick, "state": state, "ts": ts, "sig": sig})
+print(json.dumps(inner))
+PY
+)
+RPC_OUT=$(curl -s -m5 -u "defaulthttpkey:" -X POST "http://$NAKAMA/v2/rpc/zone_heartbeat" -H 'Content-Type: application/json' -d "$HB_JSON" 2>/dev/null || true)
+RPC_OK=$(printf '%s' "$RPC_OUT" | python -c "
+import json, sys
+try:
+    r = json.load(sys.stdin); p = r.get('payload', r)
+    if isinstance(p, str): p = json.loads(p)
+    print('ok' if p.get('ok') is True else 'no')
+except Exception: print('no')
+" 2>/dev/null || echo no)
+[ "$RPC_OK" = "ok" ] || { note "FAIL zone_heartbeat did not answer ok — wrong plugin build: $RPC_OUT"; exit 1; }
+note "OK   plugin RPC answers (signed heartbeat)"
 
 echo "== phase 0: minimal integration probe (ctx + directed delivery) =="
 "$GODOT" --headless --path "$CLIENT" -s res://tools/chat_probe.gd -- \
@@ -67,37 +146,43 @@ else
 fi
 
 echo "== start zones A/B (chat routing + presence need them) =="
-(cd "$ROOT/go-zone-server" && go build -o /tmp/go-zone.exe ./cmd/go-zone) || exit 1
-# Metrics listens dual-stack on all interfaces: Nakama (in Docker) must
-# reach /chat_peers through host.docker.internal — a127.0.0.1 listener
-# is invisible from inside the container and every say would fail with
-# "zone routing unavailable".
-/tmp/go-zone.exe -addr 127.0.0.1:24700 -metrics :24701 \
-  -presence-addr host.docker.internal:24701 -zone vado_gris_a \
-  -ticket-key "$KEY" -nakama-addr=$NAKAMA > "$RES/zone_a.log" 2>&1 &
+mkdir -p "$RES/bin"
+(cd "$ROOT/go-zone-server" && go build -o "$RES/bin/go-zone.exe" ./cmd/go-zone) || exit 1
+# Metrics listens on all interfaces: Nakama (in Docker) reaches /chat_peers
+# through host.docker.internal — a 127.0.0.1 listener is invisible inside.
+"$RES/bin/go-zone.exe" -addr "127.0.0.1:$ZA_PORT" -metrics ":$ZA_METRICS" \
+  -presence-addr "host.docker.internal:$ZA_METRICS" -zone vado_gris_a \
+  -ticket-key "$KEY" -nakama-addr="$NAKAMA" > "$RES/zone_a.log" 2>&1 &
 ZONE_A_PID=$!
-/tmp/go-zone.exe -addr 127.0.0.1:24702 -metrics :24703 \
-  -presence-addr host.docker.internal:24703 -zone vado_gris_b \
-  -ticket-key "$KEY" -nakama-addr=$NAKAMA > "$RES/zone_b.log" 2>&1 &
+"$RES/bin/go-zone.exe" -addr "127.0.0.1:$ZB_PORT" -metrics ":$ZB_METRICS" \
+  -presence-addr "host.docker.internal:$ZB_METRICS" -zone vado_gris_b \
+  -ticket-key "$KEY" -nakama-addr="$NAKAMA" > "$RES/zone_b.log" 2>&1 &
 ZONE_B_PID=$!
 za=""; zb=""
 for _i in $(seq 1 30); do
-  za=$(curl -sf http://127.0.0.1:24701/status 2>/dev/null || true)
-  zb=$(curl -sf http://127.0.0.1:24703/status 2>/dev/null || true)
+  za=$(curl -sf "http://127.0.0.1:$ZA_METRICS/status" 2>/dev/null || true)
+  zb=$(curl -sf "http://127.0.0.1:$ZB_METRICS/status" 2>/dev/null || true)
   [ -n "$za" ] && [ -n "$zb" ] && break
   sleep 1
 done
-[ -n "$za" ] && [ -n "$zb" ] || { echo "zones not serving"; kill $ZONE_A_PID $ZONE_B_PID 2>/dev/null; exit 1; }
+[ -n "$za" ] && [ -n "$zb" ] || { echo "zones not serving"; exit 1; }
 sleep 3 # heartbeats + presence rosters into Nakama
+note "OK   zones ready (A=$ZA_PORT B=$ZB_PORT)"
+
+# Resource sampling across the whole client phase (M6-3A §D2): container
+# mem/cpu, Godot client working set/cpu, system free memory; every 5 s.
+( while true; do
+    echo "--- ts=$(date +%s)" >> "$RES/resources.log"
+    docker stats --no-stream --format '{{.Name}} mem={{.MemUsage}} cpu={{.CPUPerc}}' "${PROJ}-nakama-1" >> "$RES/resources.log" 2>/dev/null
+    powershell -Command "Get-Process -Name 'Godot_v4.7.2-stable_win64' -ErrorAction SilentlyContinue | ForEach-Object { 'godot pid=' + \$_.Id + ' ws_mb=' + [math]::Round(\$_.WorkingSet64/1MB,1) + ' cpu_s=' + [math]::Round(\$_.CPU,2) }" >> "$RES/resources.log" 2>/dev/null
+    powershell -Command "\$m=Get-CimInstance Win32_OperatingSystem; 'sys_free_mb=' + [math]::Round(\$m.FreePhysicalMemory/1024)" >> "$RES/resources.log" 2>/dev/null
+    curl -sf "http://127.0.0.1:$ZA_METRICS/metrics" >> "$RES/metrics_zone_a.log" 2>/dev/null
+    echo "--- $(date +%s)" >> "$RES/metrics_zone_a.log"
+    sleep 5
+  done ) >/dev/null 2>&1 &
+SAMPLER_PIDS+=($!)
 
 echo "== phase 2: four-account matrix through the real chat input box =="
-# Sample the zone's tick/queue metrics across the whole client phase
-# (bounded:60×3s — the M6-2B performance record for TEST_RESULTS).
-( for _i in $(seq 1 60); do
-    curl -sf http://127.0.0.1:24701/metrics >> "$RES/metrics_zone_a.log" 2>/dev/null
-    echo "--- $(date +%s)" >> "$RES/metrics_zone_a.log"
-    sleep 3
-  done ) >/dev/null 2>&1 &
 # ChatA/ChatB/ChatC/ChatA2 in zone A, ChatD in zone B. ChatA2 shares
 # ChatA's DEVICE (same account, second character). All five go through
 # the real input box; coordination files live next to the reports.
@@ -335,4 +420,13 @@ if fails:
     sys.exit(1)
 print("CHAT_MATRIX=PASS")
 PY
-echo "CHAT_MATRIX_SCRIPT=$?"
+
+CHAT_MATRIX_RC=$?
+echo "CHAT_MATRIX_SCRIPT=$CHAT_MATRIX_RC"
+if [ "$CHAT_MATRIX_RC" = "0" ]; then
+  STATUS="PASS"; STATUS_CODE=0
+else
+  STATUS="FAIL"; STATUS_CODE=1
+fi
+note "CHAT_E2E=$STATUS"
+exit "$STATUS_CODE"

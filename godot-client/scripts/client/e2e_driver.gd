@@ -138,6 +138,13 @@ var _chat_log: Array = []
 var _chat_rejected: Array = []
 var _chat_sends: Array = []
 var _chat_legs: Dictionary = {}
+## M6-3A §D: frame-rate evidence for the graphical clients (avg over the
+## run + the worst 1 s window), recorded by _process.
+var _fps_frames: int = 0
+var _fps_elapsed: float = 0.0
+var _fps_min: float = 0.0
+var _fps_window_frames: int = 0
+var _fps_window_time: float = 0.0
 ## Wire-level input observation (batch_hook): while the chat line is
 ## open the outgoing batches must carry no buttons and no movement —
 ## a proof that needs no attack target and works from any spawn.
@@ -2068,6 +2075,10 @@ func _base_report() -> Dictionary:
 		# M6-2B.1 §3.2: the THIRD count — what the ChatBox actually
 		# displayed (callbacks and unique ids come from chat_log).
 		"chat_ui": _chat_ui_texts(),
+		# M6-3A §D: frame-rate evidence (avg over the whole run, worst 1 s).
+		"fps_avg": (_fps_frames / _fps_elapsed) if _fps_elapsed > 0.0 else 0.0,
+		"fps_min": _fps_min,
+		"fps_frames": _fps_frames,
 		# M6-1C §2 watcher role (zeroes for the other roles).
 		"watch": {
 			"frames": _watch_frames,
@@ -2082,6 +2093,19 @@ func _base_report() -> Dictionary:
 			"ever_over55": _watch_ever_over55,
 		},
 	}
+
+
+func _process(delta: float) -> void:
+	_fps_frames += 1
+	_fps_elapsed += delta
+	_fps_window_frames += 1
+	_fps_window_time += delta
+	if _fps_window_time >= 1.0:
+		var fps: float = float(_fps_window_frames) / _fps_window_time
+		if _fps_min <= 0.0 or fps < _fps_min:
+			_fps_min = fps
+		_fps_window_frames = 0
+		_fps_window_time = 0.0
 
 
 func _finish(code: int) -> void:
