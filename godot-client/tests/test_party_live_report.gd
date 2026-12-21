@@ -115,9 +115,17 @@ func test_share_offer_ok_accepts_only_protocol_success() -> void:
 
 # --- item 18: ambiguity refusal ---------------------------------------------------
 
-func test_invite_refused_ambiguous_accepts_only_code52() -> void:
+func test_invite_refused_ambiguous_accepts_only_the_ambiguous_refusal() -> void:
 	assert_true(PLP.invite_refused_ambiguous({"ok": false, "code": 52,
 			"error": "party: target not found or ambiguous"}))
+	# over the WS pipeline every runtime code arrives as7: the message is
+	# the discriminator (observed live in M6-2C-06 item18)
+	assert_true(PLP.invite_refused_ambiguous({"ok": false, "code": 7,
+			"error": "party: target not found or ambiguous"}))
+	assert_false(PLP.invite_refused_ambiguous({"ok": false, "code": 7,
+			"error": "party: stale session"}), "code7 with another message fails")
+	assert_false(PLP.invite_refused_ambiguous({"ok": false, "code": 0,
+			"error": "party: target not found or ambiguous"}), "code0 fails")
 	assert_false(PLP.invite_refused_ambiguous({"ok": true, "code": 0,
 			"payload": {"ok": true}}), "a success is not the ambiguity rule")
 	assert_false(PLP.invite_refused_ambiguous({"ok": false, "code": 56,

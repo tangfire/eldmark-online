@@ -1710,13 +1710,17 @@ static func share_offer_ok(ev: Dictionary) -> bool:
 			and not str(d.get("offer_id", "")).is_empty()
 
 
-## Item 18 (M6-2C-06 §2.3): a repeated name must be refused as ambiguous
-## (partyCodeUnavailable 52, "party: target not found or ambiguous") —
-## a success or any other error does not prove the ambiguity rule.
+## Item 18 (M6-2C-06 §2.3): a repeated name must be refused as ambiguous —
+## the server's line "party: target not found or ambiguous" (runtime code
+## 52 on the HTTP surface; over the WebSocket pipeline Nakama replaces
+## every runtime code with RUNTIME_FUNCTION_EXCEPTION=7, so the message
+## is the discriminator and the code must be one of those two). A success
+## or any other error does not prove the ambiguity rule.
 static func invite_refused_ambiguous(ev: Dictionary) -> bool:
 	if ev.is_empty() or bool(ev.get("ok", false)):
 		return false
-	if int(ev.get("code", -1)) != 52:
+	var code: int = int(ev.get("code", -1))
+	if code != 52 and code != 7:
 		return false
 	return str(ev.get("error", "")).contains("target not found or ambiguous")
 
