@@ -12,6 +12,9 @@ import (
 // time.Now has a coarse clock, so the numbers come from batches of 100
 // ticks (average per tick) plus the total average over 6000 ticks.
 func TestPatrolTickCost(t *testing.T) {
+	if raceEnabled {
+		t.Skip("tick cost is a release-build measure: go test -race instruments every memory access")
+	}
 	measure := func(t *testing.T, players int, fortress bool, ticks int) (avgUs float64, p50Us, p95Us, maxUs float64) {
 		arena, err := VadoArena()
 		if err != nil {
