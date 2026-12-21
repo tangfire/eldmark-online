@@ -49,6 +49,28 @@ const NAME_INVITEE: String = "GraphBruno"
 const NAME_THIRD: String = "GraphCatoD"
 const ZONE_A: String = "vado_gris_a"
 const ZONE_B: String = "vado_gris_b"
+## M6-2C-06 §2.3: party-chat marker the inviter sends AFTER the
+## cross-zone /compartir answer so the invitee's no-delivery window
+## starts at the exact attempt (server state only — no shared memory).
+const TOKEN_XZONE: String = "m62c06xzona"
+## Window (seconds) the other-zone member watches for a leaked share
+## prompt after the cross-zone attempt marker.
+const XZONE_WATCH_S: float = 30.0
+## Sampling window (seconds) for the 2 Hz status evidence (items 7/8).
+const STATUS_WINDOW_S: float = 2.2
+## M6-2C-06 §2.1: the items each role MUST produce a finding for. A
+## missing required item fails the report exactly like a FAIL finding
+## (the old report only looked at _errors, so a silent skip passed).
+const REQUIRED_ITEMS: Dictionary = {
+	"inviter": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 19],
+	"invitee": [1, 2, 3, 4, 5, 6, 7, 8, 15, 19],
+	"invitee-rejoin": [1, 9, 11, 12, 19],
+	"third": [1, 11, 12, 13, 14, 16, 17, 19],
+	"inviter2": [1, 18, 19],
+	"samedup": [1, 18],
+	"friend-inviter": [1, 17, 19],
+	"friend-accept": [1, 17, 19],
+}
 
 var _role: String = ""
 var _own_ref: String = ""
@@ -158,22 +180,12 @@ func _role_inviter() -> void:
 	if not await _prove_and_mark("tras formar el grupo"):
 		return
 	# --- items 7/8: the OTHER member's status comes from the OTHER zone.
-	var cross: Callable = func() -> bool:
-		var m: PartyState.Member = _member(NAME_INVITEE)
-		return m != null and m.has_status and m.online and m.zone == ZONE_B
-	if not await _wait_until(cross, 30.0):
-		var m0: PartyState.Member = _member(NAME_INVITEE)
-		_item(7, "FAIL", "sin estado cruzado de %s: %s" % [NAME_INVITEE, _member_text(m0)])
-		_item(8, "FAIL", "sin HP/posición de %s" % NAME_INVITEE)
-	else:
-		var m: PartyState.Member = _member(NAME_INVITEE)
-		_item(7, "PASS", "zonas propias: esta=%s, %s en %s (marcos con los dos campos)" \
-				% [str(_online._zone_id), NAME_INVITEE, m.zone])
-		_item(8, "PASS", "HP=%.2f pos=%s de %s (zona %s), estado real de la zona Go" \
-				% [m.get_health_fraction(), str(m.position), NAME_INVITEE, m.zone])
-	await _shot("04_crosszone_frames.png")
-	# --- item 15: cross-zone share must reach nobody (the invitee watches
-	# for a prompt that must NOT appear).
+	await _cross_zone_status_items(NAME_INVITEE, ZONE_B, "04_crosszone_frames.png")
+	# --- item 15: cross-zone share. The SENDER must get the protocol's
+	# success answer ({ok:true, offer_id}); the other-zone member watches
+	# a window that starts at THIS attempt — announced on the party line
+	# after the answer (TOKEN_XZONE), so the no-delivery window and the
+	# send cannot drift apart (M6-2C-06 §2.3).
 	if _has_quest():
 		var mark: int = _cmd_events.size()
 		if not await _type_chat("/compartir"):
@@ -181,11 +193,16 @@ func _role_inviter() -> void:
 			return
 		var ev: Dictionary = await _wait_rpc(mark, "quest_share_offer", 10.0)
 		_step("compartir zona cruzada: %s" % _cmd_text(ev))
-		if ev.is_empty():
-			_item(15, "FAIL", "el comando /compartir cruzado no tuvo respuesta")
+		if share_offer_ok(ev):
+			var pay: Dictionary = ev.get("payload", {})
+			_item(15, "PASS", "el servidor aceptó la oferta cruzada (offer_id=%s); la ventana de no-entrega la observa %s" \
+					% [str(pay.get("offer_id", "")), NAME_INVITEE])
 		else:
-			_item(15, "PASS", "oferta cruzada procesada (%s); el destino no debe recibir prompt" \
+			_item(15, "FAIL", "respuesta no conforme al protocolo (esperado ok:true+offer_id): %s" \
 					% _cmd_text(ev))
+		if not await _type_chat("/g " + TOKEN_XZONE):
+			_fail("no escribió el marcador del cruce")
+			return
 	# --- item 6: party chat typed in the real chat box, counted on both
 	# sides (the server echoes the sender exactly once).
 	if not await _type_chat("/g " + TOKEN_INVITER):
@@ -206,17 +223,38 @@ func _role_inviter() -> void:
 			_item(6, "FAIL", "conteo ana=%d bruno=%d (esperado 1 y 1)" % [mine, theirs])
 	if not await _prove_and_mark("tras el chat de grupo"):
 		return
-	# --- item 10: the invitee's process gets killed by the orchestrator;
-	# the seat must show offline-grey HERE first.
-	var offline: Callable = func() -> bool:
-		var m: PartyState.Member = _member(NAME_INVITEE)
-		return m != null and (not m.online or m.stale)
-	if not await _wait_until(offline, 120.0):
-		_fail("%s nunca apareció desconectado en los marcos" % NAME_INVITEE)
+	# --- item 10: the invitee's process gets killed by the orchestrator.
+	# OFFLINE (the roster's online flag) and STALE (the status frame marks
+	# the data old) are collected as two SEPARATE observations with their
+	# own times and frame seqs (M6-2C-06 §2.4) — they arrive on different
+	# messages and may not flip in the same frame.
+	var off_t: float = -1.0
+	var stale_t: float = -1.0
+	var off_seq: int = -1
+	var stale_seq: int = -1
+	var t0: int = Time.get_ticks_msec()
+	var deadline10: float = Time.get_ticks_msec() / 1000.0 + 120.0
+	while Time.get_ticks_msec() / 1000.0 < deadline10:
+		var st10: PartyState = _party()
+		var seq10: int = st10.get_status_seq() if st10 != null else -1
+		var m10: PartyState.Member = _member(NAME_INVITEE)
+		if m10 != null:
+			if off_t < 0.0 and not m10.online:
+				off_t = float(Time.get_ticks_msec() - t0) / 1000.0
+				off_seq = seq10
+			if stale_t < 0.0 and m10.stale:
+				stale_t = float(Time.get_ticks_msec() - t0) / 1000.0
+				stale_seq = seq10
+		if off_t >= 0.0 and stale_t >= 0.0:
+			break
+		await get_tree().process_frame
+	if off_t < 0.0 or stale_t < 0.0:
+		_fail("%s nunca apareció desconectado/obsoleto (offline=%.2fs stale=%.2fs)" \
+				% [NAME_INVITEE, off_t, stale_t])
 		return
 	var mo: PartyState.Member = _member(NAME_INVITEE)
-	_item(10, "PASS", "butaca offline: online=%s stale=%s (marcos apagados)" \
-			% [str(mo.online), str(mo.stale)])
+	_item(10, "PASS", "offline a %.2fs (seq=%d) y stale a %.2fs (seq=%d) por separado: online=%s stale=%s" \
+			% [off_t, off_seq, stale_t, stale_seq, str(mo.online), str(mo.stale)])
 	await _shot("05_offline_grey.png")
 	# --- item 9: the relaunched invitee takes its seat back.
 	var back: Callable = func() -> bool:
@@ -313,8 +351,13 @@ func _role_invitee() -> void:
 		_fail("nunca llegó la primera invitación")
 		return
 	await _shot("02_prompt_decline.png")
-	_item(2, "PASS", "prompt real visible: «%s» (%s)" % [_prompt_title(),
-			_config.display_name])
+	var first_title: String = _prompt_title()
+	if title_shows_name(first_title, NAME_INVITER):
+		_item(2, "PASS", "prompt real visible con el nombre del invitador: «%s» (%s)" \
+				% [first_title, _config.display_name])
+	else:
+		_item(2, "FAIL", "prompt visible pero sin el nombre del invitador o con id interno: «%s»" \
+				% first_title)
 	_press_key(KEY_N)
 	if not await _wait_until(func() -> bool:
 			return not _prompt_visible(), 10.0):
@@ -363,37 +406,32 @@ func _role_invitee() -> void:
 	if not await _prove_and_mark("tras aceptar"):
 		return
 	# --- items 7/8: the inviter's status comes from zone A.
-	var cross: Callable = func() -> bool:
-		var m: PartyState.Member = _member(NAME_INVITER)
-		return m != null and m.has_status and m.online and m.zone == ZONE_A
-	if not await _wait_until(cross, 30.0):
-		var m0: PartyState.Member = _member(NAME_INVITER)
-		_item(7, "FAIL", "sin estado cruzado de %s: %s" % [NAME_INVITER, _member_text(m0)])
-		_item(8, "FAIL", "sin HP/posición de %s" % NAME_INVITER)
+	await _cross_zone_status_items(NAME_INVITER, ZONE_A, "08_crosszone_frames.png")
+	# --- item 15: a cross-zone share must reach nobody. The window
+	# starts at the inviter's attempt marker (TOKEN_XZONE, sent after the
+	# server answered the /compartir): watching from an arbitrary earlier
+	# moment could miss a leak that landed before the watch began.
+	if not await _wait_until(func() -> bool:
+			return _count_chat(TOKEN_XZONE) >= 1, 120.0):
+		_item(15, "FAIL", "no llegó el marcador del intento cruzado (%s)" % TOKEN_XZONE)
 	else:
-		var m: PartyState.Member = _member(NAME_INVITER)
-		_item(7, "PASS", "zonas propias: esta=%s, %s en %s (marcos con los dos campos)" \
-				% [str(_online._zone_id), NAME_INVITER, m.zone])
-		_item(8, "PASS", "HP=%.2f pos=%s de %s (zona %s), estado real de la zona Go" \
-				% [m.get_health_fraction(), str(m.position), NAME_INVITER, m.zone])
-	await _shot("08_crosszone_frames.png")
-	# --- item 15: a cross-zone share must reach nobody (30 s of watch).
-	var share_deadline: float = Time.get_ticks_msec() / 1000.0 + 30.0
-	var got_share: bool = false
-	while Time.get_ticks_msec() / 1000.0 < share_deadline:
-		if _share_present():
-			got_share = true
-			break
-		await get_tree().process_frame
-	if got_share:
-		_item(15, "FAIL", "llegó una oferta cruzada: «%s»" % _share_title())
-		await _shot("09_share_leaked.png")
-		_press_key(KEY_O)
-		await _wait_until(func() -> bool:
-				return not _share_present(), 10.0)
-	else:
-		_item(15, "PASS", "sin oferta de misión tras30 s con el objetivo en otra zona")
-		await _shot("09_no_share.png")
+		var share_deadline: float = Time.get_ticks_msec() / 1000.0 + XZONE_WATCH_S
+		var got_share: bool = false
+		while Time.get_ticks_msec() / 1000.0 < share_deadline:
+			if _share_present():
+				got_share = true
+				break
+			await get_tree().process_frame
+		if got_share:
+			_item(15, "FAIL", "llegó una oferta cruzada: «%s»" % _share_title())
+			await _shot("09_share_leaked.png")
+			_press_key(KEY_O)
+			await _wait_until(func() -> bool:
+					return not _share_present(), 10.0)
+		else:
+			_item(15, "PASS", "sin oferta de misión en la ventana de %.0f s tras el marcador %s (objetivo en otra zona)" \
+					% [XZONE_WATCH_S, TOKEN_XZONE])
+			await _shot("09_no_share.png")
 	# --- item 6: the party chat, counted here too. Wait for the OWN echo
 	# FIRST (it lands a frame or two after submit — counting before that
 	# produced a false zero on the first attempt).
@@ -474,7 +512,10 @@ func _role_third() -> void:
 		_fail("nunca llegó la invitación al grupo")
 		return
 	await _shot("02_third_prompt.png")
-	_step("invitación visible: «%s»" % _prompt_title())
+	var third_title: String = _prompt_title()
+	_step("invitación visible: «%s»" % third_title)
+	if not title_shows_name(third_title, NAME_INVITER):
+		_item(17, "FAIL", "el prompt de invitación muestra un id interno o sin nombre: «%s»" % third_title)
 	_press_key(KEY_Y)
 	if not await _wait_until(func() -> bool:
 			return _members().size() >= 3, 30.0):
@@ -484,31 +525,53 @@ func _role_third() -> void:
 	await _shot("03_party3.png")
 	if not await _prove_and_mark("tras aceptar (tercero)"):
 		return
-	# --- item 14: the same-zone share offer → press the real U key, then
-	# prove the OWN quest record starts from zero (get_quests).
+	# --- items 14/16 (M6-2C-06 §2.2): item 14 = the offer for the TARGET
+	# quest arrived and was ACCEPTED with the real U key (the prompt
+	# shows the inviter's display name, never a cr_ id); item 16 = the
+	# accepter's OWN get_quests record is ACTIVE with ZERO progress — two
+	# independent findings, neither implies the other.
 	if not await _wait_until(_share_visible, 120.0):
 		_item(14, "FAIL", "la oferta de misión nunca llegó")
+		_item(16, "BLOCKED", "sin oferta aceptada: no hay registro que comprobar")
 	else:
 		await _shot("04_share_prompt.png")
-		_step("oferta visible: «%s»" % _share_title())
+		var share_title: String = _share_title()
+		_step("oferta visible: «%s»" % share_title)
+		var cur_offer: PartyState.ShareOffer = null
+		var pst: PartyState = _party()
+		if pst != null:
+			cur_offer = pst.get_current_offer()
+		var offer_quest: String = cur_offer.quest_id if cur_offer != null else ""
+		var offer_id: String = cur_offer.offer_id if cur_offer != null else ""
+		var offer_from_name: String = cur_offer.from_name if cur_offer != null else ""
+		var offered_target: bool = offer_quest == QUEST
+		var prompt_named: bool = title_shows_name(share_title, NAME_INVITER) \
+				and not offer_from_name.begins_with("cr_")
+		if not offered_target:
+			_item(14, "FAIL", "la oferta no es la misión objetivo: quest=%q (esperado %s)" \
+					% [offer_quest, QUEST])
+		if not prompt_named:
+			_item(14, "FAIL", "el prompt de oferta no muestra el nombre del invitador: «%s» (from_name=%q)" \
+					% [share_title, offer_from_name])
 		_press_key(KEY_U)
 		if not await _wait_until(func() -> bool:
 				return not _share_present(), 15.0):
 			_item(14, "FAIL", "U no aceptó la oferta")
+			_item(16, "BLOCKED", "la oferta no se aceptó: no hay registro que comprobar")
 		else:
 			await _shot("05_share_accepted.png")
 			if not await _prove_and_mark("tras aceptar la oferta"):
 				return
+			if offered_target and prompt_named:
+				_item(14, "PASS", "oferta de la misión objetivo recibida y aceptada con U: «%s» (offer=%s)" \
+						% [share_title, offer_id])
 			var snap: Dictionary = await _quest_snapshot()
-			var entry: Dictionary = _quest_entry(snap, QUEST)
-			if entry.is_empty():
-				_item(14, "FAIL", "get_quests no muestra %s tras aceptar: %s" % [
-						QUEST, str(snap.get("error", ""))])
-			else:
-				var progress: Dictionary = entry.get("progress", {})
-				_item(14, "PASS", "misión propia desde cero: state=%s progress=%s (get_quests)" \
-						% [str(entry.get("state", "")), str(progress)])
+			var chk: Dictionary = quest_starts_at_zero(snap, QUEST)
+			if bool(chk.get("ok", false)):
+				_item(16, "PASS", "registro propio: %s" % str(chk.get("note", "")))
 				await _shot("06_quest_from_zero.png")
+			else:
+				_item(16, "FAIL", "registro propio: %s" % str(chk.get("error", "")))
 	# --- item 11: the captaincy arrives on THIS character.
 	var cato_ref: String = _own_ref
 	if not await _wait_until(func() -> bool:
@@ -544,13 +607,19 @@ func _role_third() -> void:
 		_fail("nunca llegó la invitación del menú de amigos")
 		return
 	await _shot("10_friend_invite.png")
-	_step("invitación de menú visible: «%s»" % _prompt_title())
+	var friend_title: String = _prompt_title()
+	_step("invitación de menú visible: «%s»" % friend_title)
+	var friend_named: bool = title_shows_name(friend_title, NAME_INVITER)
+	if not friend_named:
+		_item(17, "FAIL", "el prompt de menú muestra un id interno o sin nombre: «%s»" % friend_title)
 	_press_key(KEY_Y)
 	if not await _wait_until(func() -> bool:
 			return _members().size() >= 2, 45.0):
 		_item(17, "FAIL", "la aceptación de la invitación de menú no formó grupo")
 		return
-	_item(17, "PASS", "aceptada la invitación enviada desde el menú del jugador")
+	if friend_named:
+		_item(17, "PASS", "aceptada la invitación enviada desde el menú del jugador: «%s»" \
+				% friend_title)
 	await _shot("11_friend_party.png")
 	if not await _prove_and_mark("tras la invitación de menú"):
 		return
@@ -590,10 +659,15 @@ func _role_inviter2() -> void:
 	var ev: Dictionary = await _wait_rpc(mark, "party_invite", 15.0)
 	_step("respuesta del servidor a /invitar GraphSam: %s" % _cmd_text(ev))
 	await _shot("03_invite_result.png")
-	if ev.is_empty():
-		_item(18, "FAIL", "sin respuesta del servidor para un nombre repetido")
+	# M6-2C-06 §2.3: the repeated name must be REFUSED as ambiguous (code
+	# 52 "target not found or ambiguous") — any success or other error
+	# does not prove the ambiguity rule; the samedup roles prove the
+	# zero delivery on both same-name characters.
+	if invite_refused_ambiguous(ev):
+		_item(18, "PASS", "servidor rechazó el nombre repetido como ambiguo: %s" \
+				% _cmd_text(ev))
 	else:
-		_item(18, "PASS", "servidor respondió: %s (el reparto real lo dicen los samedup)" \
+		_item(18, "FAIL", "respuesta no conforme a la ambigüedad (esperado code52 «target not found or ambiguous»): %s" \
 				% _cmd_text(ev))
 	await get_tree().create_timer(20.0).timeout
 	if not await _prove_and_mark("tras el intento de invitación"):
@@ -604,7 +678,9 @@ func _role_samedup() -> void:
 	var seen: bool = await _wait_until(_prompt_visible, 150.0)
 	if seen:
 		await _shot("02_prompt.png")
-		_item(18, "PASS", "ESTE carácter recibió el prompt de «%s» (device=%s ref=%s)" \
+		# M6-2C-06 §2.3: an ambiguous name delivers to NOBODY — a prompt
+		# on either same-name character is a leak, never a pass.
+		_item(18, "FAIL", "ESTE carácter recibió el prompt de «%s» (device=%s ref=%s): un nombre ambiguo no puede entregar" \
 				% [_prompt_title(), _config.device_id, _own_ref])
 		_press_key(KEY_N)
 		if not await _wait_until(func() -> bool:
@@ -665,14 +741,19 @@ func _role_friend_accept() -> void:
 		_fail("nunca llegó la invitación del menú de amigos")
 		return
 	await _shot("02_prompt.png")
-	_step("invitación de menú visible: «%s»" % _prompt_title())
+	var accept_title: String = _prompt_title()
+	_step("invitación de menú visible: «%s»" % accept_title)
+	var accept_named: bool = title_shows_name(accept_title, NAME_INVITER)
+	if not accept_named:
+		_item(17, "FAIL", "el prompt de menú muestra un id interno o sin nombre: «%s»" % accept_title)
 	_press_key(KEY_Y)
 	if not await _wait_until(func() -> bool:
 			return _members().size() >= 2, 45.0):
 		_item(17, "FAIL", "la aceptación de la invitación de menú no formó grupo")
 		return
-	_item(17, "PASS", "aceptada la invitación enviada desde el menú del jugador (roster: %s)" \
-			% _roster_text())
+	if accept_named:
+		_item(17, "PASS", "aceptada la invitación enviada desde el menú del jugador (roster: %s)" \
+				% _roster_text())
 	await _shot("03_party.png")
 	if not await _prove_and_mark("tras la invitación de menú"):
 		return
@@ -1363,6 +1444,99 @@ func _frames_count() -> int:
 	return h.get_party_hud().get_frames().get_frame_count()
 
 
+## Samples one member's status frames for [param window_s]: every change
+## of the party's status seq with its arrival time (ms since start), the
+## latest member fields (online, stale, zone, health_q, position) and how
+## many position changes were seen (M6-2C-06 §2.4: the 2 Hz claim needs
+## the sampling window and the frame intervals themselves).
+func _sample_status(display_name: String, window_s: float) -> Dictionary:
+	var st: PartyState = _party()
+	var start: int = Time.get_ticks_msec()
+	var seqs: Array = []
+	var last_seq: int = st.get_status_seq() if st != null else -1
+	if last_seq >= 0:
+		seqs.append([0, last_seq])
+	var m0: PartyState.Member = _member(display_name)
+	var last_pos: Vector3 = m0.position if m0 != null and m0.has_status else Vector3.ZERO
+	var pos_changes: int = 0
+	var deadline: int = start + int(window_s * 1000.0)
+	while Time.get_ticks_msec() < deadline:
+		await get_tree().process_frame
+		st = _party()
+		if st == null:
+			continue
+		var seq: int = st.get_status_seq()
+		if seq != last_seq:
+			last_seq = seq
+			seqs.append([Time.get_ticks_msec() - start, seq])
+		var m: PartyState.Member = _member(display_name)
+		if m != null and m.has_status:
+			if m.position.distance_to(last_pos) > 0.0001:
+				pos_changes += 1
+				last_pos = m.position
+	var end_m: PartyState.Member = _member(display_name)
+	var intervals: Array = []
+	for i: int in range(1, seqs.size()):
+		intervals.append(int(seqs[i][0]) - int(seqs[i - 1][0]))
+	var out: Dictionary = {
+		"window_ms": Time.get_ticks_msec() - start,
+		"seq_count": seqs.size(),
+		"seqs": seqs,
+		"intervals_ms": intervals,
+		"online": end_m != null and end_m.online,
+		"stale": end_m != null and end_m.stale,
+		"zone": end_m.zone if end_m != null else "",
+		"health_q": end_m.health_q if end_m != null else -1,
+		"health": end_m.get_health_fraction() if end_m != null else 0.0,
+		"pos": end_m.position if end_m != null else Vector3.ZERO,
+		"pos_changes": pos_changes,
+	}
+	return out
+
+
+## Items 7/8 (M6-2C-06 §2.4): waits for the peer's cross-zone status,
+## samples STATUS_WINDOW_S of consecutive frames and records the two
+## findings separately: item 7 = online, non-stale status from the OTHER
+## zone; item 8 = valid HP and position plus consecutive frame seq/times
+## (the 2 Hz claim is judged from the sampled intervals).
+func _cross_zone_status_items(peer: String, want_zone: String, shot_name: String) -> bool:
+	var cross: Callable = func() -> bool:
+		var m: PartyState.Member = _member(peer)
+		return m != null and m.has_status and m.online and not m.stale \
+				and m.zone == want_zone
+	if not await _wait_until(cross, 30.0):
+		var m0: PartyState.Member = _member(peer)
+		_item(7, "FAIL", "sin estado cruzado de %s: %s" % [peer, _member_text(m0)])
+		_item(8, "FAIL", "sin HP/posición de %s" % peer)
+		await _shot(shot_name)
+		return false
+	var sample: Dictionary = await _sample_status(peer, STATUS_WINDOW_S)
+	var intervals: Array = sample.get("intervals_ms", [])
+	var mean_ms: float = mean_interval_ms(intervals)
+	var zone_ok: bool = bool(sample.get("online", false)) \
+			and not bool(sample.get("stale", true)) \
+			and str(sample.get("zone", "")) == want_zone
+	var sample_ok: bool = status_sample_ok(sample, want_zone)
+	if zone_ok:
+		_item(7, "PASS", "zonas propias: esta=%s, %s en %s; online=true stale=false (ventana %d ms, seq=%d)" \
+				% [str(_online._zone_id), peer, str(sample.get("zone", "")),
+					int(sample.get("window_ms", 0)), int(sample.get("seq_count", 0))])
+	else:
+		_item(7, "FAIL", "muestra cruzada inválida de %s: %s" % [peer, str(sample)])
+	var hz_text: String = "sin intervalos"
+	if not intervals.is_empty() and mean_ms > 0.0:
+		hz_text = "intervalos=%s media=%.0f ms (%.2f Hz)" % [str(intervals), mean_ms, 1000.0 / mean_ms]
+	if sample_ok:
+		_item(8, "PASS", "HP=%.2f (q=%d) pos=%s de %s (zona %s); frames seq=%s ventana=%d ms %s" \
+				% [float(sample.get("health", 0.0)), int(sample.get("health_q", -1)),
+					str(sample.get("pos", Vector3.ZERO)), peer, want_zone,
+					str(sample.get("seqs", [])), int(sample.get("window_ms", 0)), hz_text])
+	else:
+		_item(8, "FAIL", "HP/posición/frames inválidos de %s: %s" % [peer, str(sample)])
+	await _shot(shot_name)
+	return zone_ok and sample_ok
+
+
 func _link() -> PartyLink:
 	var c: NetClient = _online._client
 	if c == null or not is_instance_valid(c):
@@ -1465,27 +1639,194 @@ func _views_named(display_name: String) -> int:
 
 # --- report -----------------------------------------------------------------------
 
-## The report (probe "party_live"): role, findings and the usual steps.
-## [param do_quit] false persists evidence WITHOUT exiting (the invitee
-## holds itself alive until the orchestrator kills it).
+## --- report verdict (pure, testable without the scene — M6-2C-06 §2.1) ------
+
+## Computes the verdict of ONE role's report from its findings and errors.
+## Any required item without a PASS finding (missing), any FAIL/BLOCKED
+## finding, or a PASS+non-PASS conflict for the same item fails the
+## report. Legitimate repeats (item 19 after every popup; item 3 on both
+## rejection and acceptance) are counts, not conflicts.
+static func evaluate_report(role: String, findings: Array, errors: Array) -> Dictionary:
+	var per_item: Dictionary = {}
+	for f: Variant in findings:
+		if typeof(f) != TYPE_DICTIONARY:
+			continue
+		var id: int = int((f as Dictionary).get("item", 0))
+		var v: String = str((f as Dictionary).get("verdict", ""))
+		if not per_item.has(id):
+			per_item[id] = {"pass": 0, "fail": 0, "blocked": 0, "other": 0}
+		var c: Dictionary = per_item[id]
+		if v == "PASS":
+			c["pass"] += 1
+		elif v == "FAIL":
+			c["fail"] += 1
+		elif v == "BLOCKED":
+			c["blocked"] += 1
+		else:
+			c["other"] += 1
+	var required: Array = REQUIRED_ITEMS.get(role, [])
+	var verdicts: Dictionary = {}
+	var failed_items: Array = []
+	var missing_items: Array = []
+	var conflicts: Array = []
+	for id: Variant in per_item.keys():
+		var c: Dictionary = per_item[id]
+		var v: String = "PASS"
+		if int(c["fail"]) > 0 or int(c["other"]) > 0:
+			v = "FAIL"
+		elif int(c["blocked"]) > 0:
+			v = "BLOCKED"
+		if int(c["pass"]) > 0 and (int(c["fail"]) > 0 or int(c["blocked"]) > 0 or int(c["other"]) > 0):
+			conflicts.append(int(id))
+		verdicts[int(id)] = v
+		if v != "PASS":
+			failed_items.append(int(id))
+	for id: Variant in required:
+		if not per_item.has(int(id)):
+			missing_items.append(int(id))
+	failed_items.sort()
+	missing_items.sort()
+	conflicts.sort()
+	var ok: bool = errors.is_empty() and failed_items.is_empty() \
+			and missing_items.is_empty() and conflicts.is_empty()
+	return {"ok": ok, "item_verdicts": verdicts, "failed_items": failed_items,
+			"missing_items": missing_items, "conflicts": conflicts,
+			"required_items": required.duplicate()}
+
+
+## Item 15 (M6-2C-06 §2.3): the sender's cross-zone share answer must be
+## the protocol's success ({ok:true, offer_id:"..."}) — any error response
+## (even a well-formed one) cannot prove the cross-zone rule.
+static func share_offer_ok(ev: Dictionary) -> bool:
+	if ev.is_empty() or not bool(ev.get("ok", false)):
+		return false
+	if int(ev.get("code", -1)) != 0:
+		return false
+	var payload: Variant = ev.get("payload", null)
+	if typeof(payload) != TYPE_DICTIONARY:
+		return false
+	var d: Dictionary = payload
+	return bool(d.get("ok", false)) \
+			and not str(d.get("offer_id", "")).is_empty()
+
+
+## Item 18 (M6-2C-06 §2.3): a repeated name must be refused as ambiguous
+## (partyCodeUnavailable 52, "party: target not found or ambiguous") —
+## a success or any other error does not prove the ambiguity rule.
+static func invite_refused_ambiguous(ev: Dictionary) -> bool:
+	if ev.is_empty() or bool(ev.get("ok", false)):
+		return false
+	if int(ev.get("code", -1)) != 52:
+		return false
+	return str(ev.get("error", "")).contains("target not found or ambiguous")
+
+
+## Item 16 (M6-2C-06 §2.2): the accepter's OWN get_quests record must hold
+## the target quest as ACTIVE with zero progress. The real DTO omits
+## `progress` when it is empty (omitempty) — an absent map means zero; a
+## missing record, another quest, a non-active state or any non-zero
+## counter fails.
+static func quest_starts_at_zero(snap: Dictionary, quest_id: String) -> Dictionary:
+	if not bool(snap.get("ok", false)):
+		return {"ok": false, "error": "get_quests falló: %s" % str(snap.get("error", ""))}
+	var entry: Dictionary = {}
+	for e: Variant in snap.get("snapshot", []):
+		if typeof(e) == TYPE_DICTIONARY \
+				and str((e as Dictionary).get("quest_id", "")) == quest_id:
+			entry = e
+			break
+	if entry.is_empty():
+		return {"ok": false, "error": "sin registro de %s en get_quests" % quest_id}
+	var state: String = str(entry.get("state", ""))
+	if state != "active":
+		return {"ok": false, "error": "%s en estado %s (esperado active)" % [quest_id, state]}
+	var progress: Variant = entry.get("progress", {})
+	if typeof(progress) != TYPE_DICTIONARY:
+		return {"ok": false, "error": "progress ilegible en %s: %s" % [quest_id, str(progress)]}
+	for k: Variant in (progress as Dictionary).keys():
+		if int(progress[k]) != 0:
+			return {"ok": false, "error": "progreso no cero en %s: %s" % [quest_id, str(progress)]}
+	return {"ok": true, "note": "state=active progress=%s (cero) quest=%s" % [str(progress), quest_id]}
+
+
+## Items 7/8 (M6-2C-06 §2.4): a status sample is valid when the member is
+## online, not stale, in the expected zone, alive (health_q 1..255), its
+## position is finite and at least two consecutive status frames were
+## observed. The 2 Hz claim needs the sampled intervals themselves.
+static func status_sample_ok(sample: Dictionary, want_zone: String) -> bool:
+	if not bool(sample.get("online", false)) or bool(sample.get("stale", true)):
+		return false
+	if str(sample.get("zone", "")) != want_zone:
+		return false
+	var hq: int = int(sample.get("health_q", -1))
+	if hq <= 0 or hq > 255:
+		return false
+	var pos: Variant = sample.get("pos", null)
+	if typeof(pos) != TYPE_VECTOR3:
+		return false
+	var v: Vector3 = pos
+	if not (is_finite(v.x) and is_finite(v.y) and is_finite(v.z)):
+		return false
+	if int(sample.get("seq_count", 0)) < 2:
+		return false
+	# the 2 Hz claim is judged from the sampled intervals themselves
+	var intervals: Array = sample.get("intervals_ms", [])
+	if not intervals.is_empty():
+		var mean: float = mean_interval_ms(intervals)
+		if mean < 300.0 or mean > 800.0:
+			return false
+	return true
+
+
+## The sampled frame intervals' mean in ms (-1 when none was seen).
+static func mean_interval_ms(intervals: Array) -> float:
+	if intervals.is_empty():
+		return -1.0
+	var total: float = 0.0
+	for iv: Variant in intervals:
+		total += float(iv)
+	return total / float(intervals.size())
+
+
+## A prompt title must show the player's display name and never an
+## internal cr_ id (M6-2C-06 §2.4).
+static func title_shows_name(title: String, display_name: String) -> bool:
+	return title.contains(display_name) and not title.contains("cr_")
+
+
+## The report (probe "party_live"): role, run batch, build, findings and
+## the computed verdict. [param do_quit] false persists evidence WITHOUT
+## exiting (the invitee holds itself alive until the orchestrator kills it).
 func _write_report(success: bool, do_quit: bool = true) -> void:
-	if _config == null or _config.e2e_report.is_empty():
-		if do_quit:
-			get_tree().quit(0 if success else 1)
-		return
+	var verdict: Dictionary = evaluate_report(_role, _findings, _errors)
+	var ok: bool = success and bool(verdict.get("ok", false))
 	var report: Dictionary = {
 		"probe": "party_live",
 		"role": _role,
-		"ok": success and _errors.is_empty(),
+		"run_id": _config.e2e_run if _config != null else "",
+		"build": BuildInfo.build_id(),
+		"ts": int(Time.get_unix_time_from_system()),
+		"ok": ok,
 		"errors": _errors,
 		"steps": _steps,
 		"findings": _findings,
+		"item_verdicts": verdict.get("item_verdicts", {}),
+		"failed_items": verdict.get("failed_items", []),
+		"missing_items": verdict.get("missing_items", []),
+		"conflicts": verdict.get("conflicts", []),
+		"required_items": verdict.get("required_items", []),
 		"screenshots": _shots,
 		"zone_final": str(_online._zone_id),
 		"char_ref": _own_ref,
-		"device_id": _config.device_id,
-		"display_name": _config.display_name,
+		"device_id": _config.device_id if _config != null else "",
+		"display_name": _config.display_name if _config != null else "",
 	}
+	if _config == null or _config.e2e_report.is_empty():
+		# no file asked for: the exit status still follows the verdict
+		# (a FAIL finding must never exit0 just because nothing was written)
+		if do_quit:
+			get_tree().quit(0 if ok else 1)
+		return
 	var file: FileAccess = FileAccess.open(_config.e2e_report, FileAccess.WRITE)
 	if file == null:
 		push_error("[Probe] no se pudo escribir %s" % _config.e2e_report)
@@ -1494,10 +1835,11 @@ func _write_report(success: bool, do_quit: bool = true) -> void:
 		return
 	file.store_string(JSON.stringify(report, "  "))
 	file.close()
-	print("[Probe] informe escrito: role=%s ok=%s findings=%d" % [_role,
-			str(report["ok"]), _findings.size()])
+	print("[Probe] informe escrito: role=%s ok=%s findings=%d failed=%s missing=%s" % [_role,
+			str(ok), _findings.size(), str(verdict.get("failed_items", [])),
+			str(verdict.get("missing_items", []))])
 	if do_quit:
-		if report["ok"]:
+		if ok:
 			get_tree().quit(0)
 		else:
 			get_tree().quit(1)

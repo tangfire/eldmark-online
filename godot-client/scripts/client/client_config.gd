@@ -185,6 +185,10 @@ var social_probe: bool = false
 ## real windows, writing its own report to [member e2e_report]. No E2E
 ## driver runs ([member e2e_role] stays empty).
 var party_live_role: String = ""
+## Acceptance run batch id ([code]--e2e-run=<id>[/code]) written into the
+## party-live report so evidence is traceable by run batch and build
+## (M6-2C-06 §2.5). Empty = unknown batch (the summary rejects it).
+var e2e_run: String = ""
 ## Email the bot logs in with ([code]--login=<email>[/code]).
 var login: String = ""
 ## File with the bot's password ([code]--password-file=<path>[/code]): never on the command line.
@@ -299,6 +303,7 @@ static func from_args(args: PackedStringArray, exported: bool = false) -> Client
 	config.e2e_role = _string_option(args, "--e2e=").to_lower()
 	config.e2e_report = _string_option(args, "--e2e-report=")
 	config.e2e_shots = _string_option(args, "--e2e-shots=")
+	config.e2e_run = _string_option(args, "--e2e-run=")
 	config.e2e_peer_name = _string_option(args, "--e2e-peer-name=")
 	config.e2e_switch_target = _string_option(args, "--e2e-switch-target=")
 	if args.has("--menu-probe"):

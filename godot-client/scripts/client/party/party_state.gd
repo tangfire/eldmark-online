@@ -558,6 +558,13 @@ func cancel_invitation_json(msg: Dictionary) -> void:
 	# unknown or already retired id: a no-op (never double-notify)
 
 
+## The status sequence of the current party (Go mode: latest applied
+## frame seq; -1 before the first frame). The 2 Hz acceptance evidence
+## reads consecutive values with their arrival time (M6-2C-06 §2.4).
+func get_status_seq() -> int:
+	return _status_seq
+
+
 ## The pending quest share offers, oldest first.
 func get_offers() -> Array[ShareOffer]:
 	return _offers.duplicate()
