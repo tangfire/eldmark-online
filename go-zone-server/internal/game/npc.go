@@ -54,6 +54,16 @@ const (
 	// point (3..7 s at 60 Hz).
 	NpcPatrolRestMin = 180
 	NpcPatrolRestMax = 420
+	// NpcPatrolDepartDistance is the slice's replacement for the upstream
+	// navigation mesh on the route polyline: the original steers through
+	// navmesh waypoints (hfsm _steer) so a guard that rested up to
+	// ARRIVE_DISTANCE short of a point never walks off the 2 m walkway edge
+	// toward the next one. Without a navmesh the guard first finishes the
+	// route point it is leaving (within this distance) before heading on.
+	NpcPatrolDepartDistance = 0.35
+	// NpcPatrolHighY separates the yard floor from the ramp/walkway surface
+	// of the VadoArena fort (yard ~10.2, walkway top 13.55).
+	NpcPatrolHighY = 12.5
 	// Stuck detection (STUCK_CHECK_TICKS / STUCK_MIN_MOVE / MAX_STUCK):
 	// within 90 ticks it must have moved 0.5 m while its plan asked to move;
 	// MAX_STUCK consecutive checks give up (COMBAT -> return; RETURN ->
@@ -179,6 +189,9 @@ type NpcBrain struct {
 	routeDir   int
 	restUntil  uint32
 	restYaw    float64
+	// routeVia: intermediate route point the guard finishes before heading
+	// to route[routeIndex] (-1 = straight to the goal); see patrolVia.
+	routeVia int
 	// Stuck detection (hfsm _stuck_reference/_stuck_tick/_stuck_count/
 	// _wants_to_move).
 	stuckRef   Vec3
@@ -201,6 +214,7 @@ func newNpcBrain(def NpcDefinition, netID uint16, spawnTick uint32) *NpcBrain {
 		damageLedger:  make(map[uint16]uint32),
 		route:         def.Route,
 		routeDir:      1,
+		routeVia:      -1,
 		stuckTick:     spawnTick,
 	}
 }
@@ -250,6 +264,7 @@ func (b *NpcBrain) think(tick uint32, self *Entity, w *World) {
 		}
 		if len(b.route) >= 2 && tick >= b.restUntil {
 			b.enterState(NpcPatrol, tick, pos)
+			b.routeVia = b.patrolVia(pos)
 		}
 	case NpcPatrol:
 		// _think_patrol: threat first; arriving at the current point
@@ -268,7 +283,21 @@ func (b *NpcBrain) think(tick uint32, self *Entity, w *World) {
 			b.planIdle(b.restYaw)
 			break
 		}
-		b.walkTo(goal, pos, b.Def.PatrolSpeedScale)
+		waypoint := goal
+		if b.routeVia >= 0 {
+			// Finish the intermediate point first (see patrolVia); reaching
+			// it advances the via along the route direction.
+			if horizontalDist(pos, b.route[b.routeVia]) <= NpcPatrolDepartDistance {
+				b.routeVia += b.routeDir
+				if b.routeVia < 0 || b.routeVia >= len(b.route) || b.routeVia == b.routeIndex {
+					b.routeVia = -1
+				}
+			}
+			if b.routeVia >= 0 {
+				waypoint = b.route[b.routeVia]
+			}
+		}
+		b.walkTo(waypoint, pos, b.Def.PatrolSpeedScale)
 	case NpcAlert:
 		target := b.scan(self, pos, yaw, w)
 		damaged := tick-self.LastDamagedTick <= NpcAggroWindowTicks && self.LastDamagedTick != 0
@@ -333,6 +362,35 @@ func (b *NpcBrain) enterState(state NpcState, tick uint32, pos Vec3) {
 	b.stuckTick = tick
 	b.stuckRef = pos
 	b.wantsMove = false
+	b.routeVia = -1
+}
+
+// patrolVia picks the intermediate route point a patrolling guard finishes
+// before heading to route[routeIndex] (the slice's replacement for the
+// upstream navmesh steering, hfsm _steer):
+//   - on the ramp/walkway (above the yard): the point it rested at
+//     (routeIndex - routeDir after advanceRoute, at both ends of the
+//     bounce) when it is still short of it — a guard that arrived up to
+//     ARRIVE_DISTANCE early otherwise cuts the corner off the 2 m walkway;
+//   - on the yard toward an elevated point: the first route point (the
+//     ramp foot), so the ascent starts at the ramp base instead of
+//     slipping under the elevated walkway slab;
+//   - on the yard toward a yard point: direct.
+func (b *NpcBrain) patrolVia(pos Vec3) int {
+	if len(b.route) < 2 {
+		return -1
+	}
+	if pos.Y > NpcPatrolHighY {
+		if prev := b.routeIndex - b.routeDir; prev >= 0 && prev < len(b.route) &&
+			horizontalDist(pos, b.route[prev]) > NpcPatrolDepartDistance {
+			return prev
+		}
+		return -1
+	}
+	if b.route[b.routeIndex].Y > NpcPatrolHighY {
+		return 0
+	}
+	return -1
 }
 
 // walkTo plans one tick's walk toward goal at speedScale of run speed

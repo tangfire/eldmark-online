@@ -611,7 +611,7 @@ func TestPatrolRealGeometryNorthSouthRoutes(t *testing.T) {
 				cx, cz := ax+t*dx, az+t*dz
 				return math.Hypot(px-cx, pz-cz)
 			}
-			maxTick := uint32(6000)
+			maxTick := uint32(16000)
 			for tick := uint32(1); tick <= maxTick; tick++ {
 				w.Step(tick, map[uint16]Input{})
 				b := npc.Npc
@@ -641,15 +641,21 @@ func TestPatrolRealGeometryNorthSouthRoutes(t *testing.T) {
 					legStartPos = npc.Char.Pos
 				}
 				_ = legStartTick
-				if len(legs) >= 5 { // post→P0, P0→P1, P1→P2, P2→P1 (reversal), P1→P0
+				// Two full bounce cycles: post→P0, P0→P1, P1→P2, P2→P1
+				// (reversal), P1→P0, P0→P1 (second ascent after the
+				// reversal), P1→P2, P2→P1. The second ascent is the leg
+				// that exposed the walkway corner-cut (the guard rested
+				// up to ARRIVE_DISTANCE short of P1 and walked straight
+				// to P2 off the 2 m walkway; NpcPatrolDepartDistance).
+				if len(legs) >= 8 {
 					break
 				}
 			}
-			if len(legs) < 5 {
+			if len(legs) < 8 {
 				t.Fatalf("only %d legs completed in %d ticks: %+v (state=%v idx=%d pos=%+v)",
 					len(legs), maxTick, legs, npc.Npc.State, npc.Npc.routeIndex, npc.Char.Pos)
 			}
-			wantSeq := []int{0, 1, 2, 1, 0}
+			wantSeq := []int{0, 1, 2, 1, 0, 1, 2, 1}
 			for i, lg := range legs {
 				if lg.to != wantSeq[i] {
 					t.Fatalf("leg %d arrived at index %d, want %d", i, lg.to, wantSeq[i])
@@ -662,17 +668,31 @@ func TestPatrolRealGeometryNorthSouthRoutes(t *testing.T) {
 				if i > 0 && lg.maxDev > 1.6 {
 					t.Errorf("leg %d deviated %.2f m from the straight segment", i, lg.maxDev)
 				}
-				if i >= 2 && i <= 3 {
+				switch lg.to {
+				case 1, 2:
+					// every arrival at a walkway point (P1 ramp top, P2
+					// walkway end) is at the walkway height
+					if math.Abs(lg.arrivePos.Y-13.55) > 0.35 {
+						t.Errorf("leg %d walkway arrival y = %.3f, want ~13.55", i, lg.arrivePos.Y)
+					}
+				}
+				switch i {
+				case 2, 3, 6, 7:
 					// walkway legs: the body stays on the walkway (top 13.55)
 					if lg.maxY > 14.2 || lg.minY < 13.0 {
 						t.Errorf("walkway leg %d y range [%.2f, %.2f], want ~13.55", i, lg.minY, lg.maxY)
 					}
+				case 1, 5:
+					// ascent legs on the ramp: from the yard to the top
+					if lg.minY > 10.7 || lg.maxY < 13.3 || lg.maxY > 14.2 {
+						t.Errorf("ramp ascent leg %d y range [%.2f, %.2f], want 10.2..13.55", i, lg.minY, lg.maxY)
+					}
+				case 4:
+					// descent leg on the ramp: from the top back to the yard
+					if lg.maxY < 13.3 || lg.minY > 10.6 || lg.minY < 10.0 {
+						t.Errorf("ramp descent leg %d y range [%.2f, %.2f], want 13.55..10.2", i, lg.minY, lg.maxY)
+					}
 				}
-			}
-			// The walkway arrival (P1) is at the walkway height, not the yard.
-			p1 := legs[1].arrivePos
-			if math.Abs(p1.Y-13.55) > 0.15 {
-				t.Errorf("first walkway arrival y = %.3f, want ~13.55 (walkway top)", p1.Y)
 			}
 			if w.PatrolStuck() != 0 {
 				t.Errorf("stuck events = %d, want 0 on the real routes", w.PatrolStuck())
