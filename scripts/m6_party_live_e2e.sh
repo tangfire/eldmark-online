@@ -79,6 +79,11 @@ reclaim() {
 }
 
 cleanup() {
+  # our own client children first (only PIDs this script spawned)
+  for _p in "${INV_PID:-}" "${INVE_PID:-}" "${REJ_PID:-}" "${THIRD_PID:-}" \
+      "${IV2_PID:-}" "${S1_PID:-}" "${S2_PID:-}"; do
+    [ -n "$_p" ] && kill_pid "$_p"
+  done
   [ -n "$ZONE_A_PID" ] && kill_pid "$ZONE_A_PID"
   [ -n "$ZONE_B_PID" ] && kill_pid "$ZONE_B_PID"
   # archive THIS run's Nakama logs (real Zone presence/heartbeat lines) before
