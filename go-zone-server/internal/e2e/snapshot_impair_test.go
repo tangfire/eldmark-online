@@ -87,33 +87,47 @@ func TestSnapshotImpairRecovery(t *testing.T) {
 	ramp := time.Since(rampStart)
 
 	// Fixed roster: everything the world holds (dummy + all players).
-	settle := time.Now().Add(5 * time.Second)
-	for time.Now().Before(settle) {
-		allReady := true
-		for _, b := range bots {
+	// Roster CONVERGENCE with a deadline (M6-2C-06 §1.3): every client's
+	// NEWEST completed frame (plus its own net id, which frames never
+	// carry) must hold the 56 unique player ids and the one world dummy —
+	// the same dummy for everyone. snapArrivals >= 2 alone is not enough:
+	// a frame built before the last join can still be a client's newest
+	// frame (the old check read bots[0] after that race and failed 56/57).
+	players := make(map[uint16]bool, clients)
+	for _, b := range bots {
+		if players[selfID[b]] {
+			t.Fatalf("duplicate player net id %d", selfID[b])
+		}
+		players[selfID[b]] = true
+	}
+	if len(players) != clients {
+		t.Fatalf("unique player ids = %d, want %d", len(players), clients)
+	}
+	views := func() []rosterView {
+		out := make([]rosterView, len(bots))
+		for i, b := range bots {
 			b.mu.Lock()
-			ready := b.snapArrivals >= 2
-			b.mu.Unlock()
-			if !ready {
-				allReady = false
-				break
+			ids := make([]uint16, 0, len(b.lastSnap.Entities))
+			for _, e := range b.lastSnap.Entities {
+				ids = append(ids, e.NetID)
 			}
+			out[i] = rosterView{SelfID: selfID[b], IDs: ids,
+				Tick: b.lastSnap.ServerTick, Arrivals: b.snapArrivals}
+			b.mu.Unlock()
 		}
-		if allReady {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
+		return out
 	}
-	bots[0].mu.Lock()
-	roster := map[uint16]bool{}
-	for _, e := range bots[0].lastSnap.Entities {
-		roster[e.NetID] = true
+	dummyID, converged, diag := waitRosterConvergence(views, players,
+		5*time.Second, 5*time.Millisecond)
+	if !converged {
+		t.Fatalf("roster did not converge within 5s: %s", diag)
 	}
-	bots[0].mu.Unlock()
-	roster[selfID[bots[0]]] = true
-	if len(roster) != clients+1 { //56 players + dummy
-		t.Fatalf("roster = %d entities, want %d (56 players + dummy)", len(roster), clients+1)
+	t.Logf("roster converged: %d players + dummy %d", len(players), dummyID)
+	roster := make(map[uint16]bool, clients+1)
+	for id := range players {
+		roster[id] = true
 	}
+	roster[dummyID] = true
 
 	eventsStart := make(map[*bot]int, len(bots))
 	for _, b := range bots {
