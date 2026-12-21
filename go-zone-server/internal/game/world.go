@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"sync/atomic"
 
 	"github.com/tangfire/tickfire/protocol"
 )
@@ -171,12 +172,14 @@ type World struct {
 	// nil until first use, bounded by the live NPC count.
 	contributions map[uint16]*npcContribution
 
-	// Counters surfaced through metrics.
-	AttacksStarted uint64
-	HitsResolved   uint64
-	HitsRejected   uint64
-	Deaths         uint64
-	Respawns       uint64
+	// Counters surfaced through metrics. Atomics: the metrics HTTP
+	// handler and the e2e tests read them while the actor goroutine
+	// ticks (a plain uint64 read there is a data race — M6-3A §D3).
+	attacksStarted atomic.Uint64
+	hitsResolved   atomic.Uint64
+	hitsRejected   atomic.Uint64
+	deaths         atomic.Uint64
+	respawns       atomic.Uint64
 
 	// InputDebug logs one line per player tick that carries buttons or an
 	// active combat action (cmd flag -debug-inputs): the E2E trace that
@@ -195,6 +198,15 @@ func NewWorld(arena Arena) *World {
 		npcTokens: make(map[uint16][]npcToken),
 	}
 }
+
+// AttacksStarted, HitsResolved, HitsRejected, Deaths and Respawns are
+// the metrics counters read from other goroutines (HTTP scrape, tests):
+// atomic loads, never a plain field read.
+func (w *World) AttacksStarted() uint64 { return w.attacksStarted.Load() }
+func (w *World) HitsResolved() uint64   { return w.hitsResolved.Load() }
+func (w *World) HitsRejected() uint64   { return w.hitsRejected.Load() }
+func (w *World) Deaths() uint64         { return w.deaths.Load() }
+func (w *World) Respawns() uint64       { return w.respawns.Load() }
 
 // Entity looks a body up by net id.
 func (w *World) Entity(netID uint16) *Entity {
@@ -372,7 +384,7 @@ func (w *World) Step(tick uint32, inputs map[uint16]Input) {
 		}
 		action := e.Combat.Step(in, e.Char.Grounded, tick, e.Char.PrevButtons)
 		if e.Combat.Action == ActionLight && e.Combat.ActionTick == tick {
-			w.AttacksStarted++
+			w.attacksStarted.Add(1)
 		}
 		// One shared simulation path for players and NPCs: the realm feeds
 		// the gate rule, the refreshed gate state feeds the collision
@@ -451,7 +463,7 @@ func (w *World) resolveHits(tick uint32) {
 		}
 		viewOffset := int(attacker.ViewOffsetQ) / 16 // VIEW_OFFSET_Q_SCALE
 		if viewOffset > allowed+RewindRejectSlackTicks {
-			w.HitsRejected++
+			w.hitsRejected.Add(1)
 			continue
 		}
 		rewind := viewOffset
@@ -521,7 +533,7 @@ func (w *World) applyHit(attacker, target *Entity, atk *AttackDef, tick uint32) 
 		return
 	}
 	damage := computeDamage(atk.BaseDamage)
-	w.HitsResolved++
+	w.hitsResolved.Add(1)
 	target.LastDamagedTick = tick
 	if target.DamageFrom == nil {
 		target.DamageFrom = make(map[uint16]uint32)
@@ -564,7 +576,7 @@ func (w *World) applyHit(attacker, target *Entity, atk *AttackDef, tick uint32) 
 		}
 		target.RespawnTick = tick + uint32(respawnDelay)
 		target.Combat.Reset()
-		w.Deaths++
+		w.deaths.Add(1)
 		w.emit(EventBody{Tick: tick, Kind: protocol.EventDeath, Target: target.NetID, Killer: attacker.NetID})
 		w.emit(EventBody{Tick: tick, Kind: protocol.EventKill, Target: target.NetID, Killer: attacker.NetID})
 		// The registered captain's death opens the circle
@@ -758,7 +770,7 @@ func (w *World) stepLifecycle(tick uint32) {
 					// bleed into the next fight.
 					w.respawnContribution(id)
 				}
-				w.Respawns++
+				w.respawns.Add(1)
 				w.emit(EventBody{Tick: tick, Kind: protocol.EventRespawn, Target: id})
 			}
 		}

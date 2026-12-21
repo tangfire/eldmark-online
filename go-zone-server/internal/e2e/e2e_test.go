@@ -33,6 +33,16 @@ func startZone(t *testing.T) *zoneFixture {
 	return startZoneImpaired(t, nil)
 }
 
+// startZoneWith is startZone (flat VadoCourtyard, no impairment) with a
+// hook that runs on the freshly built world BEFORE the actor goroutine
+// starts. Tests that add bodies (an NPC, a structure) spawn them there:
+// mutating the world from the test goroutine while the actor steps it is
+// a data race (M6-3A §D3 proved it with -race).
+func startZoneWith(t *testing.T, setup func(*game.World)) *zoneFixture {
+	t.Helper()
+	return startZoneWorldSetup(t, "vado_gris", nil, 64, false, setup)
+}
+
 // startZoneID starts a fixture for an arbitrary zone id (M6-1 runs two
 // instances: vado_gris_a / vado_gris_b).
 func startZoneID(t *testing.T, zoneID string) *zoneFixture {
@@ -65,6 +75,13 @@ func startZoneArena(t *testing.T, zoneID string, cfg *netsim.Config, maxSessions
 
 func startZoneWorld(t *testing.T, zoneID string, cfg *netsim.Config, maxSessions int, arena bool) *zoneFixture {
 	t.Helper()
+	return startZoneWorldSetup(t, zoneID, cfg, maxSessions, arena, nil)
+}
+
+// startZoneWorldSetup is startZoneWorld plus the pre-actor setup hook
+// (see startZoneWith).
+func startZoneWorldSetup(t *testing.T, zoneID string, cfg *netsim.Config, maxSessions int, arena bool, setup func(*game.World)) *zoneFixture {
+	t.Helper()
 	tx, err := transport.ListenUDP("127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -85,6 +102,9 @@ func startZoneWorld(t *testing.T, zoneID string, cfg *netsim.Config, maxSessions
 		world = game.NewWorld(game.VadoCourtyard())
 	}
 	world.SpawnDummy(game.VadoDummyPos(), 0, 0)
+	if setup != nil {
+		setup(world)
+	}
 	adapter := game.NewAdapter(world, game.VadoSpawns())
 	actor := zone.NewActor(zone.Config{
 		ZoneID:   zoneID,

@@ -338,7 +338,7 @@ func TestZoneLoad(t *testing.T) {
 		t.Fatal("no inputs accepted")
 	}
 	// The combat path must participate in the load, not just movement.
-	if fx.world.AttacksStarted == 0 {
+	if fx.world.AttacksStarted() == 0 {
 		t.Error("no attacks started during the load")
 	}
 	// Snapshot cadence sanity: one snapshot per session every 2 ticks (30 Hz).
@@ -443,7 +443,7 @@ func TestZoneLoad(t *testing.T) {
 	out.Game.EventsSent = rep1.EventsSent
 	out.Game.InputsAccepted = rep1.InputsAccepted
 	out.Game.InputsRejected = rep1.InputsRejected
-	out.Game.AttacksStarted = fx.world.AttacksStarted
+	out.Game.AttacksStarted = fx.world.AttacksStarted()
 	out.Bots.BatchesSent = batchesSent.Load()
 	out.Bots.SnapshotsReceived = snapsReceived
 	out.Bots.FailedBatches = failedBatches.Load()

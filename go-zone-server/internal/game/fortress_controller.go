@@ -488,7 +488,7 @@ func (w *World) tryHitGate(attacker *Entity, atk *AttackDef, tick uint32, origin
 		if dmg < 1 {
 			dmg = 1
 		}
-		w.HitsResolved++
+		w.hitsResolved.Add(1)
 		w.emit(EventBody{
 			Tick: tick, Kind: protocol.EventHit,
 			Attacker: attacker.NetID, Target: site.NetID,

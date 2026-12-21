@@ -40,7 +40,6 @@ func horiz(a, b game.Vec3) float64 {
 // events observed by a real protocol client). The leash/return path is
 // covered by the unit tests (TestNpcLeashReturnRegeneratedAndImmune).
 func TestNpcAggroDuelAndRespawnThroughWire(t *testing.T) {
-	fx := startZone(t)
 	post := game.Vec3{X: -14, Y: 10.2, Z: -14}
 	def := game.BanditSwordsman()
 	// Test overrides so a single bot can win the duel through the wire:
@@ -52,7 +51,13 @@ func TestNpcAggroDuelAndRespawnThroughWire(t *testing.T) {
 	def.AttackGapMaxTicks = 180
 	def.RespawnTicks = 120
 	// Face the courtyard centre (yaw -3pi/4 forwards toward +X+Z).
-	npc := fx.world.SpawnNpc("Bandit Swordsman", def, post, -3*math.Pi/4, 0)
+	// Spawned BEFORE the actor goroutine starts (startZoneWith): mutating
+	// the world from the test goroutine while the actor steps it is a
+	// data race (M6-3A §D3: -race on internal/e2e reported it).
+	var npc *game.Entity
+	fx := startZoneWith(t, func(w *game.World) {
+		npc = w.SpawnNpc("Bandit Swordsman", def, post, -3*math.Pi/4, 0)
+	})
 
 	a, _, _, _ := join(t, fx, "char-npc", "NpcBot")
 
@@ -182,5 +187,5 @@ func TestNpcAggroDuelAndRespawnThroughWire(t *testing.T) {
 		t.Fatal("respawned NPC health not restored in snapshots")
 	}
 	t.Logf("npc e2e: healthMin=%d died+respawned, attacks_started=%d",
-		healthMin, fx.world.AttacksStarted)
+		healthMin, fx.world.AttacksStarted())
 }

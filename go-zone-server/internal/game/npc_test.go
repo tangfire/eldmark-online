@@ -44,7 +44,7 @@ func TestNpcSightAggroReachesCombatAndAttacks(t *testing.T) {
 	if player.Health >= 100 {
 		t.Fatalf("player health = %d, want damage from the NPC attack", player.Health)
 	}
-	if w.AttacksStarted == 0 {
+	if w.AttacksStarted() == 0 {
 		t.Fatal("no attack started")
 	}
 	// The NPC closed some distance while chasing.

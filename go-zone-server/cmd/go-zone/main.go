@@ -399,10 +399,10 @@ func main() {
 			fmt.Fprintf(w, "tickfire_transport_bytes_out %d\n", tx.Stats().BytesOut)
 			fmt.Fprintf(w, "tickfire_transport_packets_in %d\n", tx.Stats().PacketsIn)
 			fmt.Fprintf(w, "tickfire_transport_packets_out %d\n", tx.Stats().PacketsOut)
-			fmt.Fprintf(w, "game_attacks_started %d\n", adapter.World().AttacksStarted)
-			fmt.Fprintf(w, "game_hits_resolved %d\n", adapter.World().HitsResolved)
-			fmt.Fprintf(w, "game_hits_rejected %d\n", adapter.World().HitsRejected)
-			fmt.Fprintf(w, "game_deaths %d\n", adapter.World().Deaths)
+			fmt.Fprintf(w, "game_attacks_started %d\n", adapter.World().AttacksStarted())
+			fmt.Fprintf(w, "game_hits_resolved %d\n", adapter.World().HitsResolved())
+			fmt.Fprintf(w, "game_hits_rejected %d\n", adapter.World().HitsRejected())
+			fmt.Fprintf(w, "game_deaths %d\n", adapter.World().Deaths())
 		})
 		// M6-1: JSON capacity/tick snapshot for scripts and tests
 		// (requirement8: record every zone's tick, sessions and capacity).

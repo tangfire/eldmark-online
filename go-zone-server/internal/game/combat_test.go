@@ -301,7 +301,7 @@ func TestRewindBeyondSlackRejects(t *testing.T) {
 	if target.Health != 100 {
 		t.Fatalf("rejected rewind must not damage: health=%d", target.Health)
 	}
-	if w.HitsRejected == 0 {
+	if w.HitsRejected() == 0 {
 		t.Fatal("HitsRejected counter not incremented")
 	}
 }
