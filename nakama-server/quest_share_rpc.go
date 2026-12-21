@@ -17,6 +17,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/heroiclabs/nakama-common/runtime"
@@ -33,13 +34,14 @@ const (
 
 // Wire error codes (share range:90-99).
 const (
-	shareCodeNotFound    = 90
-	shareCodeExpired     = 91
-	shareCodeResponded   = 92
-	shareCodeWrongZone   = 93
-	shareCodeNotInParty  = 94
-	shareCodeRateLimited = 95
-	shareCodeFailed      = 99
+	shareCodeNotFound     = 90
+	shareCodeExpired      = 91
+	shareCodeResponded    = 92
+	shareCodeWrongZone    = 93
+	shareCodeNotInParty   = 94
+	shareCodeRateLimited  = 95
+	shareCodeStaleSession = 96
+	shareCodeFailed       = 99
 )
 
 // questShareDeps is what the two handlers share.
@@ -70,6 +72,11 @@ type questShareResp struct {
 func questShareErr(err error) error {
 	// Every message a player can see is Spanish (M6-2C-03 §3: the
 	// share UI speaks Spanish end to end); the CODES are the contract.
+	if errors.Is(err, partyapp.ErrWrongSession) {
+		// M6-2C-06 §1.1: a connection that no longer holds the character
+		// (reconnect/takeover) may never change share state
+		return runtime.NewError("La conexión ha cambiado; vuelve a intentarlo.", shareCodeStaleSession)
+	}
 	switch err {
 	case ErrQuestNotFound:
 		return runtime.NewError("Misión no encontrada.", 5)
@@ -111,6 +118,18 @@ func (d *questShareDeps) shareActor(ctx context.Context, uid, actorRef string) (
 		User: uid, Ref: ref,
 		Gen: d.sessions.ActorGen(ref, sessionID),
 	}, st.CharacterID, nil
+}
+
+// currentSession refuses a command whose session generation is not the
+// character's CURRENT one: after a reconnect or takeover the registry
+// maps only the new binding to the current generation, so the old
+// socket's ActorGen is 0 (or a stale number). The same rule the party
+// core's guard applies to every gameplay command (M6-2C-06 §1.1).
+func (d *questShareDeps) currentSession(a partyapp.Actor) error {
+	if a.Gen == 0 || a.Gen != d.sessions.Gen(a.Ref) {
+		return partyapp.ErrWrongSession
+	}
+	return nil
 }
 
 // sharePartyMembers loads the roster with each member's zone and quest
@@ -204,6 +223,9 @@ func (d *questShareDeps) rpcOffer(ctx context.Context, logger runtime.Logger, db
 	if err != nil {
 		return "", mapSocialErr(err)
 	}
+	if err := d.currentSession(actor); err != nil {
+		return "", questShareErr(err)
+	}
 	ps, ok := d.svc.PartyOf(actor.Ref)
 	if !ok {
 		return "", runtime.NewError("No estás en un grupo.", shareCodeNotInParty)
@@ -215,6 +237,11 @@ func (d *questShareDeps) rpcOffer(ctx context.Context, logger runtime.Logger, db
 	members, err := d.sharePartyMembers(ctx, ps, actor.Ref, nil)
 	if err != nil {
 		return "", runtime.NewError("No se pudo consultar el grupo; inténtalo de nuevo.", shareCodeFailed)
+	}
+	// slow reads done: a takeover that landed meanwhile invalidates this
+	// command before it can create an offer or spend the cooldown
+	if err := d.currentSession(actor); err != nil {
+		return "", questShareErr(err)
 	}
 	// Pre-read the sender's live offer: a NEW offer supersedes it, and
 	// the old id must be CANCELLED for its recipients — the board
@@ -289,6 +316,9 @@ func (d *questShareDeps) rpcRespond(ctx context.Context, logger runtime.Logger, 
 	if err != nil {
 		return "", mapSocialErr(err)
 	}
+	if err := d.currentSession(actor); err != nil {
+		return "", questShareErr(err)
+	}
 	rec := chatPresenceOf(string(actor.Ref))
 	if rec == nil {
 		return "", runtime.NewError("No estás en el mundo.", 9)
@@ -339,6 +369,12 @@ func (d *questShareDeps) rpcRespond(ctx context.Context, logger runtime.Logger, 
 	var answerErr error
 	_, err = mutateCharacter(ctx, d.store, uid, charID, false,
 		func(s *CharacterState) error {
+			// re-verify at the write window: a takeover that landed
+			// after the entry check must not start the quest
+			if cerr := d.currentSession(actor); cerr != nil {
+				answerErr = cerr
+				return cerr
+			}
 			members, merr := d.sharePartyMembers(ctx, ps, actor.Ref, &s.Quests)
 			if merr != nil {
 				answerErr = merr
