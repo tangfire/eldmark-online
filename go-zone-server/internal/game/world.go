@@ -280,6 +280,10 @@ type World struct {
 	consumePre       map[uint16]consumePreState
 	consumeConfirmed int
 	consumeRejected  int
+
+	// FortressPersistence saves the fortress state after step 4b when set
+	// (M6-4 §L; nil = no persistence).
+	fortressPersistence *FortressPersistence
 }
 
 // NewWorld creates an empty world.
@@ -730,6 +734,9 @@ func (w *World) Step(tick uint32, inputs map[uint16]Input) {
 
 	// 4b. Fortress step (docs/fortress.md1.7): presence, advance, effects.
 	w.stepFortresses(tick)
+	if w.fortressPersistence != nil {
+		w.fortressPersistence.Step(tick)
+	}
 
 	// Refresh the shared gate state from the fortress result, so the next
 	// movement step sees this tick's breakage/ownership (deterministic:
@@ -1163,6 +1170,10 @@ func (w *World) applyHitCore(attacker, target *Entity, atk *AttackDef, tick uint
 		}
 	}
 }
+
+// SetFortressPersistence attaches the fortress persistence coordinator
+// (called after stepFortresses every tick; nil disables saving).
+func (w *World) SetFortressPersistence(p *FortressPersistence) { w.fortressPersistence = p }
 
 // SetNPCKillSink installs the combat reward callback (main package wires
 // the Nakama settler; nil disables settlement).

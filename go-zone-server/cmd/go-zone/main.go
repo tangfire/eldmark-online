@@ -68,6 +68,8 @@ func main() {
 		fortCaptainRespawn  = flag.Duration("fort-captain-respawn", 0, "fort captain respawn override (0 = default 300s)")
 		fortPassiveGarrison = flag.Bool("fort-passive-garrison", false,
 			"fortress defenders neither perceive nor attack and carry 100 HP (graphical E2E knob)")
+		fortressState = flag.String("fortress-state", "",
+			"path of the fortress persistence JSON file (empty = memory only, M6-4 §L)")
 		nakamaAddr = flag.String("nakama-addr", "",
 			"Nakama HTTP base for combat reward settlement, e.g. 127.0.0.1:8450 (empty = off)")
 		nakamaServerKey = flag.String("nakama-server-key", nakamaKeyFromEnv(),
@@ -150,6 +152,19 @@ func main() {
 		def.PassiveDefenders = *fortPassiveGarrison
 		world.AddFortress(def, game.VadoFortressLayout(), 0)
 		world.SetRespawnTable(game.VadoRespawnTable())
+		if *fortressState != "" {
+			store := game.NewFileFortressStore(*fortressState)
+			persistence := game.NewFortressPersistence(world, store, nil)
+			if err := persistence.Load(0); err != nil {
+				log.Error("fortress persistence load failed (initial state pending)", "path", *fortressState, "err", err)
+			}
+			world.SetFortressPersistence(persistence)
+			defer func() {
+				persistence.Flush(world.Tick)
+				persistence.Close()
+			}()
+			log.Info("fortress persistence enabled", "path", *fortressState)
+		}
 		log.Info("fortress slice enabled", "id", def.ID, "gate", def.GateHealth,
 			"capture_s", def.CaptureSeconds)
 	}
