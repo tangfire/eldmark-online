@@ -171,6 +171,9 @@ type NpcDefinition struct {
 	GarrisonID string
 	IsBoss     bool
 	Family     string
+	// CanSprint mirrors npc_definition.gd can_sprint: sprints (7.5 m/s) while
+	// closing in when the target is farther than 8 m.
+	CanSprint bool
 }
 
 // BanditSwordsman is data/npcs/bandits/bandit_swordsman.tres with the shared
@@ -247,6 +250,7 @@ type NpcBrain struct {
 	planMoveX    int8
 	planMoveY    int8
 	planYaw      float64
+	planSprint   bool
 	pressButtons uint16
 
 	// loseRadiusOverride implements "an attacker beyond the lose radius raises
@@ -376,6 +380,7 @@ func (b *NpcBrain) think(tick uint32, self *Entity, w *World) {
 	// navigation progress detector.
 	b.wantsMove = false
 	b.navFollowing = false
+	b.planSprint = false
 	switch b.State {
 	case NpcRest:
 		// _think_rest: stay at the post facing the rest heading, react to
@@ -887,6 +892,7 @@ func (b *NpcBrain) thinkCombat(tick uint32, self *Entity, w *World) {
 		// circling under it or swinging at the floor.
 		wp := b.steer(target.Char.Pos, pos, tick, self, w)
 		b.walkTo(wp, pos, b.Def.ChaseSpeedScale)
+		b.planSprint = b.Def.CanSprint && dist > 8.0
 		return
 	}
 	ready := tick >= b.nextAttackTick
@@ -1031,6 +1037,7 @@ func (b *NpcBrain) closeIn(target, self *Entity, pos Vec3, tick uint32, dist, re
 	}
 	wp := b.steer(target.Char.Pos, pos, tick, self, w)
 	b.walkTo(wp, pos, b.Def.ChaseSpeedScale)
+	b.planSprint = b.Def.CanSprint && dist > 8.0
 }
 
 // circle is hfsm _circle: without a token it circles the target at
@@ -1048,6 +1055,7 @@ func (b *NpcBrain) circle(target, self *Entity, pos Vec3, tick uint32, dist floa
 	if dist > ring+NpcCircleOuterMargin {
 		wp := b.steer(target.Char.Pos, pos, tick, self, w)
 		b.walkTo(wp, pos, b.Def.ChaseSpeedScale)
+		b.planSprint = b.Def.CanSprint && dist > 8.0
 		if dist < NpcDirectDistance+ring {
 			b.planYaw = yawToward(pos, target.Char.Pos)
 		}
@@ -1205,6 +1213,9 @@ func (b *NpcBrain) InputForTick(tick uint32, self *Entity) Input {
 	buttons := uint16(0)
 	if tick < b.pressUntil {
 		buttons = b.pressButtons
+	}
+	if b.planSprint {
+		buttons |= btnSprint
 	}
 	return Input{
 		Tick:    tick,

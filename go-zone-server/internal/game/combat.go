@@ -540,6 +540,17 @@ func (c *CombatState) Step(in Input, grounded bool, tick uint32, prevButtons uin
 			}
 		}
 	}
+	for idx := 0; idx < 2; idx++ {
+		btn := uint16(btnConsum1)
+		if idx == 1 {
+			btn = btnConsum2
+		}
+		if justPressed&btn != 0 {
+			if c.tryConsumable(idx, tick, w, grounded, in, down, false) == tryRetry {
+				c.storeBuffer(BufferConsumable1 + idx)
+			}
+		}
+	}
 
 	// PRIMARY: edge, held and released. A press while blocking starts the
 	// attack and lowers the shield.
@@ -550,10 +561,13 @@ func (c *CombatState) Step(in Input, grounded bool, tick uint32, prevButtons uin
 				if c.canStartAttack(tick, w, grounded) {
 					c.tryStartLight(tick, w)
 				} else if c.Action == ActionLight && c.Attack != nil && c.Attack.ComboWindowTicks > 0 {
-					// Combo link: stored and applied when the recovery ends.
+					// Combo link: buffered and applied when the recovery ends.
 					end := c.ActionTick + uint32(c.Attack.TotalTicks())
 					if tick >= end-uint32(c.Attack.ComboWindowTicks+CombatInputBufferTicks) {
 						c.PendingLink = true
+						// _buffer_primary stores the link kind raw (no ticks):
+						// a link waits for the light attack to end.
+						c.Buffered = uint8(BufferLink)
 					} else {
 						c.storeBuffer(BufferPrimary)
 					}
@@ -758,6 +772,75 @@ func (c *CombatState) tryAbility(slot int, tick uint32, w *WeaponDef, grounded b
 	return tryStarted
 }
 
+// chargesOf returns the consumable charges (4 bits each).
+func (c *CombatState) chargesOf(index int) int {
+	if index < 0 || index >= 2 {
+		return 0
+	}
+	return int(c.ConsumableCharges>>(4*uint(index))) & 15
+}
+
+// setCharges sets the 4-bit charge count of consumable slot index.
+func (c *CombatState) setCharges(index, charges int) {
+	if index < 0 || index >= 2 {
+		return
+	}
+	if charges < 0 {
+		charges = 0
+	}
+	if charges > 15 {
+		charges = 15
+	}
+	shift := 4 * uint(index)
+	c.ConsumableCharges = (c.ConsumableCharges &^ (15 << shift)) | uint8(charges<<shift)
+}
+
+// tryConsumable mirrors AbilityRules.try_consumable / _try_start for the two
+// consumables of the rules (catalog ids 4 potion_health, 5 potion_stamina):
+// needs a charge and the shared consumable cooldown; the slot cooldown /
+// charge is consumed at the commit tick.
+func (c *CombatState) tryConsumable(index int, tick uint32, w *WeaponDef, grounded bool, in Input, down uint16, fromBuffer bool) int {
+	if index < 0 || index >= 2 {
+		return tryDropped
+	}
+	var ab *AbilityDef
+	if index == 0 {
+		ab = abilityPotionHealth
+	} else {
+		ab = abilityPotionStamina
+	}
+	if c.chargesOf(index) <= 0 {
+		return tryDropped
+	}
+	if fromBuffer && ab.Channel && ab.ChannelHold && down&(btnConsum1<<uint(index)) == 0 {
+		return tryDropped
+	}
+	if tick < c.ConsumableReadyTick {
+		return tryRetry
+	}
+	if !c.actionAllowsAbility(tick, w) {
+		return tryRetry
+	}
+	if !grounded && !ab.UsableInAir {
+		return tryRetry
+	}
+	c.closeChannel(tick, false)
+	c.clearLink()
+	c.LightOfPress = false
+	c.Action = ActionAbility
+	c.Ability = ab
+	c.AbilitySlot = 3 // consumable step bits in the action byte
+	c.Attack = nil
+	c.ActionTick = tick
+	c.ActionDir = quantizeYaw(abilityDashYaw(ab, in))
+	c.ComboStep = 0
+	c.ChargeTicks = 0
+	c.ChargeStartTick = 0
+	c.KnockbackX, c.KnockbackZ = 0, 0
+	c.CCUntilTick = 0
+	return tryStarted
+}
+
 // abilityDashYaw mirrors AbilityRules._dash_yaw (0 look yaw, 1 backward, 2
 // following the movement like the dodge).
 func abilityDashYaw(ab *AbilityDef, in Input) float64 {
@@ -781,7 +864,12 @@ func (c *CombatState) commitAbility(tick uint32) {
 	if int(tick-c.ActionTick) != ab.CastTicks {
 		return
 	}
-	if !ab.Channel && ab.CooldownTicks > 0 {
+	if ab.ConsumableIndex >= 0 {
+		// Rule 5: a consumable spends one charge and sets the shared
+		// cooldown at its commit tick.
+		c.setCharges(ab.ConsumableIndex, c.chargesOf(ab.ConsumableIndex)-1)
+		c.ConsumableReadyTick = tick + CombatConsumableCooldownTicks
+	} else if !ab.Channel && ab.CooldownTicks > 0 {
 		c.AbilityReady[c.AbilitySlot] = tick + uint32(ab.CooldownTicks)
 	}
 	if ab.StaminaRestore > 0 {
@@ -807,10 +895,12 @@ func (c *CombatState) closeChannel(tick uint32, afterStep bool) {
 	if afterStep {
 		committed = elapsed >= ab.CastTicks
 	}
-	if !committed || ab.CooldownTicks <= 0 {
+	if !committed || ab.CooldownTicks <= 0 || ab.ConsumableIndex >= 0 {
 		return
 	}
-	c.AbilityReady[c.AbilitySlot] = tick + uint32(ab.CooldownTicks)
+	if c.AbilitySlot >= 0 && c.AbilitySlot < len(c.AbilityReady) {
+		c.AbilityReady[c.AbilitySlot] = tick + uint32(ab.CooldownTicks)
+	}
 }
 
 // rearmAfterInterrupt mirrors AbilityRules.rearm_after_interrupt: a cast cut
@@ -820,6 +910,15 @@ func (c *CombatState) rearmAfterInterrupt(tick uint32) {
 		return
 	}
 	ready := tick + AbilityRearmTicks
+	if c.Ability.ConsumableIndex >= 0 {
+		if c.ConsumableReadyTick < ready {
+			c.ConsumableReadyTick = ready
+		}
+		return
+	}
+	if c.AbilitySlot < 0 || c.AbilitySlot >= len(c.AbilityReady) {
+		return
+	}
 	if c.AbilityReady[c.AbilitySlot] < ready {
 		c.AbilityReady[c.AbilitySlot] = ready
 	}
@@ -842,7 +941,11 @@ func (c *CombatState) endChannelByInput(tick uint32, down uint16, in Input) {
 		return
 	}
 	if elapsed <= ab.CastTicks {
-		if ready := tick + AbilityRearmTicks; c.AbilityReady[c.AbilitySlot] < ready {
+		if ready := tick + AbilityRearmTicks; ab.ConsumableIndex >= 0 {
+			if c.ConsumableReadyTick < ready {
+				c.ConsumableReadyTick = ready
+			}
+		} else if c.AbilityReady[c.AbilitySlot] < ready {
 			c.AbilityReady[c.AbilitySlot] = ready
 		}
 	}
@@ -905,6 +1008,8 @@ func (c *CombatState) runBuffer(tick uint32, w *WeaponDef, grounded bool, in Inp
 		}
 	case BufferAbility1, BufferAbility2, BufferAbility3:
 		done = c.tryAbility(kind-BufferAbility1, tick, w, grounded, in, down, true) != tryRetry
+	case BufferConsumable1, BufferConsumable2:
+		done = c.tryConsumable(kind-BufferConsumable1, tick, w, grounded, in, down, true) != tryRetry
 	case BufferSwap:
 		done = c.trySwap(tick, w) != tryRetry
 	default:
@@ -938,11 +1043,16 @@ func (c *CombatState) finishExpired(tick uint32, w *WeaponDef, grounded bool) {
 	switch c.Action {
 	case ActionLight, ActionHeavy:
 		if c.Attack == nil || int(tick-c.ActionTick) >= c.Attack.TotalTicks() {
-			linked := c.Action == ActionLight && c.PendingLink && grounded && len(w.LightCombo) > 0
+			// A stored link (PendingLink / BUFFER_LINK) chains the next light
+			// through the buffer in this same tick (runBuffer), like
+			// ActionMachine._finish_expired + _run_buffer.
+			linked := c.Action == ActionLight && len(w.LightCombo) > 0 &&
+				(c.PendingLink || c.BufferKind() == BufferLink)
 			c.toNone()
-			if linked {
-				c.startLight(tick, w)
-			} else {
+			if !linked {
+				if c.BufferKind() == BufferLink {
+					c.Buffered = 0
+				}
 				c.ComboStep = 0
 			}
 		}
@@ -1099,8 +1209,8 @@ func (c *CombatState) launchHeavy(tick uint32, heavy *AttackDef) {
 	c.AttackID = uint32(heavy.ID)
 	c.HitTargets = map[uint16]bool{}
 	c.ChargeStartTick = 0
-	c.PrimaryHeld = 0
-	c.LightOfPress = false
+	// primary_held is not cleared on launch (ActionMachine._launch_heavy): a
+	// button still held keeps counting until it is released.
 }
 
 func (c *CombatState) regenStamina(tick uint32, w *WeaponDef) {
