@@ -2,6 +2,7 @@ package game
 
 import (
 	"sort"
+	"sync"
 	"sync/atomic"
 
 	"github.com/tangfire/eldmark-online/go-zone-server/internal/auth"
@@ -46,6 +47,75 @@ type Adapter struct {
 	// millisecond ticks as zero samples on Windows hosts whose time.Now
 	// has ~0.5 ms granularity.
 	tickTiming tickTiming
+	// Combat snapshot integration (M6-4 §E): Join notifies the background
+	// fetcher (non-blocking), the fetched snapshots queue here and Step
+	// applies them to the matching player before advancing the world.
+	// No HTTP or waiting ever happens on the tick goroutine.
+	snapshotHook  func(CombatSnapshotTarget)
+	snapshotMu    sync.Mutex
+	snapshotQueue []pendingCombatSnapshot
+	// targets is the lock-free online player list the periodic refresh
+	// reads from its own goroutine (rebuilt in publishChatSnapshot, the
+	// adapter's only writer of world-derived views).
+	rosterTargets atomic.Pointer[[]CombatSnapshotTarget]
+}
+
+// CombatSnapshotTarget is one online player the fetcher may refresh.
+type CombatSnapshotTarget struct {
+	NetID       uint16
+	UserID      string
+	CharacterID string
+	CharRef     string
+}
+
+type pendingCombatSnapshot struct {
+	netID uint16
+	snap  CombatSnapshot
+}
+
+// maxPendingSnapshots bounds the queue; a slow tick consumer drops the
+// oldest pending snapshot (the next refresh re-sends it).
+const maxPendingSnapshots = 128
+
+// SetCombatSnapshotHook registers the non-blocking join notification (nil
+// disables fetching).
+func (a *Adapter) SetCombatSnapshotHook(h func(CombatSnapshotTarget)) {
+	a.snapshotHook = h
+}
+
+// QueueCombatSnapshot enqueues a fetched snapshot from the fetcher worker;
+// safe to call from any goroutine, never blocks.
+func (a *Adapter) QueueCombatSnapshot(netID uint16, snap CombatSnapshot) {
+	a.snapshotMu.Lock()
+	if len(a.snapshotQueue) >= maxPendingSnapshots {
+		a.snapshotQueue = append(a.snapshotQueue[1:], pendingCombatSnapshot{netID: netID, snap: snap})
+	} else {
+		a.snapshotQueue = append(a.snapshotQueue, pendingCombatSnapshot{netID: netID, snap: snap})
+	}
+	a.snapshotMu.Unlock()
+}
+
+func (a *Adapter) applyPendingCombatSnapshots() {
+	a.snapshotMu.Lock()
+	if len(a.snapshotQueue) == 0 {
+		a.snapshotMu.Unlock()
+		return
+	}
+	pending := a.snapshotQueue
+	a.snapshotQueue = nil
+	a.snapshotMu.Unlock()
+	for _, p := range pending {
+		a.world.ApplyCombatSnapshot(p.netID, p.snap)
+	}
+}
+
+// CombatSnapshotTargets returns the immutable online target list for the
+// background refresh (never nil after the first publish).
+func (a *Adapter) CombatSnapshotTargets() []CombatSnapshotTarget {
+	if p := a.rosterTargets.Load(); p != nil {
+		return *p
+	}
+	return nil
 }
 
 // ChatPlayer is one in-world player in the published snapshot.
@@ -133,6 +203,11 @@ func (a *Adapter) Join(tick uint32, who zone.Identity) (zone.EntityID, bool) {
 	if a.presenceHook != nil {
 		a.presenceHook(e.CharRef, true)
 	}
+	if a.snapshotHook != nil {
+		a.snapshotHook(CombatSnapshotTarget{
+			NetID: e.NetID, UserID: e.UserID, CharacterID: e.CharacterID, CharRef: e.CharRef,
+		})
+	}
 	return zone.EntityID(e.NetID), true
 }
 
@@ -175,6 +250,7 @@ func (a *Adapter) Leave(entity zone.EntityID, reason uint8) {
 // parameters the combat resolver reads and advances the world one tick.
 func (a *Adapter) Step(tick uint32, inputs map[zone.EntityID]protocol.Input, rewind map[zone.EntityID]zone.RewindParams) {
 	start := monotonicNanos()
+	a.applyPendingCombatSnapshots()
 	converted := make(map[uint16]Input, len(inputs))
 	for id, in := range inputs {
 		converted[uint16(id)] = FromProtocol(in)
@@ -261,6 +337,17 @@ func (a *Adapter) publishChatSnapshot(tick uint32) {
 	// source (M6-2C-NIGHT-02 M)
 	sort.Slice(players, func(i, j int) bool { return players[i].CharRef < players[j].CharRef })
 	a.chatSnapshot.Store(&ChatSnapshot{Tick: tick, Players: players})
+	targets := make([]CombatSnapshotTarget, 0, len(a.world.entities))
+	for _, e := range a.world.entities {
+		if e.Type != EntityPlayer || e.UserID == "" || e.CharacterID == "" {
+			continue
+		}
+		targets = append(targets, CombatSnapshotTarget{
+			NetID: e.NetID, UserID: e.UserID, CharacterID: e.CharacterID, CharRef: e.CharRef,
+		})
+	}
+	sort.Slice(targets, func(i, j int) bool { return targets[i].NetID < targets[j].NetID })
+	a.rosterTargets.Store(&targets)
 }
 
 // DrainEvents returns world events in wire form (Seq left for the actor).

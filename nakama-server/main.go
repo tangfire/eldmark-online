@@ -102,6 +102,11 @@ func InitModule(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runti
 	if err := initializer.RegisterRpc(rpcIdSettle, rpcSettleCombat(progIO, zoneCfg.TicketKey)); err != nil {
 		return err
 	}
+	// M6-4 §E: signed server-to-server authoritative combat snapshot for the
+	// Go Zone (level, equipment and derived combat stats).
+	if err := initializer.RegisterRpc(rpcIdCombatSnapshot, rpcCombatSnapshot(progIO, zoneCfg.TicketKey)); err != nil {
+		return err
+	}
 
 	// M5-4 quests: read/accept/claim are client intents; progress_event is
 	// the zone's HMAC-signed authoritative advancement.

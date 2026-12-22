@@ -85,33 +85,50 @@ const (
 )
 
 // Equipment slots (items.md: NONE/WEAPON/HEAD/CHEST/HANDS/LEGS/FEET).
+// SlotWeaponAlt is the second weapon slot of the original equipment
+// container (weapons 2 of the starter kit: sword and bow); a weapon item
+// fills the primary slot first and the alternate slot second.
 const (
-	SlotNone   = 0
-	SlotWeapon = 1
-	SlotHead   = 2
-	SlotChest  = 3
-	SlotHands  = 4
-	SlotLegs   = 5
-	SlotFeet   = 6
+	SlotNone      = 0
+	SlotWeapon    = 1
+	SlotHead      = 2
+	SlotChest     = 3
+	SlotHands     = 4
+	SlotLegs      = 5
+	SlotFeet      = 6
+	SlotWeaponAlt = 7
 )
 
 // ItemDef is the small item registry of the slice (the original has the
-// full data/tables; only starter gear exists here).
+// full data/tables; starter gear, the two starter weapons and the minimial
+// M6-4 armor slice exist here).
+//
+// RefID maps an item to the original CombatCatalog reference: weapons use
+// "sword_shield" / "bow" (resolved to catalog weapon ids by combat_snapshot.go).
+// The armor values of cloth_vest/cloth_helm are the slice's reference armor
+// at item level 52 (original items.md §3.2, light chest/head scaled by
+// k(52)/k(60)); the full 90-piece armor table is not migrated.
 type ItemDef struct {
-	ID            string
-	EquipSlot     int
-	RequiredLevel int
-	MaxStack      int
-	Starter       bool
+	ID             string
+	RefID          string
+	EquipSlot      int
+	RequiredLevel  int
+	MaxStack       int
+	Starter        bool
+	PhysicalArmor  int
+	ElementalArmor int
+	Resistances    [6]int
 }
 
 var itemDefs = map[string]ItemDef{
-	"rusty_sword": {ID: "rusty_sword", EquipSlot: SlotWeapon, RequiredLevel: 1, MaxStack: 1, Starter: true},
-	"cloth_vest":  {ID: "cloth_vest", EquipSlot: SlotChest, RequiredLevel: 1, MaxStack: 1, Starter: true},
-	"cloth_helm":  {ID: "cloth_helm", EquipSlot: SlotHead, RequiredLevel: 1, MaxStack: 1, Starter: true},
+	"rusty_sword":       {ID: "rusty_sword", RefID: "sword_shield", EquipSlot: SlotWeapon, RequiredLevel: 1, MaxStack: 1, Starter: true},
+	"sword_shield_vado": {ID: "sword_shield_vado", RefID: "sword_shield", EquipSlot: SlotWeapon, RequiredLevel: 1, MaxStack: 1},
+	"bow_vado":          {ID: "bow_vado", RefID: "bow", EquipSlot: SlotWeapon, RequiredLevel: 1, MaxStack: 1},
+	"cloth_vest":        {ID: "cloth_vest", EquipSlot: SlotChest, RequiredLevel: 1, MaxStack: 1, Starter: true, PhysicalArmor: 64, ElementalArmor: 102},
+	"cloth_helm":        {ID: "cloth_helm", EquipSlot: SlotHead, RequiredLevel: 1, MaxStack: 1, Starter: true, PhysicalArmor: 27, ElementalArmor: 44},
 	// Illegal-by-example item: known definition but level requirement beyond
 	// any slice character, used by the tests (items.md required_level<=40).
-	"royal_blade": {ID: "royal_blade", EquipSlot: SlotWeapon, RequiredLevel: 40, MaxStack: 1},
+	"royal_blade": {ID: "royal_blade", RefID: "sword_shield", EquipSlot: SlotWeapon, RequiredLevel: 40, MaxStack: 1},
 }
 
 // Item is one inventory instance (progression.md instance subset).
@@ -149,7 +166,11 @@ type CharacterState struct {
 	Quests          QuestProgress    `json:"quests"`                     // M5-4 quest section (same OCC domain)
 	HandoffSaves    []string         `json:"handoff_saves"`              // M6-1 save receipts (bounded idempotency keys)
 	HandoffReceipts []HandoffReceipt `json:"handoff_receipts,omitempty"` // M6-1A immutable save receipts (bounded, lockstep with HandoffSaves)
-	UpdatedAt       int64            `json:"updated_at"`
+	// Revision is the monotonic state version (M6-4 §E): incremented on
+	// every committed OCC mutation, used by the zone combat snapshot to
+	// reject stale snapshots. Old saves without the field start at 0.
+	Revision  int64 `json:"revision,omitempty"`
+	UpdatedAt int64 `json:"updated_at"`
 }
 
 // Runtime errors mapped to RPC error payloads.
@@ -342,8 +363,20 @@ func totalXPAtCap() int {
 	return total
 }
 
+// slotOccupied reports whether the equipment container holds an item in slot.
+func (s *CharacterState) slotOccupied(slot int) bool {
+	for _, it := range s.Items {
+		if it.Container == ContainerEquipment && it.Slot == slot {
+			return true
+		}
+	}
+	return false
+}
+
 // Equip moves the bag item uid into its equipment slot with the ordered
 // validation of progression.md §4 (illegal -> level -> slot -> already).
+// Weapons fill the primary weapon slot first and the alternate slot second;
+// armor pieces require their own slot to be free.
 func (s *CharacterState) Equip(uid int64) error {
 	idx := -1
 	for i, it := range s.Items {
@@ -368,8 +401,21 @@ func (s *CharacterState) Equip(uid int64) error {
 	if def.RequiredLevel > s.Level {
 		return ErrCannotEquip
 	}
+	slot := def.EquipSlot
+	if def.EquipSlot == SlotWeapon {
+		switch {
+		case !s.slotOccupied(SlotWeapon):
+			slot = SlotWeapon
+		case !s.slotOccupied(SlotWeaponAlt):
+			slot = SlotWeaponAlt
+		default:
+			return ErrCannotEquip
+		}
+	} else if s.slotOccupied(slot) {
+		return ErrCannotEquip
+	}
 	s.Items[idx].Container = ContainerEquipment
-	s.Items[idx].Slot = def.EquipSlot
+	s.Items[idx].Slot = slot
 	return nil
 }
 

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/tangfire/eldmark-online/go-zone-server/internal/auth"
+	"github.com/tangfire/eldmark-online/go-zone-server/internal/combatsnap"
 	"github.com/tangfire/eldmark-online/go-zone-server/internal/control"
 	"github.com/tangfire/eldmark-online/go-zone-server/internal/game"
 	"github.com/tangfire/eldmark-online/go-zone-server/internal/reward"
@@ -71,6 +72,8 @@ func main() {
 			"Nakama HTTP base for combat reward settlement, e.g. 127.0.0.1:8450 (empty = off)")
 		nakamaServerKey = flag.String("nakama-server-key", nakamaKeyFromEnv(),
 			"Nakama server key for the settle service session")
+		statsRefresh = flag.Duration("stats-refresh", 2*time.Second,
+			"periodic authoritative combat snapshot refresh for online players (needs -nakama-addr; 0 = fetch on join only)")
 		heartbeat = flag.Duration("heartbeat", 2*time.Second,
 			"zone_heartbeat interval toward the Nakama registry (0 = off; needs -nakama-addr)")
 		publicHost = flag.String("public-host", "",
@@ -196,6 +199,45 @@ func main() {
 		})
 		log.Info("combat reward settlement enabled", "nakama", *nakamaAddr)
 		defer settler.Stop()
+	}
+	// M6-4 §E: authoritative combat snapshot fetch (HTTP + token on its own
+	// bounded worker, never in Step). Join enqueues a fetch; the optional
+	// periodic refresh picks up level-ups and legal equipment changes.
+	if *nakamaAddr != "" {
+		fetcher := combatsnap.NewFetcher("http://"+*nakamaAddr, *nakamaServerKey, []byte(*ticketKey), log)
+		fetcher.Every = *statsRefresh
+		fetcher.Targets = func() []combatsnap.Target {
+			gameTargets := adapter.CombatSnapshotTargets()
+			out := make([]combatsnap.Target, 0, len(gameTargets))
+			for _, t := range gameTargets {
+				out = append(out, combatsnap.Target{
+					NetID: t.NetID, UserID: t.UserID,
+					CharacterID: t.CharacterID, CharRef: t.CharRef,
+				})
+			}
+			return out
+		}
+		fetcher.OnSnapshot = func(t combatsnap.Target, snap combatsnap.Snapshot) {
+			adapter.QueueCombatSnapshot(t.NetID, game.CombatSnapshot{
+				UserID: snap.UserID, CharacterID: snap.CharacterID, CharRef: snap.CharRef,
+				Version: snap.Revision, PrimaryWeapon: snap.PrimaryWeapon, AltWeapon: snap.AltWeapon,
+				Stats: game.CombatStats{
+					PhysicalArmor: snap.Stats.PhysicalArmor, ElementalArmor: snap.Stats.ElementalArmor,
+					Resistances: snap.Stats.Resistances, DamageScale: snap.Stats.DamageScale,
+					Level: snap.Stats.Level,
+				},
+			})
+		}
+		adapter.SetCombatSnapshotHook(func(t game.CombatSnapshotTarget) {
+			fetcher.Request(combatsnap.Target{
+				NetID: t.NetID, UserID: t.UserID,
+				CharacterID: t.CharacterID, CharRef: t.CharRef,
+			})
+		})
+		fetcher.Start()
+		defer fetcher.Stop()
+		log.Info("authoritative combat snapshot fetch enabled", "nakama", *nakamaAddr,
+			"refresh", statsRefresh.String())
 	}
 
 	actor := zone.NewActor(zone.Config{

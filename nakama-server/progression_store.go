@@ -177,6 +177,9 @@ func mutateCharacter(ctx context.Context, io storageIO, userID, characterID stri
 			}
 		}
 		st.Normalize()
+		// Monotonic state revision (M6-4 §E): every committed mutation
+		// advances the version the zone combat snapshot carries.
+		st.Revision++
 		body, err := json.Marshal(st)
 		if err != nil {
 			return nil, errMarshal
