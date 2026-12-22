@@ -78,6 +78,58 @@ func circleRunner(id uint16, cx, cz, r, theta0, omega float64, tick uint32) Inpu
 	return Input{Tick: tick, MoveY: 127, Yaw: quantizeYaw(yaw)}
 }
 
+// archerScript drives bow players: each aims at the boss/nearest NPC and
+// fires quick arrows plus periodic volleys and slowing shots (statuses).
+func archerScript(players []*Entity, others []*Entity) func(w *World, tick uint32) map[uint16]Input {
+	return func(w *World, tick uint32) map[uint16]Input {
+		in := map[uint16]Input{}
+		for _, p := range players {
+			if p.Dead || p.Combat == nil {
+				continue
+			}
+			var target *Entity
+			best := math.Inf(1)
+			for _, id := range w.order {
+				e := w.entities[id]
+				if e.Type != EntityNpc || e.Dead {
+					continue
+				}
+				if e.Name == "Ford Captain" || e.Name == "Garrison Captain" {
+					target = e
+					break
+				}
+				if d := horizontalDist(e.Char.Pos, p.Char.Pos); d < best {
+					best = d
+					target = e
+				}
+			}
+			if target == nil {
+				continue
+			}
+			yaw, pitch := AimLookFor(p.Char.Pos, target.Char.Pos.Add(Vec3{0, 0.9, 0}), false)
+			var btn uint16
+			if tick%36 == uint32(p.NetID)%36 {
+				btn |= btnPrimary
+			}
+			if tick%180 == uint32(20+p.NetID)%180 {
+				btn |= btnAbility1 // bow_volley
+			}
+			if tick%180 == uint32(90+p.NetID)%180 {
+				btn |= btnAbility2 // bow_slowing_shot
+			}
+			var mv int8
+			if d := horizontalDist(p.Char.Pos, target.Char.Pos); d > 9 {
+				mv = 60
+			}
+			in[p.NetID] = Input{Tick: tick, MoveY: mv, Yaw: quantizeYaw(yaw), Pitch: pitchQ(pitch), Buttons: btn}
+		}
+		for _, p := range others {
+			_ = p
+		}
+		return in
+	}
+}
+
 func perfScenarioDefs() []struct {
 	name  string
 	ticks int
@@ -195,6 +247,40 @@ func perfScenarioDefs() []struct {
 				}
 				return func(w *World, tick uint32) map[uint16]Input {
 					return scriptedPartyInputs(w, players, tick)
+				}
+			},
+		},
+		{
+			name: "bow_volley_status_2p_2npc", ticks: 3000, arena: courtyard,
+			setup: func(w *World) func(w *World, tick uint32) map[uint16]Input {
+				def := HollowGuard()
+				def.MaxHealth = 100000
+				w.SpawnNpc("Hollow Guard", def, Vec3{X: 0, Z: -8}, 0, 0)
+				w.SpawnNpc("Hollow Guard", def, Vec3{X: 3, Z: -7}, 0, 0)
+				a := highHealth(w.SpawnPlayer("B1", SideVardheim, Vec3{X: -1, Z: -1}, 0, 0))
+				b := highHealth(w.SpawnPlayer("B2", SideVardheim, Vec3{X: 1, Z: -1}, 0, 0))
+				a.Combat.SetWeapon(BowWeapon())
+				b.Combat.SetWeapon(BowWeapon())
+				script := archerScript([]*Entity{a, b}, nil)
+				return func(w *World, tick uint32) map[uint16]Input { return script(w, tick) }
+			},
+		},
+		{
+			name: "party_boss_sword_bow_2p", ticks: 3000, arena: courtyard,
+			setup: func(w *World) func(w *World, tick uint32) map[uint16]Input {
+				def := FordCaptain()
+				def.MaxHealth = 100000
+				w.SpawnNpc("Ford Captain", def, Vec3{}, 0, 0)
+				sword := highHealth(w.SpawnPlayer("S", SideVardheim, Vec3{X: -0.8, Z: -2.5}, math.Pi, 0))
+				bow := highHealth(w.SpawnPlayer("B", SideVardheim, Vec3{X: 0.8, Z: -3.5}, math.Pi, 0))
+				bow.Combat.SetWeapon(BowWeapon())
+				archer := archerScript([]*Entity{bow}, nil)
+				return func(w *World, tick uint32) map[uint16]Input {
+					in := scriptedPartyInputs(w, []*Entity{sword}, tick)
+					for id, v := range archer(w, tick) {
+						in[id] = v
+					}
+					return in
 				}
 			},
 		},
