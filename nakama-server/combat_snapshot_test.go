@@ -128,8 +128,8 @@ func TestCombatSnapshotFromSaveEquipmentAndVersion(t *testing.T) {
 
 	// Acquire and equip bow_vado: fills the alternate weapon slot (7).
 	_, err = mutateCharacter(ctx, store, "u-e", "c-e", false, func(s *CharacterState) error {
-		s.Items = append(s.Items, Item{UID: 4, DefID: "bow_vado", Count: 1, Container: ContainerBag, Slot: -1})
-		return s.Equip(4)
+		s.Items = append(s.Items, Item{UID: 6, DefID: "bow_vado", Count: 1, Container: ContainerBag, Slot: -1})
+		return s.Equip(6)
 	})
 	if err != nil {
 		t.Fatalf("add/equip bow: %v", err)
@@ -159,8 +159,8 @@ func TestCombatSnapshotFromSaveEquipmentAndVersion(t *testing.T) {
 
 	// A third weapon does not fit the two weapon slots.
 	_, err = mutateCharacter(ctx, store, "u-e", "c-e", false, func(s *CharacterState) error {
-		s.Items = append(s.Items, Item{UID: 5, DefID: "sword_shield_vado", Count: 1, Container: ContainerBag, Slot: -1})
-		return s.Equip(5)
+		s.Items = append(s.Items, Item{UID: 7, DefID: "sword_shield_vado", Count: 1, Container: ContainerBag, Slot: -1})
+		return s.Equip(7)
 	})
 	if !errors.Is(err, ErrCannotEquip) {
 		t.Fatalf("third weapon = %v, want ErrCannotEquip", err)
@@ -168,8 +168,8 @@ func TestCombatSnapshotFromSaveEquipmentAndVersion(t *testing.T) {
 
 	// Level gate: royal_blade needs level 40.
 	_, err = mutateCharacter(ctx, store, "u-e", "c-e", false, func(s *CharacterState) error {
-		s.Items = append(s.Items, Item{UID: 6, DefID: "royal_blade", Count: 1, Container: ContainerBag, Slot: -1})
-		return s.Equip(6)
+		s.Items = append(s.Items, Item{UID: 8, DefID: "royal_blade", Count: 1, Container: ContainerBag, Slot: -1})
+		return s.Equip(8)
 	})
 	if !errors.Is(err, ErrCannotEquip) {
 		t.Fatalf("royal_blade at level 1 = %v, want ErrCannotEquip", err)

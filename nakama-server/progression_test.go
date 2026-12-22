@@ -234,9 +234,9 @@ func TestEquipValidation(t *testing.T) {
 	if err := st.Equip(9999); !errors.Is(err, ErrItemNotFound) {
 		t.Fatalf("unknown uid: %v", err)
 	}
-	// Unknown uid (the starter bag holds uid1..3 only).
-	if err := st.Equip(4); !errors.Is(err, ErrItemNotFound) {
-		t.Fatalf("uid4: %v", err)
+	// uid 4 is the starter potion stack: a consumable has no equipment slot.
+	if err := st.Equip(4); !errors.Is(err, ErrIllegalItem) {
+		t.Fatalf("uid4 consumable equip: %v", err)
 	}
 	st.Items = append(st.Items, Item{UID: 9, DefID: "royal_blade", Count: 1, Container: ContainerBag, Slot: -1})
 	if err := st.Equip(9); !errors.Is(err, ErrCannotEquip) {

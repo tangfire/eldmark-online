@@ -8,8 +8,9 @@ type CombatSnapshot struct {
 	CharacterID   string
 	CharRef       string
 	Version       int64
-	PrimaryWeapon int // Godot CombatCatalog weapon id; 0 = keep the default
-	AltWeapon     int // alternate weapon slot; 0 = none
+	PrimaryWeapon int    // Godot CombatCatalog weapon id; 0 = keep the default
+	AltWeapon     int    // alternate weapon slot; 0 = none
+	Consumables   [2]int // authoritative potion_health / potion_stamina counts
 	Stats         CombatStats
 }
 
@@ -42,6 +43,19 @@ func (w *World) ApplyCombatSnapshot(netID uint16, snap CombatSnapshot) bool {
 	e.Stats.Version = snap.Version
 	if e.Stats.Level <= 0 {
 		e.Stats.Level = 1
+	}
+	if e.Combat != nil {
+		set := func(slot, n int) {
+			if n < 0 {
+				n = 0
+			}
+			if n > 15 {
+				n = 15
+			}
+			e.Combat.setCharges(slot, n)
+		}
+		set(0, snap.Consumables[0])
+		set(1, snap.Consumables[1])
 	}
 	if snap.PrimaryWeapon != 0 {
 		if primary := WeaponByCatalogID(uint16(snap.PrimaryWeapon)); primary != nil {

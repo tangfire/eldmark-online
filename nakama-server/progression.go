@@ -111,24 +111,41 @@ const (
 type ItemDef struct {
 	ID             string
 	RefID          string
+	Category       int
 	EquipSlot      int
 	RequiredLevel  int
 	MaxStack       int
 	Starter        bool
+	Destroyable    bool
+	BindRule       int
+	CampRefill     int
 	PhysicalArmor  int
 	ElementalArmor int
 	Resistances    [6]int
 }
 
+// Item categories and binding rules (original item_definition.gd).
+const (
+	ItemCategoryWeapon     = 1
+	ItemCategoryArmor      = 2
+	ItemCategoryConsumable = 3
+
+	BindRuleNone     = 0
+	BindRuleOnEquip  = 1
+	BindRuleOnPickup = 2
+)
+
 var itemDefs = map[string]ItemDef{
-	"rusty_sword":       {ID: "rusty_sword", RefID: "sword_shield", EquipSlot: SlotWeapon, RequiredLevel: 1, MaxStack: 1, Starter: true},
-	"sword_shield_vado": {ID: "sword_shield_vado", RefID: "sword_shield", EquipSlot: SlotWeapon, RequiredLevel: 1, MaxStack: 1},
-	"bow_vado":          {ID: "bow_vado", RefID: "bow", EquipSlot: SlotWeapon, RequiredLevel: 1, MaxStack: 1},
-	"cloth_vest":        {ID: "cloth_vest", EquipSlot: SlotChest, RequiredLevel: 1, MaxStack: 1, Starter: true, PhysicalArmor: 64, ElementalArmor: 102},
-	"cloth_helm":        {ID: "cloth_helm", EquipSlot: SlotHead, RequiredLevel: 1, MaxStack: 1, Starter: true, PhysicalArmor: 27, ElementalArmor: 44},
+	"rusty_sword":       {ID: "rusty_sword", RefID: "sword_shield", Category: ItemCategoryWeapon, EquipSlot: SlotWeapon, RequiredLevel: 1, MaxStack: 1, Starter: true, BindRule: BindRuleOnPickup},
+	"sword_shield_vado": {ID: "sword_shield_vado", RefID: "sword_shield", Category: ItemCategoryWeapon, EquipSlot: SlotWeapon, RequiredLevel: 1, MaxStack: 1, BindRule: BindRuleOnPickup},
+	"bow_vado":          {ID: "bow_vado", RefID: "bow", Category: ItemCategoryWeapon, EquipSlot: SlotWeapon, RequiredLevel: 1, MaxStack: 1, BindRule: BindRuleOnPickup},
+	"cloth_vest":        {ID: "cloth_vest", Category: ItemCategoryArmor, EquipSlot: SlotChest, RequiredLevel: 1, MaxStack: 1, Starter: true, BindRule: BindRuleOnPickup, PhysicalArmor: 64, ElementalArmor: 102},
+	"cloth_helm":        {ID: "cloth_helm", Category: ItemCategoryArmor, EquipSlot: SlotHead, RequiredLevel: 1, MaxStack: 1, Starter: true, BindRule: BindRuleOnPickup, PhysicalArmor: 27, ElementalArmor: 44},
+	"potion_health":     {ID: "potion_health", RefID: "potion_health", Category: ItemCategoryConsumable, EquipSlot: SlotNone, RequiredLevel: 1, MaxStack: 15, Starter: true, Destroyable: true, BindRule: BindRuleOnPickup, CampRefill: 3},
+	"potion_stamina":    {ID: "potion_stamina", RefID: "potion_stamina", Category: ItemCategoryConsumable, EquipSlot: SlotNone, RequiredLevel: 1, MaxStack: 15, Starter: true, Destroyable: true, BindRule: BindRuleOnPickup, CampRefill: 2},
 	// Illegal-by-example item: known definition but level requirement beyond
 	// any slice character, used by the tests (items.md required_level<=40).
-	"royal_blade": {ID: "royal_blade", RefID: "sword_shield", EquipSlot: SlotWeapon, RequiredLevel: 40, MaxStack: 1},
+	"royal_blade": {ID: "royal_blade", RefID: "sword_shield", Category: ItemCategoryWeapon, EquipSlot: SlotWeapon, RequiredLevel: 40, MaxStack: 1},
 }
 
 // Item is one inventory instance (progression.md instance subset).
@@ -169,8 +186,12 @@ type CharacterState struct {
 	// Revision is the monotonic state version (M6-4 §E): incremented on
 	// every committed OCC mutation, used by the zone combat snapshot to
 	// reject stale snapshots. Old saves without the field start at 0.
-	Revision  int64 `json:"revision,omitempty"`
-	UpdatedAt int64 `json:"updated_at"`
+	Revision int64 `json:"revision,omitempty"`
+	// InventoryRequests/ConsumedEvents are bounded idempotency key lists for
+	// client inventory operations and signed zone consumptions (M6-4 §I).
+	InventoryRequests []string `json:"inventory_requests,omitempty"`
+	ConsumedEvents    []string `json:"consumed_events,omitempty"`
+	UpdatedAt         int64    `json:"updated_at"`
 }
 
 // Runtime errors mapped to RPC error payloads.
@@ -188,6 +209,10 @@ var (
 	ErrBadSignature    = errors.New("bad settle signature")
 	// Identity errors (M6-2A): explicit, never a silent overwrite of a
 	// persisted identity.
+	ErrNoRoom        = errors.New("no room in the bag")
+	ErrLocked        = errors.New("item cannot be removed")
+	ErrStaleItem     = errors.New("item stack is stale")
+	ErrBadRequest    = errors.New("invalid inventory request")
 	ErrRealmInvalid  = errors.New("realm is not open for this world")
 	ErrRealmUnset    = errors.New("realm was never chosen for this character")
 	ErrRealmConflict = errors.New("character realm differs from the request")
@@ -208,19 +233,19 @@ func NewCharacterState(userID, characterID, name string, realm int) *CharacterSt
 		BagSlots:    StarterBagSlots,
 		UpdatedAt:   time.Now().Unix(),
 	}
-	uid := int64(1)
-	for _, defID := range []string{"rusty_sword", "cloth_vest", "cloth_helm"} {
-		st.Items = append(st.Items, Item{
-			UID: uid, DefID: defID, Count: 1,
-			Container: ContainerBag, Slot: -1,
-		})
-		uid++
-	}
+	st.Items = append(st.Items,
+		Item{UID: 1, DefID: "rusty_sword", Count: 1, Container: ContainerBag, Slot: 0, Bound: true},
+		Item{UID: 2, DefID: "cloth_vest", Count: 1, Container: ContainerBag, Slot: 1, Bound: true},
+		Item{UID: 3, DefID: "cloth_helm", Count: 1, Container: ContainerBag, Slot: 2, Bound: true},
+		Item{UID: 4, DefID: "potion_health", Count: 3, Container: ContainerBag, Slot: 3, Bound: true},
+		Item{UID: 5, DefID: "potion_stamina", Count: 2, Container: ContainerBag, Slot: 4, Bound: true},
+	)
 	return st
 }
 
 // Normalize recomputes every derived field after a load or a mutation:
-// level from XP, clamp gold, re-stamp UpdatedAt (S6/S8 style checks).
+// level from XP, clamp gold, assign bag slots to legacy items, re-stamp
+// UpdatedAt (S6/S8 style checks).
 func (s *CharacterState) Normalize() {
 	s.Level = LevelForXP(s.XP)
 	if s.Gold < 0 {
@@ -232,6 +257,7 @@ func (s *CharacterState) Normalize() {
 	if s.BagSlots <= 0 {
 		s.BagSlots = StarterBagSlots
 	}
+	normalizeInventorySlots(s)
 	s.UpdatedAt = time.Now().Unix()
 }
 
@@ -416,6 +442,9 @@ func (s *CharacterState) Equip(uid int64) error {
 	}
 	s.Items[idx].Container = ContainerEquipment
 	s.Items[idx].Slot = slot
+	if def.BindRule == BindRuleOnEquip || def.BindRule == BindRuleOnPickup {
+		s.Items[idx].Bound = true
+	}
 	return nil
 }
 

@@ -270,6 +270,16 @@ type World struct {
 	projectileQuarantine map[uint16]uint32
 	projectileCounters   ProjectileCounters
 	statusCounters       StatusCounters
+
+	// Consumable confirmation (M6-4 §I): when a sink is installed the potion
+	// effect waits for Nakama's signed consume confirmation; a rejection
+	// rolls the local charge/cooldown back. Without a sink the effect is
+	// applied immediately (standalone world tests).
+	onConsumeSink    func(ConsumeEvent)
+	pendingConsumes  map[string]*pendingConsume
+	consumePre       map[uint16]consumePreState
+	consumeConfirmed int
+	consumeRejected  int
 }
 
 // NewWorld creates an empty world.
@@ -282,6 +292,8 @@ func NewWorld(arena Arena) *World {
 		npcTokens:            make(map[uint16][]npcToken),
 		nextProjectileID:     FirstProjectileID,
 		projectileQuarantine: make(map[uint16]uint32),
+		pendingConsumes:      make(map[string]*pendingConsume),
+		consumePre:           make(map[uint16]consumePreState),
 	}
 }
 
@@ -660,7 +672,25 @@ func (w *World) Step(tick uint32, inputs map[uint16]Input) {
 		if in.Buttons&btnSubstituted == 0 {
 			e.LastRealInputTick = int64(tick)
 		}
+		var pre *consumePreState
+		if w.onConsumeSink != nil && e.Combat.Action == ActionAbility && e.Combat.Ability != nil &&
+			e.Combat.Ability.ConsumableIndex >= 0 &&
+			int(tick-e.Combat.ActionTick) == e.Combat.Ability.CastTicks {
+			p := consumePreState{
+				slot: e.Combat.Ability.ConsumableIndex, stamina: e.Combat.Stamina,
+				exhausted: e.Combat.Exhausted, ready: e.Combat.ConsumableReadyTick,
+				charges: e.Combat.chargesOf(e.Combat.Ability.ConsumableIndex),
+			}
+			pre = &p
+		}
 		action := e.Combat.Step(in, e.Char.Grounded, tick, e.Char.PrevButtons)
+		if pre != nil {
+			// Defer the stamina restore/effect until Nakama confirms the
+			// consumed item; the local charge/cooldown stay reserved.
+			e.Combat.Stamina = pre.stamina
+			e.Combat.Exhausted = pre.exhausted
+			w.consumePre[id] = *pre
+		}
 		if (e.Combat.Action == ActionLight || e.Combat.Action == ActionHeavy) && e.Combat.ActionTick == tick {
 			w.attacksStarted.Add(1)
 		}

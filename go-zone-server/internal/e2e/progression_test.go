@@ -327,8 +327,8 @@ func TestProgressionSettle(t *testing.T) {
 		t.Fatalf("fresh profile wrong: %v", prof)
 	}
 	items := prof["items"].([]any)
-	if len(items) != 3 {
-		t.Fatalf("starter items = %d, want3", len(items))
+	if len(items) != 5 {
+		t.Fatalf("starter items = %d, want5 (sword, vest, helm, health x3, stamina x2)", len(items))
 	}
 
 	//2. Quest intents: accept the closed-loop quest; the chained fort quest

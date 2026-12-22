@@ -102,6 +102,16 @@ func InitModule(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runti
 	if err := initializer.RegisterRpc(rpcIdSettle, rpcSettleCombat(progIO, zoneCfg.TicketKey)); err != nil {
 		return err
 	}
+	// M6-4 §I: inventory operations, unequip and signed zone consumable use.
+	if err := initializer.RegisterRpc(rpcIdInventoryOp, rpcInventoryOp(progIO)); err != nil {
+		return err
+	}
+	if err := initializer.RegisterRpc(rpcIdUnequipItem, rpcUnequipItem(progIO)); err != nil {
+		return err
+	}
+	if err := initializer.RegisterRpc(rpcIdZoneConsume, rpcZoneConsumeItem(progIO, zoneCfg.TicketKey)); err != nil {
+		return err
+	}
 	// M6-4 §E: signed server-to-server authoritative combat snapshot for the
 	// Go Zone (level, equipment and derived combat stats).
 	if err := initializer.RegisterRpc(rpcIdCombatSnapshot, rpcCombatSnapshot(progIO, zoneCfg.TicketKey)); err != nil {

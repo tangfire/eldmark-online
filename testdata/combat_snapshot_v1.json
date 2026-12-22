@@ -33,6 +33,10 @@
       ],
       "damage_scale": 1.0,
       "level": 1
-    }
+    },
+    "consumables": [
+      0,
+      0
+    ]
   }
 }

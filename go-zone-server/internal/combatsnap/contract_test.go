@@ -41,7 +41,7 @@ func TestCombatSnapshotGoldenVector(t *testing.T) {
 	if snap.Format != Format || snap.UserID != "u_snap" || snap.CharacterID != "c_snap" ||
 		snap.CharRef != "cr_snap" || snap.Name != "Snap" || snap.Realm != 1 ||
 		snap.Level != 1 || snap.Revision != 5 || snap.UpdatedAt != 1700000000 ||
-		snap.PrimaryWeapon != 6 || snap.AltWeapon != 1 ||
+		snap.PrimaryWeapon != 6 || snap.AltWeapon != 1 || snap.Consumables != [2]int{} ||
 		snap.Stats.PhysicalArmor != 484 || snap.Stats.ElementalArmor != 493 ||
 		snap.Stats.DamageScale != 1.0 || snap.Stats.Resistances != [6]int{} {
 		t.Fatalf("golden snapshot decode = %+v", snap)

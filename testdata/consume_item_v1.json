@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "key": "m6-4-consume-v1",
+  "request": {
+    "event_id": "consume:vado#1:cr_x:42:0",
+    "user_id": "u_c",
+    "character_id": "c_c",
+    "item_def_id": "potion_health",
+    "count": 1,
+    "sig": "FaPDFVL0VQ_GKPzscc5KkUfT1m0hNWZTn7eoU96Zhug"
+  }
+}

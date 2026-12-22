@@ -50,19 +50,23 @@ type CombatStatsSnapshot struct {
 // CombatSnapshot is the full zone-facing snapshot: identity, level/XP,
 // state revision, equipped weapons (catalog ids, 0 = none) and stats.
 type CombatSnapshot struct {
-	Format        int                 `json:"format"`
-	UserID        string              `json:"user_id"`
-	CharacterID   string              `json:"character_id"`
-	CharRef       string              `json:"char_ref"`
-	Name          string              `json:"name"`
-	Realm         int                 `json:"realm"`
-	Level         int                 `json:"level"`
-	XPTotal       int64               `json:"xp_total"`
-	Revision      int64               `json:"revision"`
-	UpdatedAt     int64               `json:"updated_at"`
-	PrimaryWeapon int                 `json:"primary_weapon"`
-	AltWeapon     int                 `json:"alt_weapon"`
-	Stats         CombatStatsSnapshot `json:"stats"`
+	Format        int    `json:"format"`
+	UserID        string `json:"user_id"`
+	CharacterID   string `json:"character_id"`
+	CharRef       string `json:"char_ref"`
+	Name          string `json:"name"`
+	Realm         int    `json:"realm"`
+	Level         int    `json:"level"`
+	XPTotal       int64  `json:"xp_total"`
+	Revision      int64  `json:"revision"`
+	UpdatedAt     int64  `json:"updated_at"`
+	PrimaryWeapon int    `json:"primary_weapon"`
+	AltWeapon     int    `json:"alt_weapon"`
+	// Consumables are the authoritative counts of the two consumable slots
+	// (index 0 potion_health, index 1 potion_stamina), capped to the 4-bit
+	// charge count the combat state can carry (15).
+	Consumables [2]int              `json:"consumables"`
+	Stats       CombatStatsSnapshot `json:"stats"`
 }
 
 // ComputeCombatSnapshot derives the combat snapshot from the persisted
@@ -89,7 +93,14 @@ func ComputeCombatSnapshot(st *CharacterState) CombatSnapshot {
 			Level:          level,
 		},
 	}
+	var consumables [2]int
 	for _, it := range st.Items {
+		switch it.DefID {
+		case "potion_health":
+			consumables[0] += it.Count
+		case "potion_stamina":
+			consumables[1] += it.Count
+		}
 		if it.Container != ContainerEquipment {
 			continue
 		}
@@ -119,6 +130,12 @@ func ComputeCombatSnapshot(st *CharacterState) CombatSnapshot {
 			snap.Stats.Resistances[i] += def.Resistances[i]
 		}
 	}
+	for i := 0; i < 2; i++ {
+		if consumables[i] > 15 {
+			consumables[i] = 15
+		}
+	}
+	snap.Consumables = consumables
 	return snap
 }
 

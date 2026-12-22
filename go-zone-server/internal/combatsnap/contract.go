@@ -25,6 +25,8 @@ import (
 const (
 	// RPCID is the Nakama RPC the zone calls.
 	RPCID = "zone_combat_snapshot"
+	// ConsumeRPCID is the signed consumable consumption RPC.
+	ConsumeRPCID = "zone_consume_item"
 	// Format is the snapshot contract version understood by this zone.
 	Format = 1
 )
@@ -62,6 +64,7 @@ type Snapshot struct {
 	UpdatedAt     int64  `json:"updated_at"`
 	PrimaryWeapon int    `json:"primary_weapon"`
 	AltWeapon     int    `json:"alt_weapon"`
+	Consumables   [2]int `json:"consumables"`
 	Stats         Stats  `json:"stats"`
 }
 

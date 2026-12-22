@@ -58,6 +58,16 @@ type Adapter struct {
 	// reads from its own goroutine (rebuilt in publishChatSnapshot, the
 	// adapter's only writer of world-derived views).
 	rosterTargets atomic.Pointer[[]CombatSnapshotTarget]
+	// Consumable confirmations queued by the consume worker and applied in
+	// Step (same thread-safety pattern as the combat snapshots).
+	consumeMu    sync.Mutex
+	consumeQueue []consumeConfirmation
+}
+
+type consumeConfirmation struct {
+	eventID   string
+	accepted  bool
+	duplicate bool
 }
 
 // CombatSnapshotTarget is one online player the fetcher may refresh.
@@ -106,6 +116,30 @@ func (a *Adapter) applyPendingCombatSnapshots() {
 	a.snapshotMu.Unlock()
 	for _, p := range pending {
 		a.world.ApplyCombatSnapshot(p.netID, p.snap)
+	}
+}
+
+// QueueConsumeResult enqueues a Nakama consumption answer for the next Step;
+// safe to call from the consumer worker, never blocks.
+func (a *Adapter) QueueConsumeResult(eventID string, accepted, duplicate bool) {
+	a.consumeMu.Lock()
+	if len(a.consumeQueue) < maxPendingSnapshots {
+		a.consumeQueue = append(a.consumeQueue, consumeConfirmation{eventID, accepted, duplicate})
+	}
+	a.consumeMu.Unlock()
+}
+
+func (a *Adapter) applyPendingConsumeResults(tick uint32) {
+	a.consumeMu.Lock()
+	if len(a.consumeQueue) == 0 {
+		a.consumeMu.Unlock()
+		return
+	}
+	q := a.consumeQueue
+	a.consumeQueue = nil
+	a.consumeMu.Unlock()
+	for _, c := range q {
+		a.world.ConfirmConsume(c.eventID, c.accepted, c.duplicate, tick)
 	}
 }
 
@@ -251,6 +285,7 @@ func (a *Adapter) Leave(entity zone.EntityID, reason uint8) {
 func (a *Adapter) Step(tick uint32, inputs map[zone.EntityID]protocol.Input, rewind map[zone.EntityID]zone.RewindParams) {
 	start := monotonicNanos()
 	a.applyPendingCombatSnapshots()
+	a.applyPendingConsumeResults(tick)
 	converted := make(map[uint16]Input, len(inputs))
 	for id, in := range inputs {
 		converted[uint16(id)] = FromProtocol(in)

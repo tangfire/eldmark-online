@@ -221,6 +221,7 @@ func main() {
 			adapter.QueueCombatSnapshot(t.NetID, game.CombatSnapshot{
 				UserID: snap.UserID, CharacterID: snap.CharacterID, CharRef: snap.CharRef,
 				Version: snap.Revision, PrimaryWeapon: snap.PrimaryWeapon, AltWeapon: snap.AltWeapon,
+				Consumables: snap.Consumables,
 				Stats: game.CombatStats{
 					PhysicalArmor: snap.Stats.PhysicalArmor, ElementalArmor: snap.Stats.ElementalArmor,
 					Resistances: snap.Stats.Resistances, DamageScale: snap.Stats.DamageScale,
@@ -234,6 +235,18 @@ func main() {
 				CharacterID: t.CharacterID, CharRef: t.CharRef,
 			})
 		})
+		consumer := combatsnap.NewConsumer("http://"+*nakamaAddr, *nakamaServerKey, []byte(*ticketKey), log)
+		consumer.OnResult = func(res combatsnap.ConsumeResult) {
+			adapter.QueueConsumeResult(res.EventID, res.Accepted, res.Duplicate)
+		}
+		world.SetConsumeSink(func(ev game.ConsumeEvent) {
+			consumer.Request(combatsnap.ConsumeRequest{
+				EventID: ev.EventID, UserID: ev.UserID, CharacterID: ev.CharacterID,
+				ItemDefID: ev.ItemDefID, Count: 1,
+			})
+		})
+		consumer.Start()
+		defer consumer.Stop()
 		fetcher.Start()
 		defer fetcher.Stop()
 		log.Info("authoritative combat snapshot fetch enabled", "nakama", *nakamaAddr,
