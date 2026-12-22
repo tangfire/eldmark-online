@@ -491,16 +491,21 @@ func (w *World) tryHitGate(attacker *Entity, atk *AttackDef, tick uint32, origin
 			continue
 		}
 		attacker.Combat.HitTargets[site.NetID] = true
-		raw := computeDamage(atk.BaseDamage)
+		charge := 0
+		if attacker.Combat.Action == ActionHeavy && attacker.Combat.Attack == atk {
+			charge = attacker.Combat.ChargeTicks
+		}
+		raw := ComputeDamageFormula(atk.BaseDamage, charge, atk.ChargeMinTicks, atk.ChargeMaxTicks,
+			atk.ChargeDamageScale, false, false, 0, 0, 0).Damage
 		dmg := int(math.Round(float64(raw) * StructureDamageMultiplier(atk.DamageType)))
-		if dmg < 1 {
+		if raw > 0 && dmg < 1 {
 			dmg = 1
 		}
 		w.hitsResolved.Add(1)
 		w.emit(EventBody{
 			Tick: tick, Kind: protocol.EventHit,
 			Attacker: attacker.NetID, Target: site.NetID,
-			Amount: uint16(dmg), DamageType: atk.DamageType, AttackID: attacker.Combat.AttackID,
+			Amount: uint16(dmg), DamageType: atk.DamageType, AttackID: uint32(atk.ID),
 		})
 		if w.score != nil {
 			w.score.AddGateDamage(attacker.NetID, dmg)

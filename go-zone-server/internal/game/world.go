@@ -76,6 +76,8 @@ type Entity struct {
 	MaxHealth   int
 	Dead        bool
 	RespawnTick uint32
+	// DeathTick is the tick the entity died (corpse clock, M6-3C §E); 0 = alive.
+	DeathTick uint32
 	// LastRealInputTick is when this entity last produced an input without
 	// the substituted bit (presence in the capture circle, section 1.2).
 	LastRealInputTick int64
@@ -489,7 +491,7 @@ func (w *World) Step(tick uint32, inputs map[uint16]Input) {
 			e.LastRealInputTick = int64(tick)
 		}
 		action := e.Combat.Step(in, e.Char.Grounded, tick, e.Char.PrevButtons)
-		if e.Combat.Action == ActionLight && e.Combat.ActionTick == tick {
+		if (e.Combat.Action == ActionLight || e.Combat.Action == ActionHeavy) && e.Combat.ActionTick == tick {
 			w.attacksStarted.Add(1)
 		}
 		// One shared simulation path for players and NPCs: the realm feeds
@@ -542,17 +544,18 @@ func (w *World) debugPlayerInput(tick uint32, id uint16, e *Entity, inputs map[u
 		int(e.Combat.Action), e.Combat.ActionTick, e.Combat.PendingLink)
 }
 
-// resolveHits ports the active-window hit test of CombatResolver (simplified:
-// no line-of-sight world geometry in the flat arena, no block/parry/dodge).
+// resolveHits ports the active-window hit test of CombatResolver (M6-3C
+// §C): LIGHT and HEAVY attacks share the rewind budget, the sector shape and
+// the melee line of sight; the defense (parry/block) and the damage formula
+// are applied in applyHitAt. Structures (gates) are tested after the bodies.
 func (w *World) resolveHits(tick uint32) {
 	for _, id := range w.order {
 		attacker := w.entities[id]
-		if attacker.Dead || attacker.Combat.Action != ActionLight {
+		if attacker.Dead {
 			continue
 		}
-		atk := attacker.Combat.Attack
-		rel := int(tick - attacker.Combat.ActionTick)
-		if rel < atk.ActiveFrom() || rel >= atk.ActiveTo() {
+		atk := attacker.Combat.ActiveAttackAt(tick)
+		if atk == nil {
 			continue
 		}
 
@@ -590,17 +593,35 @@ func (w *World) resolveHits(tick uint32) {
 			if target.Dead || attacker.Combat.HitTargets[tid] {
 				continue
 			}
-			tPos, _ := w.stateAt(tid, viewTick)
+			tPos, tYaw := w.stateAt(tid, viewTick)
 			if !SectorHitsCapsule(attPos, attYaw, atk.Shape, tPos) {
 				continue
 			}
+			// hit_shapes.has_line_of_sight: static geometry and the closed
+			// gate cut melee hits (wall occlusion; cross-floor already fails
+			// the shape's height window).
+			if !w.meleeLineOfSight(attPos, tPos) {
+				continue
+			}
 			attacker.Combat.HitTargets[tid] = true
-			w.applyHit(attacker, target, atk, tick)
+			w.applyHitAt(attacker, target, atk, tick, attPos, tPos, tYaw)
 		}
 		// The gate is a static target (no rewind, no crits, no defense);
 		// the swing already spent its window on the bodies above.
 		w.tryHitGate(attacker, atk, tick, attPos, attYaw)
 	}
+}
+
+// meleeLineOfSight is HitShapes.has_line_of_sight: the ray goes from the
+// attacker's feet + 1.4 m to the victim's feet + 0.9 m and only static
+// geometry and the closed gate stop it.
+func (w *World) meleeLineOfSight(fromFeet, toFeet Vec3) bool {
+	if w.Arena.Geometry == nil {
+		return true
+	}
+	return !w.Arena.Geometry.SegmentBlocked(
+		fromFeet.Add(Vec3{0, MeleeSightFromHeight, 0}),
+		toFeet.Add(Vec3{0, MeleeSightToHeight, 0}), w.gateBlocker())
 }
 
 // stateAt returns the historical (or current) position/yaw of an entity.
@@ -627,7 +648,20 @@ func computeDamage(base int) int {
 	return d
 }
 
+// applyHit is the direct hit entry (unit tests and scripted damage): the
+// current positions and yaw are the hit samples.
 func (w *World) applyHit(attacker, target *Entity, atk *AttackDef, tick uint32) {
+	w.applyHitAt(attacker, target, atk, tick, attacker.Char.Pos, target.Char.Pos, target.Char.Yaw)
+}
+
+// applyHitAt resolves one hit with the original defense precedence
+// (combat_resolver._defense / combat_director._apply_impact, M6-3C §C):
+// immune return → unblockable → parry (block window, frontal cone) → block
+// (frontal cone, physical only) → damage formula (charge, backstab crit,
+// mitigation, block stamina, guard break) → controls (stagger + knockback,
+// stun on guard break) → death.
+func (w *World) applyHitAt(attacker, target *Entity, atk *AttackDef, tick uint32,
+	attackerPos, targetPos Vec3, targetYaw float64) {
 	// slice: an NPC on its way home after the leash is immune (upstream
 	// protected_until = tick + 3600 set when RETURN begins).
 	if target.Npc != nil && target.Npc.State == NpcReturn {
@@ -638,54 +672,140 @@ func (w *World) applyHit(attacker, target *Entity, atk *AttackDef, tick uint32) 
 	if !CanDamage(attacker.Side, target.Side) {
 		return
 	}
-	damage := computeDamage(atk.BaseDamage)
+	charge := 0
+	if attacker.Combat.Action == ActionHeavy && attacker.Combat.Attack == atk {
+		charge = attacker.Combat.ChargeTicks
+	}
+	weapon := target.Combat.weapon()
+	blocked := false
+	if weapon != nil && !atk.Unblockable {
+		inFront := InFront(targetPos, targetYaw, attackerPos, weapon.BlockAngleDeg)
+		// Parry: only the real block edge inside the window, from the front.
+		if target.Combat.ParryWindowAt(tick) && inFront {
+			if !attacker.Dead {
+				attacker.Combat.ImposeStagger(tick, tick+uint32(CombatParryStaggerTicks), Vec3{})
+			}
+			w.emit(EventBody{
+				Tick: tick, Kind: protocol.EventHit,
+				Attacker: attacker.NetID, Target: target.NetID,
+				Amount: 0, DamageType: atk.DamageType, HitFlags: HitFlagParried,
+				AttackID: uint32(atk.ID),
+			})
+			return
+		}
+		// Block: the shield only stops physical damage, within its cone.
+		if target.Combat.Action == ActionBlock && inFront && IsPhysicalDamage(atk.DamageType) {
+			blocked = true
+		}
+	}
+	// slice: the backstab critical (DamageFormula.is_backstab) is ported in
+	// IsBackstab/ComputeDamageFormula and covered by tests, but the slice
+	// does not apply it to live hits yet: M6-3C §B keeps the existing player
+	// weapon balance (light hit 90 unchanged).
+	critical := false
+	mitigation, staminaPerDamage := 0.0, 0.0
+	if blocked {
+		mitigation = weapon.BlockMitigation
+		staminaPerDamage = weapon.BlockStaminaPerDamage
+	}
+	result := ComputeDamageFormula(atk.BaseDamage, charge, atk.ChargeMinTicks, atk.ChargeMaxTicks,
+		atk.ChargeDamageScale, critical, blocked, mitigation, staminaPerDamage, target.Combat.Stamina)
 	w.hitsResolved.Add(1)
 	target.LastDamagedTick = tick
+
+	// Combatant.take_damage: the immortal dummy keeps 1 HP; everybody else
+	// takes the hit (the slice keeps the M5 raw subtraction, so overkill can
+	// leave Health negative). The applied amount (event, ledger, contribution)
+	// is capped by the health the target had.
+	floor := 0
+	if target.Type == EntityDummy {
+		floor = 1
+	}
+	healthBefore := target.Health
+	applied := healthBefore - floor
+	if applied < 0 {
+		applied = 0
+	}
+	if applied > result.Damage {
+		applied = result.Damage
+	}
+	target.Health -= result.Damage
+	if target.Type == EntityDummy && target.Health < floor {
+		target.Health = floor
+	}
+	lethal := target.Type != EntityDummy && target.Health <= 0 && !target.Dead
+
+	flags := uint8(0)
+	if critical {
+		flags |= HitFlagCritical
+	}
+	if blocked {
+		flags |= HitFlagBlocked
+		if result.StaminaCost > 0 {
+			target.Combat.drainStamina(result.StaminaCost, tick)
+		}
+		if result.GuardBreak {
+			flags |= HitFlagGuardBreak
+			if !lethal {
+				target.Combat.ImposeStun(tick, tick+uint32(CombatGuardBreakStunTicks))
+			}
+		}
+	} else if !lethal && atk.StaggerTicks > 0 && !target.Combat.HyperArmorAt(tick) {
+		// _apply_hit_controls: stagger and radial push away from the attacker.
+		knock := Vec3{}
+		dx, dz := targetPos.X-attackerPos.X, targetPos.Z-attackerPos.Z
+		if d := math.Hypot(dx, dz); d > 0.0001 && atk.KnockbackSpeed > 0 {
+			knock = Vec3{X: dx / d * atk.KnockbackSpeed, Z: dz / d * atk.KnockbackSpeed}
+		}
+		target.Combat.ImposeStagger(tick, tick+uint32(atk.StaggerTicks), knock)
+	}
+	if lethal {
+		flags |= HitFlagLethal
+	}
+	// The dummy announces the full formula damage (the DPS meter counts it in
+	// full); everybody else the applied damage.
+	amount := applied
+	if target.Type == EntityDummy {
+		amount = result.Damage
+	}
+
 	if target.DamageFrom == nil {
 		target.DamageFrom = make(map[uint16]uint32)
 	}
-	target.DamageFrom[attacker.NetID] += uint32(damage)
+	target.DamageFrom[attacker.NetID] += uint32(applied)
 	if target.Npc != nil {
-		target.Npc.NoteDamage(attacker.NetID, uint32(damage),
+		target.Npc.NoteDamage(attacker.NetID, uint32(applied),
 			horizontalDist(target.Char.Pos, attacker.Char.Pos))
 		// Contribution ledger (M6-2C.1b, npcs.md §4.4): every point of
 		// damage against this NPC life, attributed by CharRef (players
 		// without a CharRef — tests, fakes — are unattributable and are
 		// skipped by the ledger).
-		w.recordContributionDamage(tick, target.NetID, attacker.CharRef, uint32(damage))
-	}
-
-	if target.Type == EntityDummy {
-		// Immortal training dummy: health never drops below 1, full heal after 5 s.
-		target.Health -= damage
-		if target.Health < 1 {
-			target.Health = 1
-		}
-	} else {
-		target.Health -= damage
+		w.recordContributionDamage(tick, target.NetID, attacker.CharRef, uint32(applied))
 	}
 	w.emit(EventBody{
 		Tick: tick, Kind: protocol.EventHit,
 		Attacker: attacker.NetID, Target: target.NetID,
-		Amount: uint16(damage), DamageType: atk.DamageType, AttackID: attacker.Combat.AttackID,
+		Amount: uint16(amount), DamageType: atk.DamageType, HitFlags: flags,
+		AttackID: uint32(atk.ID),
 	})
 	// A hit on a registered defender marks the fort under attack
 	// (fortress_controller._on_defender_hit).
 	w.noteDefenderHit(target, attacker, tick)
 
-	if target.Type != EntityDummy && target.Health <= 0 && !target.Dead {
+	if lethal {
 		target.Dead = true
+		target.DeathTick = tick
 		respawnDelay := RespawnDelayTicks
 		if target.Npc != nil {
 			// Spawner respawn: respawn_base_s * 60 from the definition.
 			respawnDelay = target.Npc.Def.RespawnTicks
 		}
 		target.RespawnTick = tick + uint32(respawnDelay)
-		target.Combat.Reset()
+		target.Combat.ImposeDeath(tick)
 		if target.Npc != nil {
-			// M6-3B: a dead NPC drops its navigation path; the respawn
-			// creates a fresh brain state (OnRespawn clears again).
-			target.Npc.clearPath()
+			// M6-3C §C: a dead NPC drops its navigation path, its attack plan
+			// and its tokens; OnRespawn creates a fresh life.
+			target.Npc.onDeath(tick, w)
 		}
 		w.deaths.Add(1)
 		w.emit(EventBody{Tick: tick, Kind: protocol.EventDeath, Target: target.NetID, Killer: attacker.NetID})
@@ -862,6 +982,9 @@ func (w *World) stepLifecycle(tick uint32) {
 				e.Char.CoyoteTicks = 0
 				e.Char.JumpBufferTicks = 0
 				e.Combat.Reset()
+				e.LastDamagedTick = 0
+				e.DeathTick = 0
+				e.DamageFrom = nil
 				// Respawn points (fortress.md section 5): with the fortress
 				// slice active a player respawns at a valid fort marker of
 				// their realm or at their camp; otherwise at the join spawn.
@@ -920,8 +1043,18 @@ func (w *World) playersAlive() []*Entity {
 	return out
 }
 
-// alertNpcGroup wakes nearby resting NPCs when one engages (group alert).
-func (w *World) alertNpcGroup(from uint16, pos Vec3, radius float64, tick uint32) {
+// alertNpcGroup wakes nearby resting/patrolling NPCs of the same group (the
+// slice's group key is the definition family: the fort's Hollow or the
+// garrison's realm defenders, M6-3C §D) when one engages. With a valid enemy
+// target it is the original receive_alert (ALERT with the target known, lose
+// radius at least SHOUT_RADIUS); without one (scripted tests) it keeps the
+// slice's target-less wake-up.
+func (w *World) alertNpcGroup(from uint16, targetID uint16, pos Vec3, radius float64, tick uint32) {
+	fromEntity := w.entities[from]
+	family := ""
+	if fromEntity != nil && fromEntity.Npc != nil {
+		family = fromEntity.Npc.Def.Family
+	}
 	for _, id := range w.order {
 		if id == from {
 			continue
@@ -933,12 +1066,19 @@ func (w *World) alertNpcGroup(from uint16, pos Vec3, radius float64, tick uint32
 			(e.Npc.State != NpcRest && e.Npc.State != NpcPatrol) {
 			continue
 		}
+		if family != "" && e.Npc.Def.Family != family {
+			continue
+		}
 		if horizontalDist(pos, e.Char.Pos) > radius {
+			continue
+		}
+		if targetID != 0 && e.Npc.receiveAlert(targetID, tick, e, w) {
 			continue
 		}
 		e.Npc.State = NpcAlert
 		e.Npc.planMoveX, e.Npc.planMoveY = 0, 0
-		e.Npc.planButtons = 0
+		e.Npc.pressButtons = 0
+		e.Npc.pressUntil = 0
 		e.Npc.wantsMove = false
 		e.Npc.reactionUntil = tick + uint32(e.Npc.randRange(
 			e.Npc.Def.ReactionMinTicks, e.Npc.Def.ReactionMaxTicks))
@@ -949,10 +1089,21 @@ func (w *World) alertNpcGroup(from uint16, pos Vec3, radius float64, tick uint32
 // target; expired claims (TTL NpcTokenTTLTicks) never count.
 func (w *World) tryClaimNpcToken(target, npc uint16, tick uint32) bool {
 	alive := make([]npcToken, 0, len(w.npcTokens[target])+1)
+	held := false
 	for _, h := range w.npcTokens[target] {
 		if tick-h.tick < NpcTokenTTLTicks {
+			if h.npc == npc {
+				// attack_tokens.try_claim: already held -> renewed, true.
+				held = true
+				alive = append(alive, npcToken{npc: npc, tick: tick})
+				continue
+			}
 			alive = append(alive, h)
 		}
+	}
+	if held {
+		w.npcTokens[target] = alive
+		return true
 	}
 	if len(alive) >= NpcMaxTokensPerTarget {
 		w.npcTokens[target] = alive
@@ -1057,10 +1208,10 @@ func (w *World) EntityRecords(exclude uint16) []protocol.EntityRecord {
 		if health < 0 {
 			health = 0
 		}
-		action := protocol.ActionNone
-		if e.Combat.Action == ActionLight {
-			action = protocol.ActionLight
-		}
+		// The remote action byte is the original ActionMachine.action_byte
+		// (action | phase<<4 | combo step<<6): the Godot remote animation
+		// layer consumes it directly (M6-3C §C).
+		action := e.Combat.ActionByteAt(w.Tick)
 		out = append(out, protocol.EntityRecord{
 			NetID:  id,
 			X:      float32(e.Char.Pos.X),

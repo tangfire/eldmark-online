@@ -114,6 +114,60 @@ func sendUntil(t *testing.T, b *bot, deadline time.Time, buttons uint16, moveY i
 	}
 }
 
+// sendTap is sendUntil with a short PRIMARY tap: only the first tapBatches
+// snapshots carry BtnPrimary (fewer than hold_to_heavy real ticks, so the
+// press stays the light attack) and the rest are neutral. Holding PRIMARY
+// longer turns it into the sword_shield heavy charge (M6-3C §C).
+func sendTap(t *testing.T, b *bot, deadline time.Time, tapBatches int, onBatch func(batchTick uint32)) {
+	t.Helper()
+	prevTick := uint32(0)
+	batch := 0
+	for time.Now().Before(deadline) {
+		b.mu.Lock()
+		var snapTick uint32
+		n := b.snapArrivals
+		if n > 0 {
+			snapTick = b.lastSnap.ServerTick
+		}
+		b.mu.Unlock()
+		if snapTick == 0 {
+			time.Sleep(5 * time.Millisecond)
+			continue
+		}
+		lead := b.inputLead
+		if lead < 1 {
+			lead = 1
+		}
+		tick := snapTick + uint32(lead)
+		var buttons uint16
+		if batch < tapBatches {
+			buttons = protocol.BtnPrimary
+		}
+		inputs := []protocol.Input{{Tick: tick, Buttons: buttons}}
+		if prevTick > 0 && prevTick < tick {
+			inputs = append([]protocol.Input{{Tick: prevTick, Buttons: buttons}}, inputs...)
+		}
+		if err := b.inputBatch(tick, inputs); err != nil {
+			return
+		}
+		if onBatch != nil {
+			onBatch(tick)
+		}
+		prevTick = tick
+		batch++
+		waitUntil := time.Now().Add(200 * time.Millisecond)
+		for time.Now().Before(waitUntil) {
+			b.mu.Lock()
+			c := b.snapArrivals
+			b.mu.Unlock()
+			if c > n {
+				break
+			}
+			time.Sleep(3 * time.Millisecond)
+		}
+	}
+}
+
 // TestFullChainJoinMoveAttackLeave is the end-to-end acceptance test: two
 // clients authenticate with signed tickets, spawn, move, one attacks the
 // training dummy for a server-decided hit, replayed/expired/wrong-zone tickets
@@ -139,9 +193,9 @@ func TestFullChainJoinMoveAttackLeave(t *testing.T) {
 		t.Fatalf("dummy missing from snapshot: %+v", snapA.Entities)
 	}
 
-	// --- Attack: hold primary while standing at the spawn, 2 m from the dummy.
+	// --- Attack: tap primary while standing at the spawn, 2 m from the dummy.
 	pressed := make(chan uint32, 1)
-	sendUntil(t, a, time.Now().Add(700*time.Millisecond), protocol.BtnPrimary, 0, func(tick uint32) {
+	sendTap(t, a, time.Now().Add(700*time.Millisecond), 3, func(tick uint32) {
 		select {
 		case pressed <- tick:
 		default:

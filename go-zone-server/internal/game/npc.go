@@ -46,6 +46,23 @@ const (
 	// swings when it can actually hit, claiming the token up to +3 m.
 	NpcAttackReach = 2.6
 
+	// M6-3C §C combat decision constants (hfsm_brain.gd).
+	NpcShoutRadius = 60.0 // SHOUT_RADIUS
+	// NpcApproachMargin: how much closer than the reach it stops when
+	// approaching with a token (APPROACH_MARGIN).
+	NpcApproachMargin = 0.5
+	// NpcCircleInnerMargin / NpcCircleOuterMargin: dead band around the
+	// circling distance (CIRCLE_INNER_MARGIN / CIRCLE_OUTER_MARGIN).
+	NpcCircleInnerMargin = 0.4
+	NpcCircleOuterMargin = 0.5
+	// NpcStrafeFlipMin/MaxTicks: interval at which a circling NPC may flip
+	// its strafe direction (STRAFE_FLIP_TICKS).
+	NpcStrafeFlipMinTicks = 120
+	NpcStrafeFlipMaxTicks = 300
+	// NpcAttackStartSlack: with a token it starts the attack within
+	// reach - 0.1 m (hfsm _think_combat).
+	NpcAttackStartSlack = 0.1
+
 	// Patrol constants (hfsm_brain.gd, M6-3A).
 	// NpcArriveDistance is ARRIVE_DISTANCE: horizontal distance at which a
 	// patrol point or the post is considered reached.
@@ -72,6 +89,16 @@ const (
 	NpcStuckCheckTicks = 90
 	NpcStuckMinMove    = 0.5
 	NpcMaxStuck        = 3
+)
+
+// The attack decided for the next turn (hfsm_brain.gd enum Attack; -1 =
+// none decided yet).
+const (
+	npcPlanNone      = -1
+	npcAttackLight   = 0
+	npcAttackHeavy   = 1
+	npcAttackSpecial = 2
+	npcAttackBlock   = 3
 )
 
 // NpcDefinition mirrors npc_definition.gd exports for one NPC type.
@@ -206,12 +233,21 @@ type NpcBrain struct {
 	nextAttackTick  uint32
 	pressUntil      uint32
 	tokenTarget     uint16
+	// Combat decision state (hfsm_brain.gd _planned/_attacks_done/
+	// _was_attacking/_strafe_sign/_strafe_flip_tick/_shouted/_reinforced).
+	planned        int
+	attacksDone    int
+	wasAttacking   bool
+	strafeSign     float64
+	strafeFlipTick uint32
+	shouted        bool
+	reinforced     bool
 
 	// Current plan, repeated every tick until the next think.
-	planMoveX   int8
-	planMoveY   int8
-	planYaw     float64
-	planButtons uint16
+	planMoveX    int8
+	planMoveY    int8
+	planYaw      float64
+	pressButtons uint16
 
 	// loseRadiusOverride implements "an attacker beyond the lose radius raises
 	// it to distance + ATTACKER_RADIUS_MARGIN" when the NPC is hit.
@@ -269,7 +305,13 @@ type NpcBrain struct {
 // state sequence").
 func newNpcBrain(def NpcDefinition, netID uint16, spawnTick uint32) *NpcBrain {
 	seed := int64(netID)<<32 ^ int64(spawnTick) ^ int64(def.MaxHealth)
-	return &NpcBrain{
+	return newNpcBrainSeeded(def, netID, spawnTick, seed)
+}
+
+// newNpcBrainSeeded builds a brain with an explicit RNG seed: the spawner's
+// deterministic seed for reinforcements (900001 + total*7919 in the original).
+func newNpcBrainSeeded(def NpcDefinition, netID uint16, spawnTick uint32, seed int64) *NpcBrain {
+	b := &NpcBrain{
 		Def:           def,
 		NetID:         netID,
 		State:         NpcRest,
@@ -280,7 +322,14 @@ func newNpcBrain(def NpcDefinition, netID uint16, spawnTick uint32) *NpcBrain {
 		routeDir:      1,
 		routeVia:      -1,
 		stuckTick:     spawnTick,
+		planned:       npcPlanNone,
+		strafeSign:    1,
 	}
+	// hfsm bind: _strafe_sign = 1 if rng.randi() % 2 == 0 else -1.
+	if b.rng.Intn(2) != 0 {
+		b.strafeSign = -1
+	}
+	return b
 }
 
 // ThinkInterval returns the current cadence: resting NPCs think slower
@@ -317,6 +366,10 @@ func (b *NpcBrain) think(tick uint32, self *Entity, w *World) {
 		b.planIdle(yaw)
 		return
 	}
+	// hfsm _think: _track_attack runs before the state dispatch. It sees the
+	// action machine state left by the previous tick: when an attack ends it
+	// releases the token and schedules the pause before the next attack.
+	b.trackAttack(tick, self, w)
 	// The plan produced by this think replaces the previous one: wantsMove
 	// reflects THIS plan (walkTo / chase / circle set it), so standing still
 	// to swing is not mistaken for a blocked mover by checkStuck or the
@@ -377,7 +430,10 @@ func (b *NpcBrain) think(tick uint32, self *Entity, w *World) {
 		}
 		b.walkTo(waypoint, pos, b.Def.PatrolSpeedScale)
 	case NpcAlert:
-		target := b.scan(self, pos, yaw, w)
+		// _think_alert: the known target (or a fresh sight) within the lose
+		// radius keeps the reaction running; a group-alerted NPC knows where
+		// the enemy is even outside its perception (receive_alert).
+		target := b.alertTarget(self, pos, w)
 		damaged := tick-self.LastDamagedTick <= NpcAggroWindowTicks && self.LastDamagedTick != 0
 		if target == nil && !damaged {
 			// Reaction aborted: nobody to fight anymore.
@@ -390,6 +446,10 @@ func (b *NpcBrain) think(tick uint32, self *Entity, w *World) {
 			// rescore finds the attacker inside the lose radius.
 			b.enterCombat(tick, pos, w)
 			break
+		}
+		if target != nil {
+			b.planYaw = yawToward(pos, target.Char.Pos)
+			b.targetID = target.NetID
 		}
 		if damaged || tick >= b.reactionUntil {
 			b.enterCombat(tick, pos, w)
@@ -439,7 +499,8 @@ func (b *NpcBrain) reactToThreat(tick uint32, self *Entity, w *World) bool {
 func (b *NpcBrain) enterState(state NpcState, tick uint32, pos Vec3) {
 	b.State = state
 	b.planMoveX, b.planMoveY = 0, 0
-	b.planButtons = 0
+	b.pressButtons = 0
+	b.pressUntil = 0
 	b.stuckCount = 0
 	b.stuckTick = tick
 	b.stuckRef = pos
@@ -736,7 +797,9 @@ func (b *NpcBrain) checkStuck(tick uint32, pos Vec3, w *World) {
 	// 300-tick window must see it (M6-3C §A; think() resets it per plan).
 }
 
-// enterCombat transitions to COMBAT and wakes the group (group alert).
+// enterCombat transitions to COMBAT and wakes the group (group alert,
+// _begin_engagement): the first attack delay is rolled and a boss shouts
+// (alerts its group up to SHOUT_RADIUS) when living companions remain.
 func (b *NpcBrain) enterCombat(tick uint32, pos Vec3, w *World) {
 	b.State = NpcCombat
 	b.resetNavProgress()
@@ -744,8 +807,25 @@ func (b *NpcBrain) enterCombat(tick uint32, pos Vec3, w *World) {
 	b.stuckTick = tick
 	b.stuckRef = pos
 	b.wantsMove = false
+	b.targetSinceTick = tick
 	b.nextAttackTick = tick + uint32(b.randRange(b.Def.FirstAttackMinTicks, b.Def.FirstAttackMaxTicks))
-	w.alertNpcGroup(b.NetID, pos, b.Def.AlertRadius, tick)
+	if w == nil {
+		return
+	}
+	if b.targetID == 0 {
+		if self := w.Entity(b.NetID); self != nil {
+			if t := b.chooseTarget(self, tick, pos, w); t != nil {
+				b.targetID = t.NetID
+			}
+		}
+	}
+	if b.Def.Shouts && !b.shouted {
+		b.shouted = true
+		if w.groupHasLivingAlly(b.NetID) {
+			w.alertNpcGroup(b.NetID, b.targetID, pos, math.Max(b.Def.AlertRadius, NpcShoutRadius), tick)
+		}
+	}
+	w.alertNpcGroup(b.NetID, b.targetID, pos, b.Def.AlertRadius, tick)
 }
 
 func (b *NpcBrain) thinkCombat(tick uint32, self *Entity, w *World) {
@@ -765,12 +845,11 @@ func (b *NpcBrain) thinkCombat(tick uint32, self *Entity, w *World) {
 		b.loseTarget(tick, self, w)
 		return
 	}
-	b.targetID = target.NetID
-	// (No unconditional targetSinceTick refresh here: it reset the
-	// LOST_TARGET_TICKS countdown every tick, so an NPC chasing a target it
-	// can no longer perceive — e.g. through the keep's walls — never gave
-	// up and froze against the geometry. The refresh above is the only one,
-	// matching the original's _target_lost_since semantics.)
+	if target.NetID != b.targetID {
+		// Target switch: the old claim is released before the new one.
+		b.releaseToken(w)
+		b.targetID = target.NetID
+	}
 
 	// Leash: too far from the post -> return (regenerated and immune).
 	if horizontalDist(pos, post) > b.Def.LeashRadius {
@@ -788,51 +867,180 @@ func (b *NpcBrain) thinkCombat(tick uint32, self *Entity, w *World) {
 
 	// Mid-attack (or still inside the press window): only aim and renew the
 	// token (hfsm: "it only aims, and renews its token").
-	if self.Combat.Action != ActionNone || tick < b.pressUntil {
+	if self.Combat.IsAttackAction() || tick < b.pressUntil {
 		b.planMoveX, b.planMoveY = 0, 0
-		b.planButtons = 0
 		if b.tokenTarget != 0 {
 			w.renewNpcToken(b.tokenTarget, b.NetID, tick)
 		}
 		return
 	}
+	if action := self.Combat.Action; action == ActionStagger || action == ActionStun || action == ActionDodge {
+		b.planMoveX, b.planMoveY = 0, 0
+		return
+	}
 
+	weapon := self.Combat.weapon()
+	if !sameFloor {
+		// slice (M6-3B): the target is on another floor, not in melee reach.
+		// It closes in through the navigation path (ramp) instead of
+		// circling under it or swinging at the floor.
+		wp := b.steer(target.Char.Pos, pos, tick, self, w)
+		b.walkTo(wp, pos, b.Def.ChaseSpeedScale)
+		return
+	}
 	ready := tick >= b.nextAttackTick
-	if ready && sameFloor && dist <= NpcAttackReach+NpcTokenRequestMargin {
+	// A planned BLOCK is spent on the spot, before claiming a token (hfsm
+	// _think_combat: _planned_attack() == Attack.BLOCK -> _start_block).
+	if ready && b.plannedAttack() == npcAttackBlock {
+		b.startBlock(tick)
+		return
+	}
+	heavyNext := b.plannedAttack() == npcAttackHeavy || b.plannedAttack() == npcAttackSpecial
+	reach := weapon.LightReach()
+	if heavyNext {
+		reach = weapon.HeavyReach()
+	}
+	hasToken := false
+	if ready && sameFloor && dist <= reach+NpcTokenRequestMargin {
 		if w.tryClaimNpcToken(target.NetID, b.NetID, tick) {
 			b.tokenTarget = target.NetID
+			hasToken = true
 		}
 	}
-	if b.tokenTarget != 0 && ready && sameFloor && dist <= NpcAttackReach {
-		// Swing: press the light attack for NpcPressTicks.
-		b.pressUntil = tick + NpcPressTicks
-		b.nextAttackTick = tick + uint32(b.randRange(b.Def.AttackGapMinTicks, b.Def.AttackGapMaxTicks))
-		b.planMoveX, b.planMoveY = 0, 0
-		b.planButtons = btnPrimary
+	if hasToken {
+		// The attack turns the body toward its heading on the first tick (see
+		// ActionMachine), so being within reach is enough.
+		if dist <= reach-NpcAttackStartSlack {
+			b.startAttack(tick, weapon, heavyNext)
+			return
+		}
+		b.closeIn(target, self, pos, tick, dist, reach, w)
 		return
 	}
+	b.circle(target, self, pos, tick, dist, w)
+}
 
-	// No token (or out of reach): close in, or circle at circle_distance
-	// when already at the circle ring without a token.
-	b.planButtons = 0
-	b.wantsMove = true
-	if b.tokenTarget == 0 && sameFloor && dist <= b.Def.CircleDistance+0.5 {
-		// Circle: strafe right at the circle distance.
-		b.planMoveX, b.planMoveY = 127, 0
+// plannedAttack is hfsm _planned_attack: the special every special_every
+// attacks (captains: every third), otherwise a roll between raising the
+// shield, the heavy and the light attack. Decided once and remembered until
+// carried out, cancelled or replaced (never re-rolled on every thought).
+func (b *NpcBrain) plannedAttack() int {
+	if b.planned == npcPlanNone {
+		if b.Def.SpecialEvery > 0 && (b.attacksDone+1)%b.Def.SpecialEvery == 0 {
+			b.planned = npcAttackSpecial
+		} else {
+			roll := b.rng.Float64()
+			if roll < b.Def.BlockChance {
+				b.planned = npcAttackBlock
+			} else if roll < b.Def.BlockChance+b.Def.HeavyChance {
+				b.planned = npcAttackHeavy
+			} else {
+				b.planned = npcAttackLight
+			}
+		}
+	}
+	return b.planned
+}
+
+// startAttack is hfsm _start_attack: presses PRIMARY for 2 ticks (light) or
+// for charge_min_ticks+1 ticks (heavy: holding turns the light into the
+// weapon heavy's charge and releasing launches it), counts the attack and
+// clears the plan.
+func (b *NpcBrain) startAttack(tick uint32, weapon *WeaponDef, heavy bool) {
+	b.pressButtons = btnPrimary
+	if heavy && weapon != nil && weapon.Heavy != nil {
+		b.pressUntil = tick + uint32(weapon.Heavy.ChargeMinTicks) + 1
+	} else {
+		b.pressUntil = tick + NpcPressTicks
+	}
+	b.attacksDone++
+	b.planned = npcPlanNone
+	b.planMoveX, b.planMoveY = 0, 0
+}
+
+// startBlock is hfsm _start_block: raises the shield for block_s ticks and
+// schedules the next attack after the block and its gap.
+func (b *NpcBrain) startBlock(tick uint32) {
+	duration := b.randRange(b.Def.BlockTicksMin, b.Def.BlockTicksMax)
+	b.pressButtons = btnBlock
+	b.pressUntil = tick + uint32(duration)
+	b.nextAttackTick = tick + uint32(duration) + uint32(b.gapTicks())
+	b.planned = npcPlanNone
+	b.planMoveX, b.planMoveY = 0, 0
+}
+
+// gapTicks is hfsm _gap_ticks: attack_gap_s * 60.
+func (b *NpcBrain) gapTicks() int {
+	return b.randRange(b.Def.AttackGapMinTicks, b.Def.AttackGapMaxTicks)
+}
+
+// trackAttack is hfsm _track_attack: when an attack action ends it releases
+// the token and schedules the pause before the next attack.
+func (b *NpcBrain) trackAttack(tick uint32, self *Entity, w *World) {
+	if self.Combat.IsAttackAction() {
+		b.wasAttacking = true
 		return
 	}
-	// Chase at chase_speed_scale of run speed (0.85 -> 108 of 127), steered
-	// through the navigation path when the straight line is blocked
-	// (hfsm _close_in -> _walk_to -> _steer).
+	if b.wasAttacking {
+		b.wasAttacking = false
+		b.releaseToken(w)
+		b.nextAttackTick = tick + uint32(b.gapTicks())
+	}
+}
+
+// releaseToken drops this NPC's claim and forgets its target (_release_token).
+func (b *NpcBrain) releaseToken(w *World) {
+	if b.tokenTarget != 0 {
+		if w != nil {
+			w.releaseNpcTokens(b.NetID)
+		}
+		b.tokenTarget = 0
+	}
+}
+
+// closeIn is hfsm _close_in: closes on the target up to the reach of the
+// planned attack.
+func (b *NpcBrain) closeIn(target, self *Entity, pos Vec3, tick uint32, dist, reach float64, w *World) {
+	if dist <= reach-NpcApproachMargin {
+		b.planMoveX, b.planMoveY = 0, 0
+		return
+	}
 	wp := b.steer(target.Char.Pos, pos, tick, self, w)
-	b.planYaw = yawToward(pos, wp)
-	b.planMoveX, b.planMoveY = 0, int8(math.Round(b.Def.ChaseSpeedScale*127))
+	b.walkTo(wp, pos, b.Def.ChaseSpeedScale)
+}
+
+// circle is hfsm _circle: without a token it circles the target at
+// circle_distance (closes in if farther, backs off if too close, strafes at
+// the ring and flips direction every 120..300 ticks).
+func (b *NpcBrain) circle(target, self *Entity, pos Vec3, tick uint32, dist float64, w *World) {
+	if tick >= b.strafeFlipTick {
+		if b.rng.Float64() < 0.5 {
+			b.strafeSign = -b.strafeSign
+		}
+		b.strafeFlipTick = tick + uint32(b.randRange(NpcStrafeFlipMinTicks, NpcStrafeFlipMaxTicks))
+	}
+	ring := b.Def.CircleDistance
+	b.planYaw = yawToward(pos, target.Char.Pos)
+	if dist > ring+NpcCircleOuterMargin {
+		wp := b.steer(target.Char.Pos, pos, tick, self, w)
+		b.walkTo(wp, pos, b.Def.ChaseSpeedScale)
+		if dist < NpcDirectDistance+ring {
+			b.planYaw = yawToward(pos, target.Char.Pos)
+		}
+		return
+	}
+	b.wantsMove = true
+	if dist < ring-NpcCircleInnerMargin {
+		b.planMoveX, b.planMoveY = 0, -127
+	} else {
+		b.planMoveX, b.planMoveY = int8(math.Round(b.strafeSign*0.6*127)), 0
+	}
 }
 
 func (b *NpcBrain) thinkReturn(tick uint32, self *Entity, w *World) {
 	post := self.SpawnPos
 	pos := self.Char.Pos
-	b.planButtons = 0
+	b.pressButtons = 0
 	teleport := tick-b.returnStartTick >= NpcReturnMaxTicks || b.stuckCount >= NpcMaxStuck
 	arrived := horizontalDist(pos, post) <= 1.5 && math.Abs(pos.Y-post.Y) <= NpcSameFloorTol
 	if arrived || teleport {
@@ -864,6 +1072,11 @@ func (b *NpcBrain) arriveHome(tick uint32, yaw float64, self *Entity) {
 	b.targetID = 0
 	b.loseRadiusOverride = 0
 	b.pressUntil = 0
+	b.pressButtons = 0
+	b.shouted = false
+	if b.tokenTarget != 0 {
+		b.tokenTarget = 0
+	}
 	if len(b.route) >= 2 {
 		b.restYaw = yaw
 	}
@@ -904,7 +1117,9 @@ func (b *NpcBrain) beginReturn(tick uint32, w *World) {
 	b.returnStartTick = tick
 	b.stuckCount = 0
 	b.wantsMove = false
-	b.planButtons = 0
+	b.pressButtons = 0
+	b.pressUntil = 0
+	b.shouted = false
 	b.clearPath()
 	b.resetNavProgress()
 }
@@ -919,8 +1134,8 @@ func (b *NpcBrain) OnRespawn(tick uint32, spawnYaw float64) {
 	b.tokenTarget = 0
 	b.loseRadiusOverride = 0
 	b.pressUntil = 0
+	b.pressButtons = 0
 	b.planMoveX, b.planMoveY = 0, 0
-	b.planButtons = 0
 	b.routeIndex = 0
 	b.routeDir = 1
 	b.restUntil = 0
@@ -928,30 +1143,93 @@ func (b *NpcBrain) OnRespawn(tick uint32, spawnYaw float64) {
 	b.stuckCount = 0
 	b.stuckTick = tick
 	b.wantsMove = false
+	// A respawn is a new life: plan, attack count, self-heal immunity, shout
+	// and the reinforcement call start over (the original spawner creates a
+	// new member and brain).
+	b.planned = npcPlanNone
+	b.attacksDone = 0
+	b.wasAttacking = false
+	b.shouted = false
+	b.reinforced = false
+	b.strafeFlipTick = 0
+	b.targetSinceTick = 0
+	b.damageLedger = make(map[uint16]uint32)
 	b.clearPath()
 	b.resetNavProgress()
 	b.nextThinkTick = tick + uint32(int(b.NetID)%NpcThinkIntervalTicks)
 }
 
-// InputForTick materializes the current plan as this tick's input. The press
-// window is evaluated per tick so the 2-tick light press is never skipped by
-// the 6-tick think cadence.
-func (b *NpcBrain) InputForTick(tick uint32, self *Entity) Input {
-	buttons := b.planButtons
-	if tick < b.pressUntil {
-		buttons |= btnPrimary
-	} else if tick >= b.pressUntil && b.planButtons&btnPrimary != 0 {
-		// Plan captured a fresh swing: only emit while inside the window.
-		buttons = 0
+// onDeath drops the attack plan, the press window and the tokens of a dead
+// NPC (unbind + _enter leaves no claim behind).
+func (b *NpcBrain) onDeath(tick uint32, w *World) {
+	b.pressUntil = 0
+	b.pressButtons = 0
+	b.planMoveX, b.planMoveY = 0, 0
+	b.wasAttacking = false
+	if b.tokenTarget != 0 {
+		if w != nil {
+			w.releaseNpcTokens(b.NetID)
+		}
+		b.tokenTarget = 0
 	}
-	in := Input{
+	b.clearPath()
+}
+
+// InputForTick materializes the current plan as this tick's input:
+// hfsm next_input emits the planned buttons only while tick < press_until.
+func (b *NpcBrain) InputForTick(tick uint32, self *Entity) Input {
+	buttons := uint16(0)
+	if tick < b.pressUntil {
+		buttons = b.pressButtons
+	}
+	return Input{
 		Tick:    tick,
 		MoveX:   b.planMoveX,
 		MoveY:   b.planMoveY,
 		Yaw:     quantizeYaw(b.planYaw),
 		Buttons: buttons &^ btnSubstituted,
 	}
-	return in
+}
+
+// receiveAlert is hfsm receive_alert: a group companion warned it from afar
+// (or a boss shouted). Only a resting or patrolling NPC reacts, the target
+// must be a valid enemy, the reaction delay is rolled and the lose radius
+// becomes at least SHOUT_RADIUS (it knows where the enemy is without seeing
+// it).
+func (b *NpcBrain) receiveAlert(targetID uint16, tick uint32, self *Entity, w *World) bool {
+	if self.Dead || b.Def.Passive {
+		return false
+	}
+	if b.State != NpcRest && b.State != NpcPatrol {
+		return false
+	}
+	target := w.Entity(targetID)
+	if target == nil || target.Dead || target.Type != EntityPlayer || !CanDamage(self.Side, target.Side) {
+		return false
+	}
+	b.targetID = targetID
+	b.enterState(NpcAlert, tick, self.Char.Pos)
+	b.reactionUntil = tick + uint32(b.randRange(b.Def.ReactionMinTicks, b.Def.ReactionMaxTicks))
+	if lr := math.Max(b.Def.LoseRadius, NpcShoutRadius); lr > b.loseRadiusOverride {
+		b.loseRadiusOverride = lr
+	}
+	return true
+}
+
+// alertTarget is _think_alert's target check: the known target if still a
+// valid enemy inside the lose radius, otherwise a fresh sight scan.
+func (b *NpcBrain) alertTarget(self *Entity, pos Vec3, w *World) *Entity {
+	lose := b.Def.LoseRadius
+	if b.loseRadiusOverride > lose {
+		lose = b.loseRadiusOverride
+	}
+	if b.targetID != 0 {
+		if t := w.Entity(b.targetID); t != nil && !t.Dead && t.Type == EntityPlayer &&
+			CanDamage(self.Side, t.Side) && horizontalDist(pos, t.Char.Pos) <= lose {
+			return t
+		}
+	}
+	return b.scan(self, pos, self.Char.Yaw, w)
 }
 
 // scan is the acquisition pass (hfsm _scan): the nearest player it notices by
@@ -1076,7 +1354,45 @@ func (b *NpcBrain) randRange(lo, hi int) int {
 func (b *NpcBrain) planIdle(yaw float64) {
 	b.planMoveX, b.planMoveY = 0, 0
 	b.planYaw = yaw
-	b.planButtons = 0
+	b.pressButtons = 0
+}
+
+// groupHasLivingAlly is NpcWorld.count_alive_in_group(group, self) > 0: the
+// slice groups NPCs by the fortress they defend (siteOfDefender, "" for
+// standalone NPCs) and their definition family. A captain only calls
+// reinforcements while another living member of its group remains.
+func (w *World) groupHasLivingAlly(netID uint16) bool {
+	self := w.Entity(netID)
+	if self == nil || self.Npc == nil {
+		return false
+	}
+	site := w.siteOfDefender(netID)
+	fort := ""
+	if site != nil {
+		fort = site.ID
+	}
+	for _, id := range w.order {
+		if id == netID {
+			continue
+		}
+		e := w.entities[id]
+		if e.Type != EntityNpc || e.Npc == nil || e.Dead {
+			continue
+		}
+		if e.Npc.Def.Family != self.Npc.Def.Family {
+			continue
+		}
+		s2 := w.siteOfDefender(id)
+		fort2 := ""
+		if s2 != nil {
+			fort2 = s2.ID
+		}
+		if fort2 != fort {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // --- world helpers -------------------------------------------------------------------

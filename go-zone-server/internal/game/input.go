@@ -22,7 +22,11 @@ type Input struct {
 func FromProtocol(in protocol.Input) Input {
 	return Input{
 		Tick: in.Tick, MoveX: in.MoveX, MoveY: in.MoveY,
-		Yaw: in.Yaw, Pitch: in.Pitch, Buttons: in.Buttons & protocol.ValidButtons,
+		Yaw: in.Yaw, Pitch: in.Pitch,
+		// Keep the zone's substituted-input marker (bit 15, outside the
+		// client ValidButtons mask): the action machine, the held-button
+		// rules and the presence clock tell real inputs from the substitute.
+		Buttons: in.Buttons & (protocol.ValidButtons | protocol.BtnSubstitut),
 	}
 }
 

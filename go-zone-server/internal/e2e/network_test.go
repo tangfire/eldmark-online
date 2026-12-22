@@ -93,8 +93,9 @@ func impairedChain(t *testing.T, cfg netsim.Config) {
 		t.Fatal("dummy missing")
 	}
 
-	// Attack the dummy (windup ~200 ms; the delayed link stretches this).
-	sendUntil(t, a, time.Now().Add(900*time.Millisecond), protocol.BtnPrimary, 0, nil)
+	// Attack the dummy with a short tap (windup ~200 ms; the delayed link
+	// stretches this). A long hold would become the heavy charge.
+	sendTap(t, a, time.Now().Add(900*time.Millisecond), 6, nil)
 	hit, err := a.waitEvent(protocol.EventHit, dummyID, 5*time.Second)
 	if err != nil {
 		t.Fatalf("no HIT under impairment: %v", err)

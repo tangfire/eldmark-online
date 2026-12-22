@@ -45,11 +45,14 @@ func TestNpcAggroDuelAndRespawnThroughWire(t *testing.T) {
 	// Test overrides so a single bot can win the duel through the wire:
 	// upstream values are1000 HP /0.5-1.2s gaps /120s respawn (asserted in
 	// the unit tests); here a200 HP bandit with3s gaps and a2s respawn keep
-	// the integration test inside a sane runtime.
+	// the integration test inside a sane runtime, and its attack choice is
+	// pinned to the light slash (M6-3C: the default rolls can pick a block
+	// or the slow bash, which the test's short duel does not wait for).
 	def.MaxHealth = 200
 	def.AttackGapMinTicks = 180
 	def.AttackGapMaxTicks = 180
 	def.RespawnTicks = 120
+	def.BlockChance, def.HeavyChance = 0, 0
 	// Face the courtyard centre (yaw -3pi/4 forwards toward +X+Z).
 	// Spawned BEFORE the actor goroutine starts (startZoneWith): mutating
 	// the world from the test goroutine while the actor steps it is a

@@ -28,6 +28,23 @@ const (
 // Combat rules (data/combat/combat_rules.tres) — the subset the Go slice
 // simulates (M6-3C §B/§C). The full rules also carry armor, status effects
 // and abilities, which are out of this slice's scope.
+// Hit flags of the HIT event (net_messages.gd EntityEvent.HIT_FLAG_*).
+const (
+	HitFlagCritical    uint8 = 1 << 0
+	HitFlagBlocked     uint8 = 1 << 1
+	HitFlagParried     uint8 = 1 << 2
+	HitFlagGuardBreak  uint8 = 1 << 3
+	HitFlagLethal      uint8 = 1 << 4
+	HitFlagInterrupted uint8 = 1 << 5
+	HitFlagDowned      uint8 = 1 << 6
+)
+
+// Melee line-of-sight ray heights (hit_shapes.gd).
+const (
+	MeleeSightFromHeight = 1.4
+	MeleeSightToHeight   = 0.9
+)
+
 const (
 	CombatStaminaMax             = 1000
 	CombatStaminaRegenPerTick    = 3
@@ -178,6 +195,9 @@ type CombatState struct {
 	// heavy); LightOfPress marks a light attack started by that press.
 	PrimaryHeld  int
 	LightOfPress bool
+	// ChargeStartTick is the tick tryCharge converted the light into CHARGE
+	// (the snap-yaw tick of ActionMachine._try_charge).
+	ChargeStartTick uint32
 	// ParryReadyTick / BlockParryAt implement the block parry window: a real
 	// BLOCK edge opens a CombatParryWindowTicks window when the cooldown has
 	// passed (BlockParryAt = the tick it opened, 0 = none).
@@ -219,6 +239,7 @@ func (c *CombatState) Reset() {
 	c.LightOfPress = false
 	c.ParryReadyTick = 0
 	c.BlockParryAt = 0
+	c.ChargeStartTick = 0
 	c.CCUntilTick = 0
 	c.NoStamina = false
 	c.KnockbackX, c.KnockbackZ = 0, 0
@@ -286,6 +307,13 @@ func (c *CombatState) ActiveAttackAt(tick uint32) *AttackDef {
 	return nil
 }
 
+// HyperArmorAt is Combatant.frozen.hyper_armor: the character is in the
+// active window of an attack with hyper armor (it ignores stagger/knockback).
+func (c *CombatState) HyperArmorAt(tick uint32) bool {
+	atk := c.ActiveAttackAt(tick)
+	return atk != nil && atk.HyperArmor
+}
+
 // ActionByteAt is the wire action byte of docs/abilities.md section 5.5:
 // bits 0-3 the action, 4-5 the phase, 6-7 the light combo step (0..2).
 func (c *CombatState) ActionByteAt(tick uint32) uint8 {
@@ -307,25 +335,61 @@ func (c *CombatState) Step(in Input, grounded bool, tick uint32, prevButtons uin
 	w := c.weapon()
 	down := in.Buttons &^ btnSubstituted
 	justPressed := down &^ prevButtons
+	// real is false for the zone's substituted input (a tick the client did
+	// not send): it repeats the last buttons but must not count the hold to
+	// heavy nor launch a charge at the maximum (ActionMachine._run_primary /
+	// _run_charge).
+	real := in.Buttons&btnSubstituted == 0
 
 	// 1. actions that end.
 	c.finishExpired(tick, w, grounded)
+	// 2. stamina regeneration (not while blocking or charging).
+	c.regenStamina(tick, w)
+
+	// 3. PRIMARY: edge, held and released (ActionMachine._run_primary). A
+	// press while blocking starts the attack and lowers the shield.
+	if down&btnPrimary != 0 {
+		if justPressed&btnPrimary != 0 {
+			if c.Action != ActionCharge {
+				c.PrimaryHeld = 1
+				if (c.Action == ActionNone || c.Action == ActionBlock) && grounded {
+					c.tryStartLight(tick, w)
+				} else if c.Action == ActionLight && c.Attack != nil &&
+					c.Attack.ComboWindowTicks > 0 {
+					// Combo link: stored and applied when the recovery ends.
+					end := c.ActionTick + uint32(c.Attack.TotalTicks())
+					if tick >= end-uint32(c.Attack.ComboWindowTicks+CombatInputBufferTicks) {
+						c.PendingLink = true
+					}
+				}
+			}
+		} else if c.PrimaryHeld > 0 && real {
+			if c.PrimaryHeld < 255 {
+				c.PrimaryHeld++
+			}
+			if c.Action == ActionLight && c.LightOfPress &&
+				c.PrimaryHeld >= CombatHoldToHeavyTicks && c.Attack != nil {
+				if rel := int(tick - c.ActionTick); rel < c.Attack.WindupTicks {
+					c.tryCharge(tick, w)
+				}
+			}
+		}
+	} else {
+		c.PrimaryHeld = 0
+		c.LightOfPress = false
+	}
+
+	// 4. CHARGE: release (after the minimum) or maximum launches the heavy.
+	c.runCharge(tick, w, down, real)
+
+	// 5. BLOCK: level-based, starts from NONE only; a real edge opens the
+	// parry window when the cooldown has passed (ActionMachine._run_block).
 	blockDown := down&btnBlock != 0
 	if c.Action == ActionBlock {
 		if !blockDown || !grounded || !w.CanBlock {
 			c.toNone()
 		}
-	}
-	if c.Action == ActionCharge {
-		c.runCharge(tick, w, down)
-	}
-
-	// 2. stamina regeneration (not while blocking or charging).
-	c.regenStamina(tick, w)
-
-	// 3. block: level-based, starts from NONE only; a real edge opens the
-	// parry window when the cooldown has passed.
-	if c.Action == ActionNone && blockDown && grounded && w.CanBlock && !c.Exhausted {
+	} else if c.Action == ActionNone && blockDown && grounded && w.CanBlock && !c.Exhausted {
 		c.Action = ActionBlock
 		c.Attack = nil
 		c.ActionTick = tick
@@ -333,40 +397,6 @@ func (c *CombatState) Step(in Input, grounded bool, tick uint32, prevButtons uin
 		if justPressed&btnBlock != 0 && tick >= c.ParryReadyTick && CombatParryWindowTicks > 0 {
 			c.ParryReadyTick = tick + CombatParryCooldownTicks
 			c.BlockParryAt = tick
-		}
-	}
-
-	// 4. PRIMARY: edge, held and released (not while blocking).
-	if c.Action != ActionBlock {
-		if down&btnPrimary != 0 {
-			if justPressed&btnPrimary != 0 {
-				if c.Action != ActionCharge {
-					c.PrimaryHeld = 1
-					if c.Action == ActionNone && grounded {
-						c.tryStartLight(tick, w)
-					} else if c.Action == ActionLight && c.Attack != nil &&
-						c.Attack.ComboWindowTicks > 0 {
-						// Combo link: stored and applied when the recovery ends.
-						end := c.ActionTick + uint32(c.Attack.TotalTicks())
-						if tick >= end-uint32(c.Attack.ComboWindowTicks+CombatInputBufferTicks) {
-							c.PendingLink = true
-						}
-					}
-				}
-			} else if c.PrimaryHeld > 0 {
-				if c.PrimaryHeld < 255 {
-					c.PrimaryHeld++
-				}
-				if c.Action == ActionLight && c.LightOfPress &&
-					c.PrimaryHeld >= CombatHoldToHeavyTicks && c.Attack != nil {
-					if rel := int(tick - c.ActionTick); rel < c.Attack.WindupTicks {
-						c.tryCharge(tick, w)
-					}
-				}
-			}
-		} else {
-			c.PrimaryHeld = 0
-			c.LightOfPress = false
 		}
 	}
 
@@ -401,6 +431,7 @@ func (c *CombatState) toNone() {
 	c.Action = ActionNone
 	c.Attack = nil
 	c.ChargeTicks = 0
+	c.ChargeStartTick = 0
 	c.PendingLink = false
 	c.LightOfPress = false
 	c.KnockbackX, c.KnockbackZ = 0, 0
@@ -447,6 +478,7 @@ func (c *CombatState) startLightWith(tick uint32, w *WeaponDef, atk *AttackDef, 
 	c.AttackID = uint32(atk.ID)
 	c.HitTargets = map[uint16]bool{}
 	c.ChargeTicks = 0
+	c.ChargeStartTick = 0
 	// Holding the button that started this light turns it into a charge.
 	c.LightOfPress = c.PrimaryHeld > 0
 }
@@ -466,6 +498,7 @@ func (c *CombatState) tryCharge(tick uint32, w *WeaponDef) {
 	c.Action = ActionCharge
 	c.Attack = w.Heavy
 	c.ChargeTicks = 0
+	c.ChargeStartTick = tick
 	c.AttackID = uint32(w.Heavy.ID)
 	c.HitTargets = map[uint16]bool{}
 	// ActionTick is kept: the charge counts from the press (ActionMachine).
@@ -473,7 +506,10 @@ func (c *CombatState) tryCharge(tick uint32, w *WeaponDef) {
 
 // runCharge releases the heavy on release (waiting for the minimum charge) or
 // on reaching the maximum charge.
-func (c *CombatState) runCharge(tick uint32, w *WeaponDef, down uint16) {
+func (c *CombatState) runCharge(tick uint32, w *WeaponDef, down uint16, real bool) {
+	if c.Action != ActionCharge {
+		return
+	}
 	heavy := c.Attack
 	if heavy == nil {
 		c.toNone()
@@ -482,8 +518,12 @@ func (c *CombatState) runCharge(tick uint32, w *WeaponDef, down uint16) {
 	charge := int(tick - c.ActionTick)
 	live := down&btnPrimary != 0 && c.PrimaryHeld > 0
 	if live {
-		if charge >= heavy.ChargeMaxTicks {
+		if real && charge >= heavy.ChargeMaxTicks {
 			c.launchHeavy(tick, heavy)
+		} else if !real && charge >= heavy.ChargeMaxTicks+CombatInputBufferTicks {
+			// The client went silent with the charge at maximum: cancel
+			// without launching or spending (action_machine._run_charge).
+			c.toNone()
 		}
 		return
 	}
@@ -512,6 +552,7 @@ func (c *CombatState) launchHeavy(tick uint32, heavy *AttackDef) {
 	c.ComboStep = 0
 	c.AttackID = uint32(heavy.ID)
 	c.HitTargets = map[uint16]bool{}
+	c.ChargeStartTick = 0
 	c.PrimaryHeld = 0
 	c.LightOfPress = false
 }
@@ -568,6 +609,8 @@ func (c *CombatState) ImposeStagger(tick, untilTick uint32, knockback Vec3) {
 	c.PrimaryHeld = 0
 	c.LightOfPress = false
 	c.ChargeTicks = 0
+	c.ChargeStartTick = 0
+	c.BlockParryAt = 0
 	c.KnockbackX, c.KnockbackZ = knockback.X, knockback.Z
 }
 
@@ -584,8 +627,41 @@ func (c *CombatState) ImposeStun(tick, untilTick uint32) {
 	c.PrimaryHeld = 0
 	c.LightOfPress = false
 	c.ChargeTicks = 0
+	c.ChargeStartTick = 0
+	c.BlockParryAt = 0
 	c.KnockbackX, c.KnockbackZ = 0, 0
 }
+
+// ImposeDeath cuts whatever the character was doing: DEAD until the
+// respawn Reset (ActionMachine.impose_death). The action tick is the death
+// tick.
+func (c *CombatState) ImposeDeath(tick uint32) {
+	c.Action = ActionDead
+	c.Attack = nil
+	c.ActionTick = tick
+	c.CCUntilTick = 0
+	c.PendingLink = false
+	c.PrimaryHeld = 0
+	c.LightOfPress = false
+	c.ChargeTicks = 0
+	c.ChargeStartTick = 0
+	c.BlockParryAt = 0
+	c.KnockbackX, c.KnockbackZ = 0, 0
+}
+
+// ParryWindowAt is ActionMachine.is_parry_window: the block is in the
+// CombatParryWindowTicks window opened by its starting edge.
+func (c *CombatState) ParryWindowAt(tick uint32) bool {
+	if c.Action != ActionBlock || c.BlockParryAt == 0 || c.ActionTick != c.BlockParryAt {
+		return false
+	}
+	elapsed := int64(tick) - int64(c.BlockParryAt)
+	return elapsed >= 0 && elapsed < CombatParryWindowTicks
+}
+
+// IsPhysicalDamage reports whether the shield can stop the damage type
+// (DamageFormula.is_physical: slashing, piercing, blunt).
+func IsPhysicalDamage(damageType uint8) bool { return damageType <= 2 }
 
 // output mirrors ActionMachine._fill_output for the simulated actions.
 func (c *CombatState) output(tick uint32, w *WeaponDef) ActionOutput {
@@ -620,6 +696,9 @@ func (c *CombatState) output(tick uint32, w *WeaponDef) ActionOutput {
 		out.TurnRate = heavy.ChargeTurnRate
 		out.AllowJump = false
 		out.AllowSprint = false
+		if c.ChargeStartTick != 0 && tick == c.ChargeStartTick {
+			out.SnapYaw = true
+		}
 	case ActionBlock:
 		out.ScaledMovement = true
 		out.MoveScale = w.BlockMoveScale
