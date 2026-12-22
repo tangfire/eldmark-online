@@ -193,6 +193,12 @@ var e2e_run: String = ""
 ## records the fort guards' snapshot trajectories + screenshots and writes
 ## its report to --e2e-report (no E2E driver runs).
 var npc_observe: bool = false
+## M6-3B.2: observation mode of the NpcObserveProbe ([code]--npc-observe-mode=[/code]):
+## "original" picks the spot from the spawn (keep when spawned inside the
+## keep, otherwise the north leash spot); "control" always uses the keep
+## spot (non-interfering: the keep walls hide the observer and no guard
+## route comes within 4 m). Default "original".
+var npc_observe_mode: String = "original"
 ## Marker file the NpcObserveProbe creates once it stands at its safe
 ## observation spot (the orchestrator waits for both observers' markers
 ## before it releases the live protocol observer).
@@ -312,6 +318,12 @@ static func from_args(args: PackedStringArray, exported: bool = false) -> Client
 	config.e2e_report = _string_option(args, "--e2e-report=")
 	config.e2e_shots = _string_option(args, "--e2e-shots=")
 	config.e2e_ready = _string_option(args, "--e2e-ready=")
+	var obs_mode: String = _string_option(args, "--npc-observe-mode=").to_lower()
+	if not obs_mode.is_empty():
+		if obs_mode == "original" or obs_mode == "control":
+			config.npc_observe_mode = obs_mode
+		else:
+			config.warnings.append("Modo de observación desconocido '%s'; se usa 'original'" % obs_mode)
 	config.e2e_run = _string_option(args, "--e2e-run=")
 	config.e2e_peer_name = _string_option(args, "--e2e-peer-name=")
 	config.e2e_switch_target = _string_option(args, "--e2e-switch-target=")

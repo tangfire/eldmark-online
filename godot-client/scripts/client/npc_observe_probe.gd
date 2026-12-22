@@ -39,6 +39,8 @@ var _fps_win_frames: int = 0
 var _fps_win_time: float = 0.0
 var _spot: Vector2 = Vector2.ZERO
 var _spot_ok: bool = false
+var _spawn: Vector3 = Vector3.ZERO
+var _own_net: int = 0
 
 
 func _process(delta: float) -> void:
@@ -69,12 +71,20 @@ func _run() -> void:
 	_step("en el mundo en %s" % str(_online._zone_id))
 	await _shot("01_world.png")
 	var start: Vector3 = _local_pos()
-	if absf(start.x) <= 4.6 and absf(start.z) <= 4.6:
+	_spawn = start
+	_own_net = _own_net_id()
+	if _config.npc_observe_mode == "control":
+		# M6-3B.2 control group: a non-interfering position only exists inside
+		# the keep (the walls hide the observer from every guard and no route
+		# comes within 4 m); the orchestrator starts the graphical observers
+		# first so both get the two keep spawns.
+		_spot = KEEP_SPOT
+	elif absf(start.x) <= 4.6 and absf(start.z) <= 4.6:
 		_spot = KEEP_SPOT
 	else:
 		_spot = LEASH_SPOT
-	_step("spawn en (%.2f, %.2f) -> puesto seguro (%.1f, %.1f)" % [
-			start.x, start.z, _spot.x, _spot.y])
+	_step("modo %s: spawn en (%.2f, %.2f) -> puesto (%.1f, %.1f)" % [
+			_config.npc_observe_mode, start.x, start.z, _spot.x, _spot.y])
 	_spot_ok = await _walk_vector(_spot, 0.6, 15.0)
 	if not _spot_ok:
 		_fail("no llegó al puesto seguro (%.1f, %.1f)" % [_spot.x, _spot.y])
@@ -133,6 +143,15 @@ func _local_node() -> Node3D:
 	if found.is_empty():
 		return null
 	return found[0] as Node3D
+
+
+func _own_net_id() -> int:
+	if _online == null:
+		return 0
+	var client = _online.get_client()
+	if client == null or not is_instance_valid(client):
+		return 0
+	return int(client.get_net_id())
 
 
 func _local_pos() -> Vector3:
@@ -209,9 +228,11 @@ func _write_report(success: bool) -> void:
 	for id: Variant in _traj.keys():
 		guards.append({"net_id": int(id), "name": str(_names.get(id, "")),
 				"samples": _traj[id]})
+	var final_pos: Vector3 = _local_pos()
 	var report: Dictionary = {
 		"probe": "npc_observe",
 		"role": "npc_observe",
+		"mode": _config.npc_observe_mode,
 		"ok": success and _errors.is_empty(),
 		"errors": _errors,
 		"steps": _steps,
@@ -219,13 +240,16 @@ func _write_report(success: bool) -> void:
 		"device_id": _config.device_id,
 		"display_name": _config.display_name,
 		"character": _config.display_name,
+		"own_net": _own_net,
 		"run_id": OS.get_environment("M6_RUN_ID"),
 		"build_version": OS.get_environment("M6_BUILD"),
 		"zone": str(_online._zone_id),
 		"guards": guards,
 		"names": _names,
+		"spawn": [_spawn.x, _spawn.y, _spawn.z],
 		"spot": [_spot.x, _spot.y],
 		"spot_ok": _spot_ok,
+		"final_pos": [final_pos.x, final_pos.y, final_pos.z],
 		"snap_samples": _snap_samples,
 		"fps_avg": (_fps_frames / _fps_elapsed) if _fps_elapsed > 0.0 else 0.0,
 		"fps_min": _fps_min,

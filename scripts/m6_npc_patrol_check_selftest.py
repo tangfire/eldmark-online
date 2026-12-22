@@ -154,7 +154,7 @@ def _metrics_text(overrides=None, meta_overrides=None, drop=()):
     vals = {
         "game_zone_info": 1,
         "game_nav_searches": 50, "game_nav_failures": 0, "game_nav_replans": 9,
-        "game_nav_teleports": 0, "game_patrol_stuck": 0,
+        "game_nav_stalls": 0, "game_nav_teleports": 0, "game_patrol_stuck": 0,
         "game_nav_search_us_total": 12345, "game_nav_search_us_max": 900,
         "game_nav_search_zero_samples": 0,
         "game_nav_tiles_built": 11, "game_nav_cells_built": 651, "game_nav_edge_checks": 2680,
@@ -202,6 +202,13 @@ def build_fixture(root, mutate=None):
         "snap_b": (2000, 7600),
         "live_identity": {"run_id": FIX_RUN_ID, "zone": FIX_ZONE, "instance_id": FIX_INSTANCE,
                           "build_version": FIX_BUILD},
+        "observe_mode": "original",
+        "spot_a": [2.0, 1.0], "spot_b": [-6.0, -12.0],
+        "final_pos_a": [2.05, 10.2, 1.02], "final_pos_b": [-5.95, 10.2, -11.98],
+        "spawn_a": [0.0, 10.2, 4.0], "spawn_b": [0.0, 10.2, -10.0],
+        "own_net_a": 1001, "own_net_b": 1002,
+        "states_extra": [],
+        "control_guard_near_b": False,
         "report_a_override": {},
         "report_b_override": {},
         "ready_a": True,
@@ -250,7 +257,7 @@ def build_fixture(root, mutate=None):
         "server_alert": True, "server_combat": True, "server_return": True,
         "server_home": True, "server_resume": True,
         "server_teleports": 0, "server_patrol_stuck": 0,
-        "nav_searches": 42, "nav_failures": 0, "nav_replans": 7,
+        "nav_searches": 42, "nav_failures": 0, "nav_replans": 7, "nav_stalls": 0,
     }
     findings.update(fx["findings_extra"])
     live = {
@@ -273,7 +280,7 @@ def build_fixture(root, mutate=None):
         "jumps": [],
         "chase_guard": 6,
         "server_counters": {"tick": 4600, "teleports": 0, "patrol_stuck": 0,
-                            "nav_searches": 42, "nav_failures": 0, "nav_replans": 7},
+                            "nav_searches": 42, "nav_failures": 0, "nav_replans": 7, "nav_stalls": 0},
         "findings": findings,
     }
     if not fx["no_route_map"]:
@@ -289,18 +296,31 @@ def build_fixture(root, mutate=None):
         if tag in fx.get("drop_observers", []):
             continue
         ident = OBSERVERS[tag]
+        is_a = tag == "observer_a"
         rep = {
-            "probe": "npc_observe", "role": ident["role"], "ok": True,
+            "probe": "npc_observe", "role": ident["role"], "mode": fx["observe_mode"], "ok": True,
             "errors": [],
             "device_id": ident["device_id"], "display_name": ident["display_name"],
             "character": ident["display_name"],
+            "own_net": fx["own_net_a"] if is_a else fx["own_net_b"],
             "run_id": FIX_RUN_ID, "build_version": FIX_BUILD, "zone": FIX_ZONE,
-            "spot": [2.0, 1.0] if tag == "observer_a" else [-6.0, -12.0],
+            "spawn": fx["spawn_a"] if is_a else fx["spawn_b"],
+            "spot": fx["spot_a"] if is_a else fx["spot_b"],
             "spot_ok": True,
+            "final_pos": fx["final_pos_a"] if is_a else fx["final_pos_b"],
             "snap_samples": 2800, "fps_avg": 29.7, "fps_min": 25.0,
             "guards": guards,
         }
-        rep.update(override)
+        if tag == "observer_b" and fx.get("control_guard_near_b"):
+            # a guard sample right next to observer_b's real position
+            for g in rep["guards"]:
+                if int(g["net_id"]) == 7:
+                    g["samples"] = [[t[0], 3.0, 10.2, 2.0] for t in g["samples"]]
+        for k, v in override.items():
+            if v is None:
+                rep.pop(k, None)
+            else:
+                rep[k] = v
         with open(os.path.join(root, tag, "report.json"), "w", encoding="utf-8") as fh:
             json.dump(rep, fh)
         for i in range(3):
@@ -309,9 +329,16 @@ def build_fixture(root, mutate=None):
         if ready:
             with open(os.path.join(root, tag, "ready"), "w", encoding="utf-8") as fh:
                 fh.write("ready")
+    if fx["states_extra"]:
+        live["npc_states"] = list(live["npc_states"]) + list(fx["states_extra"])
+        with open(os.path.join(root, "live-observer.json"), "w", encoding="utf-8") as fh:
+            json.dump(live, fh)
     if not fx["run_meta_missing"]:
         with open(os.path.join(root, "run_meta.json"), "w", encoding="utf-8") as fh:
             json.dump({"run_id": FIX_RUN_ID, "zone": FIX_ZONE, "build_version": FIX_BUILD,
+                       "observe_mode": fx["observe_mode"],
+                       "observe_spots": {"observer_a": "keep" if fx["observe_mode"] == "control" else "auto",
+                                         "observer_b": "keep" if fx["observe_mode"] == "control" else "auto"},
                        "observers": OBSERVERS}, fh)
     if not fx["metrics_missing"]:
         with open(os.path.join(root, "metrics.txt"), "w", encoding="utf-8") as fh:
@@ -368,6 +395,10 @@ def _mut_missing_metrics(fx):
 
 def _mut_metrics_teleports(fx):
     fx["metrics"] = {"game_nav_teleports": 1}
+
+
+def _mut_metrics_stalls(fx):
+    fx["metrics"] = {"game_nav_stalls": 1}
 
 
 def _mut_metrics_missing_counter(fx):
@@ -451,6 +482,57 @@ def _mut_live_abnormal_exit(fx):
     fx["exit_codes"]["live_observer"] = "2"
 
 
+def _control_good(fx):
+    fx["observe_mode"] = "control"
+    fx["spot_a"] = [2.0, 1.0]
+    fx["spot_b"] = [2.0, 1.0]
+    fx["final_pos_a"] = [2.05, 10.2, 1.02]
+    fx["final_pos_b"] = [1.96, 10.2, 0.97]
+    fx["spawn_a"] = [0.0, 10.2, -4.0]
+    fx["spawn_b"] = [0.0, 10.2, 4.0]
+
+
+def _mut_control_good(fx):
+    _control_good(fx)
+
+
+def _mut_control_attracted(fx):
+    _control_good(fx)
+    fx["states_extra"] = [{"tick": 3000, "net_id": 6, "state": 2, "target_id": fx["own_net_a"],
+                           "route_index": 0, "stuck_count": 0}]
+
+
+def _mut_control_approach(fx):
+    _control_good(fx)
+    fx["control_guard_near_b"] = True
+
+
+def _mut_control_wrong_spot(fx):
+    _control_good(fx)
+    fx["spot_b"] = [-6.0, -12.0]
+    fx["final_pos_b"] = [-5.95, 10.2, -11.98]
+
+
+def _mut_mode_mismatch(fx):
+    fx["report_b_override"] = {"mode": "control"}
+
+
+def _mut_own_net_duplicate(fx):
+    fx["own_net_b"] = fx["own_net_a"]
+
+
+def _mut_missing_final_pos(fx):
+    fx["report_b_override"] = {"final_pos": None}
+
+
+def _mut_missing_own_net(fx):
+    fx["report_b_override"] = {"own_net": None}
+
+
+def _mut_bad_mode_meta(fx):
+    fx["observe_mode"] = "weird"
+
+
 def run(m6a_run_dir):
     results = []
 
@@ -481,7 +563,7 @@ def run(m6a_run_dir):
         print("FAIL m6-3a_original_evidence: run dir not found (%s)" % m6a_run_dir)
         results.append(False)
 
-    # 2. synthetic good run
+    # 2. synthetic good runs: original and control observation modes
     base = tempfile.mkdtemp(prefix="m6b_good_")
     try:
         build_fixture(base, None)
@@ -489,6 +571,13 @@ def run(m6a_run_dir):
         report("good_fixture", True, ok, fails)
     finally:
         shutil.rmtree(base, ignore_errors=True)
+    ctl = tempfile.mkdtemp(prefix="m6b_good_control_")
+    try:
+        build_fixture(ctl, _mut_control_good)
+        ok, lines, fails = chk.check(ctl)
+        report("good_control_fixture", True, ok, fails)
+    finally:
+        shutil.rmtree(ctl, ignore_errors=True)
 
     # 3. counterexamples
     cases = [
@@ -501,6 +590,7 @@ def run(m6a_run_dir):
         ("missing_observer_b", _mut_missing_b, "observer_b: missing report.json"),
         ("missing_final_metrics", _mut_missing_metrics, "missing metrics.txt"),
         ("final_metrics_teleports", _mut_metrics_teleports, "final metrics game_nav_teleports = 1"),
+        ("final_metrics_nav_stalls", _mut_metrics_stalls, "final metrics game_nav_stalls = 1"),
         ("metrics_missing_counter", _mut_metrics_missing_counter, "missing required counters"),
         ("metrics_wrong_instance", _mut_metrics_wrong_instance, "not the same process"),
         ("metrics_wrong_run", _mut_metrics_wrong_run, "scrape from another run"),
@@ -518,6 +608,14 @@ def run(m6a_run_dir):
         ("observer_wrong_spot", _mut_wrong_spot, "not one of the safe spots"),
         ("live_report_other_run", _mut_wrong_live_run, "live report run_id"),
         ("missing_run_meta", _mut_missing_meta, "missing run_meta.json"),
+        ("control_observer_attracts", _mut_control_attracted, "control group: a guard locked onto a control observer"),
+        ("control_guard_approaches", _mut_control_approach, "came within"),
+        ("control_wrong_spot", _mut_control_wrong_spot, "control mode requires both graphical observers at KEEP_SPOT"),
+        ("observer_mode_mismatch", _mut_mode_mismatch, "observation mode mismatch"),
+        ("observer_own_net_duplicate", _mut_own_net_duplicate, "same own_net"),
+        ("observer_missing_final_pos", _mut_missing_final_pos, "no final_pos"),
+        ("observer_missing_own_net", _mut_missing_own_net, "own_net = None"),
+        ("run_meta_bad_mode", _mut_bad_mode_meta, "observe_mode"),
     ]
     for name, mut, needle in cases:
         d = tempfile.mkdtemp(prefix="m6b_" + name + "_")

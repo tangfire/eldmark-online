@@ -88,14 +88,27 @@ KIND_SPAWN, KIND_DEATH, KIND_RESPAWN, KIND_DESPAWN = 1, 2, 3, 4
 
 # Safe observation spots of the graphical probe (npc_observe_probe.gd):
 # inside the keep room, or outside the north guard's leash.
-SAFE_SPOTS = [(2.0, 1.0), (-6.0, -12.0)]
+KEEP_SPOT = (2.0, 1.0)
+LEASH_SPOT = (-6.0, -12.0)
+SAFE_SPOTS = [KEEP_SPOT, LEASH_SPOT]
 SAFE_SPOT_TOL = 0.6
+# Observation modes (run_meta observe_mode):
+#   original : spawn-based spots (M6-3A/3B.1 regression);
+#   control  : both graphical observers hidden inside the keep at KEEP_SPOT,
+#              no guard may notice or approach them, while the protocol
+#              observer still triggers the expected chase.
+OBSERVE_MODES = ("original", "control")
+# The keep spot is hidden behind the walls and no guard route or post comes
+# within 6 m of it; a guard sample closer than this in the control group
+# means the observer attracted a guard.
+CONTROL_MIN_GUARD_DIST = 6.0
+FINAL_POS_TOL = 1.0
 
 # Final /metrics counters required by the strict cross-check.
 REQUIRED_METRICS = [
     "game_zone_info",
     "game_nav_searches", "game_nav_failures", "game_nav_replans",
-    "game_nav_teleports", "game_patrol_stuck",
+    "game_nav_stalls", "game_nav_teleports", "game_patrol_stuck",
     "game_nav_search_us_total", "game_nav_search_us_max",
     "game_nav_search_zero_samples",
     "game_nav_tiles_built", "game_nav_cells_built", "game_nav_edge_checks",
@@ -311,13 +324,17 @@ def check(res_dir):
             meta = _read_json(meta_path)
         except Exception as exc:  # noqa: BLE001
             fail("run_meta.json unreadable: %s" % exc)
-        for key in ("run_id", "zone", "build_version", "observers"):
+        for key in ("run_id", "zone", "build_version", "observers", "observe_mode"):
             if not meta.get(key):
                 fail("run_meta.json missing %r" % key)
     run_id = str(meta.get("run_id", ""))
     meta_zone = str(meta.get("zone", ""))
     build_version = str(meta.get("build_version", ""))
     exp_obs = meta.get("observers") or {}
+    observe_mode = str(meta.get("observe_mode", ""))
+    if observe_mode and observe_mode not in OBSERVE_MODES:
+        fail("run_meta.json observe_mode = %r, want one of %s" % (observe_mode, OBSERVE_MODES))
+    say("observe mode: %s" % (observe_mode or "missing"))
 
     live_path = os.path.join(res_dir, "live-observer.json")
     if not os.path.isfile(live_path):
@@ -377,6 +394,8 @@ def check(res_dir):
                 fail("final metrics game_patrol_stuck = %d, want 0" % int(mv["game_patrol_stuck"]))
             if int(mv["game_nav_failures"]) != 0:
                 fail("final metrics game_nav_failures = %d, want 0" % int(mv["game_nav_failures"]))
+            if int(mv["game_nav_stalls"]) != 0:
+                fail("final metrics game_nav_stalls = %d, want 0" % int(mv["game_nav_stalls"]))
             if int(mv["game_nav_searches"]) <= 0:
                 fail("final metrics game_nav_searches = %d, want > 0 (real searches)" % int(mv["game_nav_searches"]))
             if int(mv["game_nav_search_us_total"]) <= 0:
@@ -394,11 +413,11 @@ def check(res_dir):
                     int(mv["game_tick_zero_samples"])))
             if float(mv["game_tick_mean_us"]) <= 0:
                 fail("final metrics game_tick_mean_us = %s, want > 0" % mv["game_tick_mean_us"])
-            say("final metrics: searches=%s failures=%s replans=%s teleports=%s patrol_stuck=%s "
+            say("final metrics: searches=%s failures=%s replans=%s stalls=%s teleports=%s patrol_stuck=%s "
                 "search_us_total=%s search_us_max=%s search_zero=%s tiles_built=%s tick_samples=%s "
                 "tick_zero=%s tick_mean_us=%s tick_p95_us=%s tick_p99_us=%s tick_max_us=%s" % (
                     mv.get("game_nav_searches"), mv.get("game_nav_failures"), mv.get("game_nav_replans"),
-                    mv.get("game_nav_teleports"), mv.get("game_patrol_stuck"),
+                    mv.get("game_nav_stalls"), mv.get("game_nav_teleports"), mv.get("game_patrol_stuck"),
                     mv.get("game_nav_search_us_total"), mv.get("game_nav_search_us_max"),
                     mv.get("game_nav_search_zero_samples"), mv.get("game_nav_tiles_built"),
                     mv.get("game_tick_samples"), mv.get("game_tick_zero_samples"),
@@ -578,15 +597,18 @@ def check(res_dir):
             fail("server patrol stuck events = %d, want 0" % int(sc.get("patrol_stuck", 0)))
         if int(sc.get("nav_failures", 0)) != 0:
             fail("server navigation failures = %d, want 0" % int(sc.get("nav_failures", 0)))
+        if int(sc.get("nav_stalls", 0)) != 0:
+            fail("server navigation progress stalls = %d, want 0" % int(sc.get("nav_stalls", 0)))
         if int(sc.get("nav_searches", 0)) <= 0:
             fail("server navigation searches = %d, want > 0" % int(sc.get("nav_searches", 0)))
-        say("server counters (mid-run): teleports=%s patrol_stuck=%s nav_searches=%s nav_failures=%s nav_replans=%s" % (
+        say("server counters (mid-run): teleports=%s patrol_stuck=%s nav_searches=%s nav_failures=%s nav_replans=%s nav_stalls=%s" % (
             sc.get("teleports"), sc.get("patrol_stuck"), sc.get("nav_searches"),
-            sc.get("nav_failures"), sc.get("nav_replans")))
+            sc.get("nav_failures"), sc.get("nav_replans"), sc.get("nav_stalls")))
         if mv and not [k for k in REQUIRED_METRICS if k not in mv]:
             for key, metric in (("teleports", "game_nav_teleports"),
                                 ("patrol_stuck", "game_patrol_stuck"),
                                 ("nav_failures", "game_nav_failures"),
+                                ("nav_stalls", "game_nav_stalls"),
                                 ("nav_searches", "game_nav_searches"),
                                 ("nav_replans", "game_nav_replans")):
                 if key in sc and int(sc[key]) > int(mv[metric]):
@@ -594,7 +616,7 @@ def check(res_dir):
                          "counter reset)" % (metric, int(mv[metric]), int(sc[key])))
     else:
         fail("live report has no server_counters (mid-run /debug/npcs counters)")
-    for key in ("server_teleports", "server_patrol_stuck", "nav_failures", "jumps"):
+    for key in ("server_teleports", "server_patrol_stuck", "nav_failures", "nav_stalls", "jumps"):
         if key in f and int(f.get(key, 0)) != 0:
             fail("live finding %s = %s, want 0" % (key, f.get(key)))
     if "nav_searches" in f and int(f.get("nav_searches", 0)) <= 0:
@@ -640,13 +662,39 @@ def check(res_dir):
             fail("%s: report zone = %r, want %r" % (tag, rep.get("zone"), meta_zone))
         if build_version and str(rep.get("build_version", "")) != build_version:
             fail("%s: report build_version = %r, want %r" % (tag, rep.get("build_version"), build_version))
-        identities[tag] = (str(rep.get("device_id", "")), str(rep.get("display_name", "")))
+        if observe_mode and str(rep.get("mode", "")) != observe_mode:
+            fail("%s: report mode = %r, want %r (observation mode mismatch)" % (tag, rep.get("mode"), observe_mode))
+        obs_net = rep.get("own_net")
+        if not isinstance(obs_net, int) or obs_net <= 0:
+            fail("%s: report own_net = %r, want the client's net id > 0" % (tag, obs_net))
+        final_pos = rep.get("final_pos")
+        if not (isinstance(final_pos, (list, tuple)) and len(final_pos) == 3):
+            fail("%s: report has no final_pos [x,y,z] (the real observation position)" % tag)
+        identities[tag] = (str(rep.get("device_id", "")), str(rep.get("display_name", "")), obs_net)
         if rep.get("spot_ok") is not True:
             fail("%s: did not reach its safe observation spot (%r %r)" % (tag, rep.get("spot"), rep.get("spot_ok")))
         spot = rep.get("spot")
-        if not (isinstance(spot, (list, tuple)) and len(spot) == 2 and
+        if observe_mode == "control":
+            if not (isinstance(spot, (list, tuple)) and len(spot) == 2 and
+                    math.hypot(float(spot[0]) - KEEP_SPOT[0], float(spot[1]) - KEEP_SPOT[1]) <= SAFE_SPOT_TOL):
+                fail("%s: control mode requires both graphical observers at KEEP_SPOT %s, got spot %r" % (
+                    tag, KEEP_SPOT, spot))
+        elif not (isinstance(spot, (list, tuple)) and len(spot) == 2 and
                 any(math.hypot(float(spot[0]) - sx, float(spot[1]) - sz) <= SAFE_SPOT_TOL for sx, sz in SAFE_SPOTS)):
             fail("%s: observation spot %r is not one of the safe spots %s" % (tag, spot, SAFE_SPOTS))
+        if isinstance(final_pos, (list, tuple)) and len(final_pos) == 3 and isinstance(spot, (list, tuple)) and len(spot) == 2:
+            fdx = float(final_pos[0]) - float(spot[0])
+            fdz = float(final_pos[2]) - float(spot[1])
+            if math.hypot(fdx, fdz) > FINAL_POS_TOL:
+                fail("%s: actual observation position (%.2f, %.2f, %.2f) is %.2f m from the declared spot %r" % (
+                    tag, float(final_pos[0]), float(final_pos[1]), float(final_pos[2]),
+                    math.hypot(fdx, fdz), spot))
+        spawn = rep.get("spawn")
+        say("%s: mode=%s own_net=%s spawn=%s spot=%s final_pos=%s" % (
+            tag, rep.get("mode"), obs_net,
+            [round(float(v), 2) for v in spawn] if isinstance(spawn, (list, tuple)) and len(spawn) == 3 else spawn,
+            [round(float(v), 2) for v in spot] if isinstance(spot, (list, tuple)) and len(spot) == 2 else spot,
+            [round(float(v), 2) for v in final_pos] if isinstance(final_pos, (list, tuple)) and len(final_pos) == 3 else final_pos))
         # process exit code and ready marker
         rc_path = os.path.join(res_dir, "exit", tag + ".txt")
         if not os.path.isfile(rc_path):
@@ -667,6 +715,23 @@ def check(res_dir):
         ids = sorted(gs.keys())
         if ids != live_ids:
             fail("%s: guard net ids %s != live %s (same zone instance expected)" % (tag, ids, live_ids))
+        if observe_mode == "control" and isinstance(final_pos, (list, tuple)) and len(final_pos) == 3:
+            # the control observer must not attract any guard: no guard may
+            # come within CONTROL_MIN_GUARD_DIST of its real position
+            closest, closest_gid, closest_tick = None, None, None
+            for gid in ids:
+                for t, x, y, z in gs[gid][1]:
+                    d = math.hypot(x - float(final_pos[0]), z - float(final_pos[2]))
+                    if closest is None or d < closest:
+                        closest, closest_gid, closest_tick = d, gid, t
+            if closest is not None:
+                if closest < CONTROL_MIN_GUARD_DIST:
+                    fail("%s: guard %d came within %.2f m (< %.1f m) of the control observer at tick %d "
+                         "(observer position interfered with the patrol)" % (
+                             tag, closest_gid, closest, CONTROL_MIN_GUARD_DIST, closest_tick))
+                else:
+                    say("%s: closest guard distance %.2f m (>= %.1f m; observer not approached)" % (
+                        tag, closest, CONTROL_MIN_GUARD_DIST))
         for gid in ids:
             an, lc, _ = continuity(gs[gid][1], GUARD_MAX_SPEED, life.get(gid, ()))
             if an:
@@ -732,6 +797,33 @@ def check(res_dir):
                 identities["observer_a"][1] == identities["observer_b"][1]:
             fail("observer_a and observer_b are not independent clients: a=%r b=%r" % (
                 identities["observer_a"], identities["observer_b"]))
+        if isinstance(identities["observer_a"][2], int) and identities["observer_a"][2] == identities["observer_b"][2]:
+            fail("observer_a and observer_b report the same own_net %r (duplicated observer)" % (
+                identities["observer_a"][2]))
+        for tag in ("observer_a", "observer_b"):
+            on = identities[tag][2]
+            if isinstance(on, int) and own_net and on == own_net:
+                fail("%s own_net %d equals the live observer's own_net (not independent clients)" % (tag, on))
+    if observe_mode == "control":
+        # No guard may target a control observer (ALERT/COMBAT with the
+        # observer's net id), while the protocol observer still triggers the
+        # chase (checked in the chase section above against own_net).
+        control_nets = {}
+        for tag in ("observer_a", "observer_b"):
+            if tag in identities and isinstance(identities[tag][2], int):
+                control_nets[identities[tag][2]] = tag
+        if control_nets:
+            say("control observers own_net: %s (live observer own_net=%d)" % (control_nets, own_net))
+            attracted = []
+            for rec in states:
+                if int(rec.get("state", -1)) in (STATE_ALERT, STATE_COMBAT) and int(rec.get("target_id", 0)) in control_nets:
+                    attracted.append((control_nets[int(rec["target_id"])], int(rec.get("net_id", 0)),
+                                      int(rec.get("state", -1)), int(rec.get("tick", 0))))
+            if attracted:
+                fail("control group: a guard locked onto a control observer (ALERT/COMBAT with the observer's net id): %s" % (
+                    attracted[:4],))
+            else:
+                say("control group: no guard entered ALERT/COMBAT against either control observer")
     # live observer process exit code
     live_rc_path = os.path.join(res_dir, "exit", "live_observer.txt")
     if not os.path.isfile(live_rc_path):

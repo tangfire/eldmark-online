@@ -415,6 +415,16 @@ func test_probe_arguments_are_parsed() -> void:
 	assert_eq(obs.e2e_shots, "shots")
 	assert_eq(obs.e2e_ready, "ready_a", "--e2e-ready is kept verbatim")
 	assert_eq(base.e2e_ready, "", "no ready marker by default")
+	assert_eq(base.npc_observe_mode, "original", "observation mode defaults to original")
+	assert_eq(obs.npc_observe_mode, "original", "no mode flag keeps original")
+	var ctl: ClientConfig = ClientConfig.from_args(PackedStringArray([
+		"--npc-observe", "--npc-observe-mode=CONTROL",
+	]))
+	assert_eq(ctl.npc_observe_mode, "control", "--npc-observe-mode is lowercased")
+	var bad_mode: ClientConfig = ClientConfig.from_args(PackedStringArray(["--npc-observe-mode=far"]))
+	assert_eq(bad_mode.npc_observe_mode, "original", "an unknown observation mode falls back to original")
+	assert_eq(bad_mode.warnings.size(), 1, "with a warning")
+	assert_true(bad_mode.warnings[0].contains("far"))
 	assert_false(obs.social_probe, "the other probes stay off")
 	var party: ClientConfig = ClientConfig.from_args(PackedStringArray([
 		"--party-live=INVITER", "--e2e-run=batch-7",

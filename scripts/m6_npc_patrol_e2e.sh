@@ -30,6 +30,23 @@ KEY="${ZONE_TICKET_KEY:-m6-npc-key-2026}"
 HARNESS_KEY="e2e-ticket-key-0123456789abcdef"
 RUN_ID="$(date +%Y%m%d-%H%M%S)"
 RES="${E2E_RESULTS:-$ROOT/test-results/m6-npc/run-$RUN_ID}"
+# M6-3B.2 observation modes:
+#   original : protocol observer joins first (keep spawn, hidden), graphical
+#              observers take the spawn-based spots (A in the keep, B at the
+#              north leash spot) — the M6-3A/3B.1 regression.
+#   control  : the two graphical observers join FIRST (both keep spawns),
+#              walk to KEEP_SPOT and stay hidden inside the keep (no guard
+#              ever notices or approaches them); the protocol observer joins
+#              last and still triggers the expected chase.
+OBSERVE_MODE="${OBSERVE_MODE:-original}"
+case "$OBSERVE_MODE" in
+  original|control) ;;
+  *) echo "FAIL unknown OBSERVE_MODE=$OBSERVE_MODE (want original|control)" >&2; exit 2 ;;
+esac
+WATCH_S="${PATROL_LIVE_WATCH_S:-}"
+if [ -z "$WATCH_S" ]; then
+  if [ "$OBSERVE_MODE" = "control" ]; then WATCH_S=90; else WATCH_S=45; fi
+fi
 CLIENT="$ROOT/godot-client"
 COMPOSE_FILE="$ROOT/nakama-server/docker-compose.m6e2e.yml"
 NAKAMA_BASES="18450 18460 18470"
@@ -51,13 +68,16 @@ export M6_RUN_ID="$RUN_ID" M6_BUILD="$BUILD"
 # run_meta.json binds the evidence directory to this run: the cross-check
 # script requires the live report, both graphical reports and the final
 # metrics scrape to carry this run_id, zone, build and zone instance.
-python - "$RES/run_meta.json" "$RUN_ID" "$BUILD" <<'PY'
+python - "$RES/run_meta.json" "$RUN_ID" "$BUILD" "$OBSERVE_MODE" <<'PY'
 import json, sys
-path, run_id, build = sys.argv[1], sys.argv[2], sys.argv[3]
+path, run_id, build, mode = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 meta = {
     "run_id": run_id,
     "zone": "vado_gris",
     "build_version": build,
+    "observe_mode": mode,
+    "observe_spots": {"observer_a": "keep" if mode == "control" else "auto",
+                      "observer_b": "keep" if mode == "control" else "auto"},
     "observers": {
         "live": {"role": "npc_observe_live", "device_id": "protocol-live-observer", "display_name": "PatrolWatcher"},
         "observer_a": {"role": "npc_observe", "device_id": "m63a-ana-1", "display_name": "PatrolAna"},
@@ -136,38 +156,30 @@ done
 sleep 2
 note "OK   zone ready vado_gris UDP=$Z_PORT metrics=$Z_METRICS"
 
-echo "== observers: live protocol client + two graphical clients ==" | tee -a "$REPORT"
-( cd "$ROOT/go-zone-server" && PATROL_LIVE_ADDR="127.0.0.1:$Z_PORT" \
-    PATROL_LIVE_OUT="$(cygpath -m "$RES/live-observer.json")" \
-    PATROL_LIVE_GO="$(cygpath -m "$RES/go-signal")" \
-    PATROL_LIVE_DEBUG_URL="http://127.0.0.1:$Z_METRICS/debug/npcs" \
-    PATROL_LIVE_STATUS_URL="http://127.0.0.1:$Z_METRICS/status" \
-    PATROL_LIVE_RUN_ID="$RUN_ID" \
-    timeout 420 go test -count=1 -timeout 400s -run TestPatrolLiveObserver -v ./internal/e2e/ ) \
-    > "$RES/live-observer.log" 2>&1 &
-LIVE_PID=$!
-OBS_PIDS+=($LIVE_PID)
-# The live protocol observer joins FIRST (sessions=1 -> keep spawn (0,-4)),
-# then the two graphical clients take the next spawns.
-for _i in $(seq 1 60); do
-  curl -sf "http://127.0.0.1:$Z_METRICS/status" 2>/dev/null | grep -q '"sessions":1' && break
-  sleep 0.5
-done
-note "OK   protocol observer in zone (sessions=$(curl -sf "http://127.0.0.1:$Z_METRICS/status" 2>/dev/null))"
-# Phase 1 of the protocol observer watches the patrol from inside the keep
-# for OBSERVER_DELAY_S (guards need ~28 s to walk P0->P1->P2) before the
-# graphical clients join and the GO signal releases it to the chase.
-OBSERVER_DELAY_S="${OBSERVER_DELAY_S:-60}"
-note "     waiting ${OBSERVER_DELAY_S}s of undisturbed patrol before the graphical observers join"
-sleep "$OBSERVER_DELAY_S"
+echo "== observers: live protocol client + two graphical clients (mode=$OBSERVE_MODE) ==" | tee -a "$REPORT"
+note "OK   observe mode: $OBSERVE_MODE (live watch ${WATCH_S}s; control = graphical observers hidden inside the keep, original = spawn-based spots)"
+OBS_A_PID=0; OBS_B_PID=0; LIVE_PID=0
+start_live() {
+  ( cd "$ROOT/go-zone-server" && PATROL_LIVE_ADDR="127.0.0.1:$Z_PORT" \
+      PATROL_LIVE_OUT="$(cygpath -m "$RES/live-observer.json")" \
+      PATROL_LIVE_GO="$(cygpath -m "$RES/go-signal")" \
+      PATROL_LIVE_DEBUG_URL="http://127.0.0.1:$Z_METRICS/debug/npcs" \
+      PATROL_LIVE_STATUS_URL="http://127.0.0.1:$Z_METRICS/status" \
+      PATROL_LIVE_RUN_ID="$RUN_ID" \
+      PATROL_LIVE_WATCH_S="$WATCH_S" \
+      timeout 480 go test -count=1 -timeout 460s -run TestPatrolLiveObserver -v ./internal/e2e/ ) \
+      > "$RES/live-observer.log" 2>&1 &
+  LIVE_PID=$!
+  OBS_PIDS+=($LIVE_PID)
+}
 # Each graphical observer runs as a normal client at --max-fps 30 (lower GPU
 # pressure with two real windows); if one exits without its ready marker
 # (e.g. a Vulkan device-lost crash) it is relaunched once.
-OBS_A_PID=0; OBS_B_PID=0
 start_obs_a() {
   echo "attempt=$1 start=$(date -Is)" >> "$RES/exit/observer_a_attempts.txt"
   timeout 280 "$GODOT" --path "$CLIENT" --max-fps 30 -- --nakama="$NAKAMA" --device-id=m63a-ana-1 \
     --name=PatrolAna --realm=vardheim --zone=vado_gris --npc-observe \
+    --npc-observe-mode="$OBSERVE_MODE" \
     --e2e-ready="$(cygpath -m "$RES/observer_a/ready")" \
     --e2e-report="$(cygpath -m "$RES/observer_a/report.json")" \
     --e2e-shots="$(cygpath -m "$RES/observer_a")" >> "$RES/observer_a/client.log" 2>&1 &
@@ -178,51 +190,84 @@ start_obs_b() {
   echo "attempt=$1 start=$(date -Is)" >> "$RES/exit/observer_b_attempts.txt"
   timeout 280 "$GODOT" --path "$CLIENT" --max-fps 30 -- --nakama="$NAKAMA" --device-id=m63a-bruno-1 \
     --name=PatrolBruno --realm=vardheim --zone=vado_gris --npc-observe \
+    --npc-observe-mode="$OBSERVE_MODE" \
     --e2e-ready="$(cygpath -m "$RES/observer_b/ready")" \
     --e2e-report="$(cygpath -m "$RES/observer_b/report.json")" \
     --e2e-shots="$(cygpath -m "$RES/observer_b")" >> "$RES/observer_b/client.log" 2>&1 &
   OBS_B_PID=$!
   OBS_PIDS+=($OBS_B_PID)
 }
-start_obs_a 1
-start_obs_b 1
-ready_a=0; ready_b=0; tries_a=0; tries_b=0
-for _i in $(seq 1 180); do
-  [ -f "$RES/observer_a/ready" ] && ready_a=1
-  [ -f "$RES/observer_b/ready" ] && ready_b=1
-  if [ "$ready_a" = 0 ] && ! kill -0 "$OBS_A_PID" 2>/dev/null; then
-    wait "$OBS_A_PID" 2>/dev/null; _rc=$?
-    echo "attempt=$((tries_a+1)) exit=$_rc before_ready=1" >> "$RES/exit/observer_a_attempts.txt"
-    if [ "$tries_a" -lt 1 ]; then
-      tries_a=$((tries_a+1))
-      note "WARN observer_a exited before its ready marker (rc=$_rc); relaunch attempt $tries_a"
-      rm -f "$RES/observer_a/ready"
-      start_obs_a $((tries_a+1))
-    else
-      ready_a=2
+tries_a=0; tries_b=0
+wait_observers_ready() {
+  local ready_a=0 ready_b=0 _rc=0
+  for _i in $(seq 1 180); do
+    [ -f "$RES/observer_a/ready" ] && ready_a=1
+    [ -f "$RES/observer_b/ready" ] && ready_b=1
+    if [ "$ready_a" = 0 ] && ! kill -0 "$OBS_A_PID" 2>/dev/null; then
+      wait "$OBS_A_PID" 2>/dev/null; _rc=$?
+      echo "attempt=$((tries_a+1)) exit=$_rc before_ready=1" >> "$RES/exit/observer_a_attempts.txt"
+      if [ "$tries_a" -lt 1 ]; then
+        tries_a=$((tries_a+1))
+        note "WARN observer_a exited before its ready marker (rc=$_rc); relaunch attempt $tries_a"
+        rm -f "$RES/observer_a/ready"
+        start_obs_a $((tries_a+1))
+      else
+        ready_a=2
+      fi
     fi
-  fi
-  if [ "$ready_b" = 0 ] && ! kill -0 "$OBS_B_PID" 2>/dev/null; then
-    wait "$OBS_B_PID" 2>/dev/null; _rc=$?
-    echo "attempt=$((tries_b+1)) exit=$_rc before_ready=1" >> "$RES/exit/observer_b_attempts.txt"
-    if [ "$tries_b" -lt 1 ]; then
-      tries_b=$((tries_b+1))
-      note "WARN observer_b exited before its ready marker (rc=$_rc); relaunch attempt $tries_b"
-      rm -f "$RES/observer_b/ready"
-      start_obs_b $((tries_b+1))
-    else
-      ready_b=2
+    if [ "$ready_b" = 0 ] && ! kill -0 "$OBS_B_PID" 2>/dev/null; then
+      wait "$OBS_B_PID" 2>/dev/null; _rc=$?
+      echo "attempt=$((tries_b+1)) exit=$_rc before_ready=1" >> "$RES/exit/observer_b_attempts.txt"
+      if [ "$tries_b" -lt 1 ]; then
+        tries_b=$((tries_b+1))
+        note "WARN observer_b exited before its ready marker (rc=$_rc); relaunch attempt $tries_b"
+        rm -f "$RES/observer_b/ready"
+        start_obs_b $((tries_b+1))
+      else
+        ready_b=2
+      fi
     fi
+    if [ "$ready_a" != 0 ] && [ "$ready_b" != 0 ]; then break; fi
+    sleep 0.5
+  done
+  if [ "$ready_a" = 1 ] && [ "$ready_b" = 1 ]; then
+    note "OK   both graphical observers at their observation spots (mode=$OBSERVE_MODE)"
+  else
+    note "WARN observers not both ready (a=$ready_a b=$ready_b)"
   fi
-  if [ "$ready_a" != 0 ] && [ "$ready_b" != 0 ]; then break; fi
-  sleep 0.5
-done
-if [ "$ready_a" = 1 ] && [ "$ready_b" = 1 ]; then
-  note "OK   both graphical observers at their safe spots; releasing the protocol observer"
+}
+if [ "$OBSERVE_MODE" = "control" ]; then
+  # Control group: the graphical observers join FIRST so both get the two
+  # keep spawns (0,-4) and (0,4); they walk to KEEP_SPOT (2,1) inside the
+  # keep and record the patrol undisturbed. The GO file is ready before the
+  # protocol observer starts, so its phase 1 ends at once; it joins LAST
+  # (session 3, spawn (0,-10)) and performs the chase choreography.
+  start_obs_a 1
+  start_obs_b 1
+  wait_observers_ready
+  : > "$RES/go-signal"
+  start_live
+  note "OK   protocol observer started after the control observers (sessions=$(curl -sf "http://127.0.0.1:$Z_METRICS/status" 2>/dev/null))"
 else
-  note "WARN observers not both ready (a=$ready_a b=$ready_b); releasing the protocol observer anyway"
+  # Original group: the protocol observer joins FIRST (session 1 -> keep
+  # spawn (0,-4)), watches the patrol from inside the keep for
+  # OBSERVER_DELAY_S, then the graphical observers join (session 2 spawns
+  # inside the keep, session 3 outside -> spawn-based spots) and the GO
+  # signal releases the protocol observer.
+  start_live
+  for _i in $(seq 1 60); do
+    curl -sf "http://127.0.0.1:$Z_METRICS/status" 2>/dev/null | grep -q '"sessions":1' && break
+    sleep 0.5
+  done
+  note "OK   protocol observer in zone (sessions=$(curl -sf "http://127.0.0.1:$Z_METRICS/status" 2>/dev/null))"
+  OBSERVER_DELAY_S="${OBSERVER_DELAY_S:-60}"
+  note "     waiting ${OBSERVER_DELAY_S}s of undisturbed patrol before the graphical observers join"
+  sleep "$OBSERVER_DELAY_S"
+  start_obs_a 1
+  start_obs_b 1
+  wait_observers_ready
+  : > "$RES/go-signal"
 fi
-: > "$RES/go-signal"
 # Each process's own exit code is kept: the cross-check script requires the
 # final live observer, observer_a and observer_b exit codes to be 0.
 wait "$LIVE_PID" 2>/dev/null; LIVE_RC=$?
