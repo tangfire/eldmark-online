@@ -36,6 +36,20 @@ const (
 	MaxEntities = 64
 )
 
+// Corpse and reinforcement rules (npc_spawner_system.gd, M6-3C §E).
+const (
+	// NpcCorpseTicks is CORPSE_TICKS: a dead NPC body stays in the world for
+	// 5 s and is then removed (its own respawn clock is separate).
+	NpcCorpseTicks = 300
+	// ReinforcementRadius is REINFORCEMENT_RADIUS: where the adds appear
+	// around the boss that called them.
+	ReinforcementRadius = 3.5
+	// The spawner seeds each reinforcement brain with
+	// 900001 + reinforcements_total * 7919 (deterministic regardless of id).
+	ReinforcementSeedBase = 900001
+	ReinforcementSeedStep = 7919
+)
+
 // EventBody is a server-decided event before per-session sequencing.
 type EventBody struct {
 	Tick       uint32
@@ -135,6 +149,18 @@ func (h *entityHistory) at(tick uint32) (Vec3, float64, bool) {
 	return e.pos, e.yaw, true
 }
 
+// pendingSpawn is a spawner respawn waiting for its clock after the corpse
+// was removed at CORPSE_TICKS: the replacement is a NEW body (new net id,
+// fresh brain) at the post, like the original spawner creating a member.
+type pendingSpawn struct {
+	at   uint32
+	name string
+	def  NpcDefinition
+	pos  Vec3
+	yaw  float64
+	side int
+}
+
 // World owns every entity in one zone plus the pending event stream.
 type World struct {
 	Arena     Arena
@@ -193,6 +219,13 @@ type World struct {
 	navSearchNanos atomic.Uint64
 	navSearchMax   atomic.Uint64
 	navSearchZero  atomic.Uint64
+
+	// Reinforcements (M6-3C §E): living and dead adds called by a boss,
+	// keyed by the fortress they belong to ("" for a standalone boss) and a
+	// bounded queue of spawner respawns whose body expired before its clock.
+	extras             map[string][]uint16
+	reinforcementTotal int
+	pendingSpawns      []pendingSpawn
 
 	// InputDebug logs one line per player tick that carries buttons or an
 	// active combat action (cmd flag -debug-inputs): the E2E trace that
@@ -358,10 +391,19 @@ func (w *World) SpawnPlayer(name string, side int, pos Vec3, yaw float64, spawnT
 // SpawnNpc adds a hostile NPC driven by an NpcBrain (M5: aggro/attack/leash
 // domain). The spawn position doubles as the leash post.
 func (w *World) SpawnNpc(name string, def NpcDefinition, pos Vec3, yaw float64, spawnTick uint32) *Entity {
+	seed := int64(0)
+	return w.spawnNpcInternal(name, def, pos, yaw, spawnTick, SideNeutral, seed)
+}
+
+// spawnNpcInternal builds an NPC body with an explicit side before its SPAWN
+// is queued and an optional explicit RNG seed (0 = the identity seed).
+func (w *World) spawnNpcInternal(name string, def NpcDefinition, pos Vec3, yaw float64,
+	spawnTick uint32, side int, seed int64) *Entity {
 	id := w.NextNetID
 	w.NextNetID++
 	e := &Entity{
 		NetID: id, Type: EntityNpc, Name: name, SpawnTick: spawnTick,
+		Side:   side,
 		Char:   CharState{Pos: pos, Yaw: yaw, Grounded: true},
 		Combat: NewCombatState(),
 		Health: def.MaxHealth, MaxHealth: def.MaxHealth,
@@ -372,12 +414,84 @@ func (w *World) SpawnNpc(name string, def NpcDefinition, pos Vec3, yaw float64, 
 	} else if wdef := NpcWeapon(def.WeaponID); wdef != nil {
 		e.Combat.SetWeapon(wdef)
 	}
-	e.Npc = newNpcBrain(def, id, spawnTick)
+	if seed == 0 {
+		e.Npc = newNpcBrain(def, id, spawnTick)
+	} else {
+		e.Npc = newNpcBrainSeeded(def, id, spawnTick, seed)
+	}
 	e.Npc.restYaw = yaw
 	e.Npc.stuckRef = pos
 	w.add(e)
 	w.emitSpawn(e)
 	return e
+}
+
+// requestReinforcements is NpcSpawnerSystem._spawn_reinforcements: it spawns
+// up to count adds of definition defID ("hollow" -> HollowGuard) around the
+// caller, minus the adds of its fortress that are still alive (never more
+// than count alive at once), on the caller's side, yawed outward and already
+// alerted with the caller's target. Returns how many it created.
+func (w *World) requestReinforcements(caller *Entity, defID string, count int, tick uint32) int {
+	if caller == nil || count <= 0 || defID != "hollow" {
+		return 0
+	}
+	def := HollowGuard()
+	if w.extras == nil {
+		w.extras = make(map[string][]uint16)
+	}
+	fortID := ""
+	if site := w.siteOfDefender(caller.NetID); site != nil {
+		fortID = site.ID
+	}
+	wanted := count - w.aliveExtras(fortID)
+	created := 0
+	for index := 0; index < wanted; index++ {
+		angle := 2*math.Pi*float64(index)/float64(count) + 0.5
+		pos := caller.Char.Pos.Add(Vec3{X: math.Cos(angle) * ReinforcementRadius, Z: math.Sin(angle) * ReinforcementRadius})
+		seed := int64(ReinforcementSeedBase + w.reinforcementTotal*ReinforcementSeedStep)
+		e := w.spawnNpcInternal("Hollow Guard", def, pos, angle+math.Pi, tick, caller.Side, seed)
+		w.extras[fortID] = append(w.extras[fortID], e.NetID)
+		w.reinforcementTotal++
+		created++
+		// The spawner alerts the add with the caller's target (if still valid).
+		e.Npc.receiveAlert(caller.Npc.targetID, tick, e, w)
+	}
+	return created
+}
+
+// aliveExtras counts the living reinforcement adds of a fortress.
+func (w *World) aliveExtras(fortID string) int {
+	total := 0
+	for _, id := range w.extras[fortID] {
+		if e := w.entities[id]; e != nil && !e.Dead {
+			total++
+		}
+	}
+	return total
+}
+
+// retireExtras withdraws every reinforcement add of a fortress (living and
+// corpses) when the defenders are retired, the owner changes or the fort
+// resets.
+func (w *World) retireExtras(fortID string) {
+	for _, id := range w.extras[fortID] {
+		if w.entities[id] != nil {
+			w.RemoveEntity(id, protocol.DespawnKick)
+		}
+	}
+	delete(w.extras, fortID)
+}
+
+// removeExtraRef drops a removed body from the reinforcement registry.
+func (w *World) removeExtraRef(netID uint16) {
+	for fortID, ids := range w.extras {
+		for i, id := range ids {
+			if id == netID {
+				w.extras[fortID] = append(ids[:i], ids[i+1:]...)
+				break
+			}
+		}
+	}
 }
 
 func (w *World) SpawnDummy(pos Vec3, yaw float64, spawnTick uint32) *Entity {
@@ -403,6 +517,7 @@ func (w *World) RemoveEntity(netID uint16, reason uint8) {
 	delete(w.entities, netID)
 	delete(w.history, netID)
 	delete(w.contributions, netID) // the life's ledger dies with the body
+	w.removeExtraRef(netID)
 	for i, id := range w.order {
 		if id == netID {
 			w.order = append(w.order[:i], w.order[i+1:]...)
@@ -963,6 +1078,7 @@ func (w *World) NPCKillCredit(victim *Entity, tick uint32, req CreditRequest) (C
 }
 
 func (w *World) stepLifecycle(tick uint32) {
+	var expired []uint16
 	for _, id := range w.order {
 		e := w.entities[id]
 		switch e.Type {
@@ -971,44 +1087,88 @@ func (w *World) stepLifecycle(tick uint32) {
 				e.Health = e.MaxHealth
 			}
 		case EntityPlayer, EntityNpc:
-			if e.Dead && tick >= e.RespawnTick {
-				e.Dead = false
-				e.Health = e.MaxHealth
-				e.Char.Pos = e.SpawnPos
-				e.Char.Vel = Vec3{}
-				e.Char.Yaw = e.SpawnYaw
-				e.Char.Grounded = true
-				e.Char.PrevButtons = 0
-				e.Char.CoyoteTicks = 0
-				e.Char.JumpBufferTicks = 0
-				e.Combat.Reset()
-				e.LastDamagedTick = 0
-				e.DeathTick = 0
-				e.DamageFrom = nil
-				// Respawn points (fortress.md section 5): with the fortress
-				// slice active a player respawns at a valid fort marker of
-				// their realm or at their camp; otherwise at the join spawn.
-				if e.Type == EntityPlayer && len(w.fortOrder) > 0 {
-					if p, ok := RespawnPointFor(e.Side, w.respawnTable, w.fortStates(),
-						int64(tick)); ok {
-						e.Char.Pos = p.Pos
-						e.Char.Yaw = p.Yaw
-						e.SpawnPos = p.Pos
-						e.SpawnYaw = p.Yaw
-					}
-				}
-				if e.Npc != nil {
-					e.Npc.OnRespawn(tick, e.SpawnYaw)
-					// Same net id after a respawn is a NEW life
-					// (M6-2C.1b): the old contribution ledger must never
-					// bleed into the next fight.
-					w.respawnContribution(id)
-				}
-				w.respawns.Add(1)
-				w.emit(EventBody{Tick: tick, Kind: protocol.EventRespawn, Target: id})
+			if !e.Dead {
+				continue
+			}
+			if tick >= e.RespawnTick {
+				// Same-body respawn (the short spawner clocks of the slice:
+				// respawn_base <= CORPSE_TICKS, and the players' 5 s).
+				w.respawnBody(e, id, tick)
+				continue
+			}
+			// Corpse clock (M6-3C §E): an NPC body that did not respawn
+			// within CORPSE_TICKS is removed now, independent of its later
+			// spawner respawn clock.
+			if e.Type == EntityNpc && e.DeathTick != 0 && tick-e.DeathTick >= NpcCorpseTicks {
+				expired = append(expired, id)
 			}
 		}
 	}
+	for _, id := range expired {
+		e := w.entities[id]
+		if e == nil {
+			continue
+		}
+		if e.Npc != nil && e.Npc.Def.RespawnTicks < math.MaxInt32 {
+			// A finite spawner clock beyond the corpse window: the
+			// replacement is a fresh body when the clock is due.
+			w.pendingSpawns = append(w.pendingSpawns, pendingSpawn{
+				at: e.RespawnTick, name: e.Name, def: e.Npc.Def,
+				pos: e.SpawnPos, yaw: e.SpawnYaw, side: e.Side,
+			})
+		}
+		w.RemoveEntity(id, protocol.DespawnLeave)
+	}
+	// Spawner respawns whose clock came due after the corpse was removed.
+	if len(w.pendingSpawns) > 0 {
+		kept := w.pendingSpawns[:0]
+		for _, p := range w.pendingSpawns {
+			if tick >= p.at {
+				w.spawnNpcInternal(p.name, p.def, p.pos, p.yaw, tick, p.side, 0)
+				continue
+			}
+			kept = append(kept, p)
+		}
+		w.pendingSpawns = kept
+	}
+}
+
+// respawnBody revives a dead body at its spawn point: full health, rest
+// combat state, fresh NPC brain life (OnRespawn) and a new contribution
+// generation.
+func (w *World) respawnBody(e *Entity, id uint16, tick uint32) {
+	e.Dead = false
+	e.Health = e.MaxHealth
+	e.Char.Pos = e.SpawnPos
+	e.Char.Vel = Vec3{}
+	e.Char.Yaw = e.SpawnYaw
+	e.Char.Grounded = true
+	e.Char.PrevButtons = 0
+	e.Char.CoyoteTicks = 0
+	e.Char.JumpBufferTicks = 0
+	e.Combat.Reset()
+	e.LastDamagedTick = 0
+	e.DeathTick = 0
+	e.DamageFrom = nil
+	// Respawn points (fortress.md section 5): with the fortress slice active
+	// a player respawns at a valid fort marker of their realm or at their
+	// camp; otherwise at the join spawn.
+	if e.Type == EntityPlayer && len(w.fortOrder) > 0 {
+		if p, ok := RespawnPointFor(e.Side, w.respawnTable, w.fortStates(), int64(tick)); ok {
+			e.Char.Pos = p.Pos
+			e.Char.Yaw = p.Yaw
+			e.SpawnPos = p.Pos
+			e.SpawnYaw = p.Yaw
+		}
+	}
+	if e.Npc != nil {
+		e.Npc.OnRespawn(tick, e.SpawnYaw)
+		// Same net id after a respawn is a NEW life (M6-2C.1b): the old
+		// contribution ledger must never bleed into the next fight.
+		w.respawnContribution(id)
+	}
+	w.respawns.Add(1)
+	w.emit(EventBody{Tick: tick, Kind: protocol.EventRespawn, Target: id})
 }
 
 // npcToken is one live attack claim (attack_tokens.gd).

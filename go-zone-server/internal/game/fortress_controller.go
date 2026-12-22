@@ -397,6 +397,9 @@ func (w *World) retireDefenders(site *FortressSite, tick uint32) {
 	site.guards = map[uint16]int{}
 	site.captainNetID = 0
 	site.guardsDueNotified = false
+	// The Captain's reinforcements leave with the defenders (capture,
+	// owner change, full reset: npc_spawner_system._retire_extras).
+	w.retireExtras(site.ID)
 }
 
 // applyDefenderMode is the PassiveDefenders E2E knob: statue brain and a

@@ -864,6 +864,7 @@ func (b *NpcBrain) thinkCombat(tick uint32, self *Entity, w *World) {
 	// the floor / circling under the bridge.
 	sameFloor := math.Abs(pos.Y-target.Char.Pos.Y) <= NpcSameFloorTol
 	b.planYaw = yawToward(pos, target.Char.Pos)
+	b.maybeCallReinforcements(tick, self, w)
 
 	// Mid-attack (or still inside the press window): only aim and renew the
 	// token (hfsm: "it only aims, and renews its token").
@@ -968,6 +969,29 @@ func (b *NpcBrain) startBlock(tick uint32) {
 	b.planned = npcPlanNone
 	b.planMoveX, b.planMoveY = 0, 0
 }
+
+// maybeCallReinforcements is hfsm _maybe_call_reinforcements: when the
+// boss's health drops to or below the configured fraction it calls its adds
+// once per life, only while another living companion of its group remains.
+// Returning home and healing does not re-arm the call; only a full reset or
+// a new life does (rearm_reinforcements / OnRespawn).
+func (b *NpcBrain) maybeCallReinforcements(tick uint32, self *Entity, w *World) {
+	if b.reinforced || b.Def.ReinforcementID == "" || b.Def.ReinforcementCount <= 0 {
+		return
+	}
+	if float64(self.Health) > float64(self.MaxHealth)*b.Def.ReinforcementHealthFraction {
+		return
+	}
+	b.reinforced = true
+	if w == nil || !w.groupHasLivingAlly(b.NetID) {
+		return
+	}
+	w.requestReinforcements(self, b.Def.ReinforcementID, b.Def.ReinforcementCount, tick)
+}
+
+// rearmReinforcements gives the call back (hfsm rearm_reinforcements: the
+// full neutral reset of the Hollow re-arms the Captain still alive).
+func (b *NpcBrain) rearmReinforcements() { b.reinforced = false }
 
 // gapTicks is hfsm _gap_ticks: attack_gap_s * 60.
 func (b *NpcBrain) gapTicks() int {
