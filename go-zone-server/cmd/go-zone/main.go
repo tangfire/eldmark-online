@@ -166,52 +166,15 @@ func main() {
 			[]byte(*ticketKey), *zoneID, log)
 		settler.Start()
 		// Exactly ONE settlement entry (M6-2C-NIGHT-02 N): the original
-		// single-killer path (default, unchanged) or the party
-		// contribution chain — never both, so nothing is ever paid twice.
-		world.SetNPCKillSink(func(killer, victim *game.Entity, tick uint32) {
-			xp, gold, pays := reward.ForVictim(victim.Name)
-			if !*partyRewards {
-				// the ORIGINAL path, byte-for-byte (default = safe)
-				if pays {
-					settler.Submit(reward.Grant{
-						GrantID:     fmt.Sprintf("kill:%s:%d:%d", *zoneID, tick, victim.NetID),
-						CharacterID: killer.CharacterID,
-						UserID:      killer.UserID,
-						XP:          int64(xp),
-						Gold:        int64(gold),
-					})
-				}
-				settler.SubmitGameplay(reward.GameplayEvent{
-					EventID: fmt.Sprintf("kill:%s:%d:%d", *zoneID, tick, victim.NetID),
-					Type:    "kill_npc",
-					Target:  victim.Name,
-					Participants: []reward.EventSubject{
-						{UserID: killer.UserID, CharacterID: killer.CharacterID},
-					},
-				})
-				return
+		// single-killer path (default, unchanged) or the party contribution
+		// chain — never both, so nothing is ever paid twice.
+		rosters := func() [][]string {
+			if reporter == nil {
+				return nil
 			}
-			var rosters [][]string
-			if reporter != nil {
-				rosters = control.RosterParties(reporter.Rosters())
-			}
-			set, err := world.KillRewardIntents(victim, tick, rosters, xp, gold, []byte(*ticketKey))
-			if err != nil {
-				// explicit, total abort: unknown identity or an
-				// unevaluable kill — no partial payment, nothing
-				// fabricated (the retry story is documented in
-				// PARTY_MIGRATION; there is no persistent redelivery).
-				log.Error("party kill intents aborted", "err", err,
-					"victim", victim.Name, "tick", tick)
-				return
-			}
-			if pays {
-				for _, g := range set.Grants {
-					settler.Submit(g)
-				}
-			}
-			settler.SubmitGameplay(set.Event)
-		})
+			return control.RosterParties(reporter.Rosters())
+		}
+		world.InstallKillRewardSink(settler, *zoneID, *partyRewards, rosters, log)
 		world.SetFortCaptureSink(func(fortID string, capturerIDs []uint16, tick uint32) {
 			subjects := make([]reward.EventSubject, 0, len(capturerIDs))
 			for _, id := range capturerIDs {

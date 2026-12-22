@@ -83,6 +83,35 @@ const EVENT_BUFFER_CAP: int =512
 var _snapshot_asm := GoSnapshotAssembler.new()
 var _own_net_id: int = 0
 var _dummy_net_id: int = 0
+## Max health per remote net id, learned from the SPAWN event (v3 carries
+## max_health): the snapshot record only has the raw health, so quantizing
+## with an assumed 100 made the 300/500 HP NPCs' health bars stay full until
+## their last 100 points (M6-3C §F).
+var _max_health_by_net: Dictionary = {}
+## NPC display name -> weapon (the Go wire carries no weapon id; the client
+## already owns the npc_* weapon and clip resources, so the transport tells
+## the remote view which weapon the body holds through a LOADOUT event).
+const NPC_WEAPONS: Dictionary = {
+	"Hollow Guard": &"npc_hollow",
+	"Bandit Swordsman": &"npc_guard",
+	"Garrison Guard": &"npc_guard",
+	"Ford Captain": &"npc_captain",
+	"Garrison Captain": &"npc_captain",
+}
+## Go zone CombatCatalog attack ids (alphabetical order of the attack names)
+## -> client CombatCatalog attack id, for HIT events (own and remote).
+const ZONE_ATTACK_NAMES: Dictionary = {
+	1: &"npc_captain_crush",
+	2: &"npc_captain_sweep",
+	3: &"npc_guard_bash",
+	4: &"npc_guard_slash",
+	5: &"npc_hollow_slam",
+	6: &"npc_hollow_swipe",
+	7: &"sword_heavy",
+	8: &"sword_light_1",
+	9: &"sword_light_2",
+	10: &"sword_light_3",
+}
 var _own_attack_catalog_id: int = 0
 var _malformed: int = 0
 var _dropped_out: int = 0
@@ -641,8 +670,11 @@ func _apply_snapshot(d: Dictionary) -> void:
 		else:
 			record.flags = 0
 		record.action = entity["action"]
-		# The training dummy keeps its original 300 HP on the zone; players 100.
-		var max_health: int = 300 if entity["net_id"] == _dummy_net_id else 100
+		# Max health from the entity's SPAWN when known (NPCs 300/500 HP),
+		# else the slice defaults: training dummy 300, players 100.
+		var max_health: int = int(_max_health_by_net.get(int(entity["net_id"]), 0))
+		if max_health <= 0:
+			max_health = 300 if entity["net_id"] == _dummy_net_id else 100
 		record.health_q = EntityRecord.quantize_health(entity["health"], max_health)
 		snap.records.append(record)
 	packet_received.emit(SERVER_PEER, snap.encode())
@@ -805,10 +837,17 @@ func _deliver_event_dict(d: Dictionary) -> void:
 			_dropped_in += 1
 
 
-## The zone's attack id is a per-swing counter, not a catalog id: translate it
-## through the attack tracked from our own snapshots (the zone slice has no
-## NPC attacks, so only the own character's swings carry a real id).
-func _attack_id_for(attacker: int, _zone_attack_id: int) -> int:
+## Translates the zone's catalog attack id (1..10: sword_shield and the NPC
+## weapons npc_guard/npc_hollow/npc_captain) into the client's CombatCatalog
+## attack id by name, so HIT events from NPCs (and own heavies) reach the
+## feedback/VFX with the real attack (heavy vs light, crush, bash...). An
+## unknown id falls back to the own attack tracked from our snapshots.
+func _attack_id_for(attacker: int, zone_attack_id: int) -> int:
+	var attack_name: StringName = ZONE_ATTACK_NAMES.get(zone_attack_id, &"")
+	if attack_name != &"":
+		var mapped: int = CombatCatalog.attack_id(attack_name)
+		if mapped != 0:
+			return mapped
 	if attacker != 0 and attacker == _own_net_id:
 		return _own_attack_catalog_id
 	return 0
@@ -842,7 +881,19 @@ func _emit_spawn(d: Dictionary) -> void:
 	spawn.state.grounded = true
 	spawn.display_name = d["name"]
 	spawn.level = 0
+	var spawn_max_health: int = int(d.get("max_health", 0))
+	if spawn_max_health > 0:
+		_max_health_by_net[spawn.net_id] = spawn_max_health
 	packet_received.emit(SERVER_PEER, spawn.encode())
+	# The Go wire has no weapon id: an NPC body's weapon is derived from its
+	# display name and announced with the original LOADOUT event so the
+	# remote animator picks the npc_* clip set for the action byte.
+	var weapon_name: StringName = NPC_WEAPONS.get(spawn_name, &"")
+	if not spawn.is_yours and weapon_name != &"":
+		var npc_weapon: int = CombatCatalog.weapon_id(weapon_name)
+		if npc_weapon != 0:
+			_deliver_event(NetMessages.EntityEvent.loadout(
+					spawn.net_id, int(d["tick"]), 0, npc_weapon, 0, 0))
 
 
 func _emit_despawn(d: Dictionary) -> void:
@@ -855,6 +906,7 @@ func _emit_despawn(d: Dictionary) -> void:
 				_fort_net_id, int(d["tick"]), reason & 0x0F, (reason >> 4) & 0x0F)
 		_deliver_event(war)
 		return
+	_max_health_by_net.erase(target)
 	var despawn := NetMessages.EntityDespawn.new()
 	despawn.net_id = d["target"]
 	despawn.despawn_tick = d["tick"]
