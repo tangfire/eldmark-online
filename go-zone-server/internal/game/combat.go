@@ -471,6 +471,24 @@ func (c *CombatState) ActiveAttackAt(tick uint32) *AttackDef {
 	return nil
 }
 
+// ActiveAbilityHitAt returns the melee hit of an ability in its active
+// window at tick (shield_bash / shield_rush); nil when the ability has no
+// sector shape or is outside [cast, cast+active).
+func (c *CombatState) ActiveAbilityHitAt(tick uint32) *AttackDef {
+	if c.Action != ActionAbility || c.Ability == nil {
+		return nil
+	}
+	ab := c.Ability
+	if ab.Hit == nil || ab.Hit.Shape.RangeM <= 0 {
+		return nil
+	}
+	rel := int(tick - c.ActionTick)
+	if rel >= ab.ActiveFrom() && rel < ab.ActiveTo() {
+		return ab.Hit
+	}
+	return nil
+}
+
 // HyperArmorAt is Combatant.frozen.hyper_armor: the character is in the
 // active window of an attack with hyper armor (it ignores stagger/knockback).
 func (c *CombatState) HyperArmorAt(tick uint32) bool {
@@ -513,6 +531,9 @@ func (c *CombatState) Step(in Input, grounded bool, tick uint32, prevButtons uin
 	// heavy nor launch a charge at the maximum.
 	real := in.Buttons&btnSubstituted == 0
 	c.NoStamina = false
+	// Movement effect slots (slow/root) expire on their end tick before the
+	// action output is built (AbilityRules.expire_move_effects).
+	c.ExpireMoveEffects(tick)
 
 	// 1. actions that end.
 	c.finishExpired(tick, w, grounded)
@@ -624,7 +645,9 @@ func (c *CombatState) Step(in Input, grounded bool, tick uint32, prevButtons uin
 	c.commitAbility(tick)
 
 	if c.Action == ActionNone {
-		return RestOutput()
+		out := RestOutput()
+		c.applyMoveEffectsToOutput(&out)
+		return out
 	}
 	return c.output(tick, w)
 }
@@ -770,6 +793,7 @@ func (c *CombatState) tryAbility(slot int, tick uint32, w *WeaponDef, grounded b
 	c.ChargeStartTick = 0
 	c.KnockbackX, c.KnockbackZ = 0, 0
 	c.CCUntilTick = 0
+	c.HitTargets = map[uint16]bool{}
 	return tryStarted
 }
 
@@ -839,6 +863,7 @@ func (c *CombatState) tryConsumable(index int, tick uint32, w *WeaponDef, ground
 	c.ChargeStartTick = 0
 	c.KnockbackX, c.KnockbackZ = 0, 0
 	c.CCUntilTick = 0
+	c.HitTargets = map[uint16]bool{}
 	return tryStarted
 }
 
@@ -1287,6 +1312,145 @@ func (c *CombatState) leaveImposed(tick uint32) {
 	c.LightOfPress = false
 }
 
+// Interruptible mirrors CombatDirector.is_interruptible: the cast phase
+// [0, cast) of a consumable or an ability with interrupt_on_damage.
+func (c *CombatState) Interruptible(tick uint32) bool {
+	if c.Action != ActionAbility || c.Ability == nil {
+		return false
+	}
+	ab := c.Ability
+	if ab.ConsumableIndex < 0 && !ab.InterruptOnDamage {
+		return false
+	}
+	return int(tick-c.ActionTick) < ab.CastTicks
+}
+
+// ImposeInterrupt mirrors ActionMachine.impose_interrupt: a cast cut before
+// its commit leaves REARM_TICKS in its slot and returns to NONE.
+func (c *CombatState) ImposeInterrupt(tick uint32) bool {
+	if !c.Interruptible(tick) {
+		return false
+	}
+	c.rearmAfterInterrupt(tick)
+	c.leaveImposed(tick)
+	c.toNone()
+	return true
+}
+
+// ImposeMoveEffect mirrors ActionMachine.impose_move_effect: occupies the
+// slot of effectID (extending it), else a free slot, else the earliest end.
+func (c *CombatState) ImposeMoveEffect(effectID uint8, untilTick uint32) {
+	if effectID == 0 {
+		return
+	}
+	for i := 0; i < 2; i++ {
+		if c.MoveEffectIDs[i] == effectID {
+			if untilTick > c.MoveEffectUntil[i] {
+				c.MoveEffectUntil[i] = untilTick
+			}
+			return
+		}
+	}
+	for i := 0; i < 2; i++ {
+		if c.MoveEffectIDs[i] == 0 {
+			c.MoveEffectIDs[i] = effectID
+			c.MoveEffectUntil[i] = untilTick
+			return
+		}
+	}
+	earliest := 0
+	for i := 1; i < 2; i++ {
+		if c.MoveEffectUntil[i] < c.MoveEffectUntil[earliest] {
+			earliest = i
+		}
+	}
+	c.MoveEffectIDs[earliest] = effectID
+	c.MoveEffectUntil[earliest] = untilTick
+}
+
+// RemoveMoveEffect empties the slot holding effectID.
+func (c *CombatState) RemoveMoveEffect(effectID uint8) {
+	for i := 0; i < 2; i++ {
+		if c.MoveEffectIDs[i] == effectID {
+			c.MoveEffectIDs[i] = 0
+			c.MoveEffectUntil[i] = 0
+		}
+	}
+}
+
+// ClearMoveEffects empties both movement effect slots.
+func (c *CombatState) ClearMoveEffects() {
+	c.MoveEffectIDs = [2]uint8{}
+	c.MoveEffectUntil = [2]uint32{}
+}
+
+// ExpireMoveEffects clears slots whose end tick is reached.
+func (c *CombatState) ExpireMoveEffects(tick uint32) {
+	for i := 0; i < 2; i++ {
+		if c.MoveEffectIDs[i] != 0 && c.MoveEffectUntil[i] <= tick {
+			c.MoveEffectIDs[i] = 0
+			c.MoveEffectUntil[i] = 0
+		}
+	}
+}
+
+// MoveSpeedFactor mirrors AbilityRules.apply_move_effects: slowest * fastest
+// over the occupied slots (1.0 with none).
+func (c *CombatState) MoveSpeedFactor() float64 {
+	if c.MoveEffectIDs[0] == 0 && c.MoveEffectIDs[1] == 0 {
+		return 1.0
+	}
+	slowest, fastest := 1.0, 1.0
+	for i := 0; i < 2; i++ {
+		id := c.MoveEffectIDs[i]
+		if id == 0 {
+			continue
+		}
+		st := StatusByID(id)
+		if st == nil {
+			continue
+		}
+		if st.MoveSpeedScale < slowest {
+			slowest = st.MoveSpeedScale
+		}
+		if st.MoveSpeedScale > fastest {
+			fastest = st.MoveSpeedScale
+		}
+	}
+	if slowest < 0 {
+		slowest = 0
+	}
+	return slowest * fastest
+}
+
+func (c *CombatState) applyMoveEffectsToOutput(out *ActionOutput) {
+	if c.MoveEffectIDs[0] == 0 && c.MoveEffectIDs[1] == 0 {
+		return
+	}
+	rooted := false
+	for i := 0; i < 2; i++ {
+		id := c.MoveEffectIDs[i]
+		if id == 0 {
+			continue
+		}
+		if st := StatusByID(id); st != nil && (st.Kind == StatusKindRoot || st.MoveSpeedScale <= 0) {
+			rooted = true
+		}
+	}
+	factor := c.MoveSpeedFactor()
+	if factor < 0 {
+		factor = 0
+	}
+	if factor == 0 {
+		rooted = true
+	}
+	out.SpeedFactor *= factor
+	if rooted {
+		out.Rooted = true
+		out.AllowJump = false
+	}
+}
+
 // ImposeStun interrupts with STUN until untilTick (exclusive).
 func (c *CombatState) ImposeStun(tick, untilTick uint32) {
 	if c.Action == ActionDead || c.Action == ActionDowned {
@@ -1336,6 +1500,12 @@ func IsPhysicalDamage(damageType uint8) bool { return damageType <= 2 }
 
 // output mirrors ActionMachine._fill_output for the simulated actions.
 func (c *CombatState) output(tick uint32, w *WeaponDef) ActionOutput {
+	out := c.outputBase(tick, w)
+	c.applyMoveEffectsToOutput(&out)
+	return out
+}
+
+func (c *CombatState) outputBase(tick uint32, w *WeaponDef) ActionOutput {
 	out := RestOutput()
 	switch c.Action {
 	case ActionLight, ActionHeavy:

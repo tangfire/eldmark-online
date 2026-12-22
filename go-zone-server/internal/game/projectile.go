@@ -469,6 +469,9 @@ func (w *World) fireProjectiles(tick uint32, inputs map[uint16]Input) {
 		if damageScale <= 0 {
 			damageScale = 1.0
 		}
+		// Copy the shooter's status damage scale (DAMAGE_UP / WEAKEN) at
+		// launch, like the original ProjectileSystem.fire.
+		damageScale *= w.statusDamageScale(e)
 		for index := 0; index < count; index++ {
 			offsetDeg := (float64(index) - float64(count-1)*0.5) * spread
 			d := vecRotateY(dir, offsetDeg*math.Pi/180)

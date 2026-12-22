@@ -127,6 +127,9 @@ type Entity struct {
 	// Stats is the authoritative combat snapshot (M6-4 §D/E): armor by class,
 	// per-type resistances (permille), outgoing damage scale and level.
 	Stats CombatStats
+	// Effects are the active server status effects (M6-4 §G), sorted by
+	// status id, at most CombatMaxEffectsPerEntity.
+	Effects []ActiveEffect
 }
 
 // CombatStats is a body's combat attributes. Defaults are the rules
@@ -266,6 +269,7 @@ type World struct {
 	nextProjectileID     uint16
 	projectileQuarantine map[uint16]uint32
 	projectileCounters   ProjectileCounters
+	statusCounters       StatusCounters
 }
 
 // NewWorld creates an empty world.
@@ -554,8 +558,13 @@ func (w *World) RemoveEntity(netID uint16, reason uint8) {
 		return
 	}
 	// The removed body's arrows leave the air with DESPAWN 5
-	// (combat_director.remove -> projectile_system.forget_owner).
+	// (combat_director.remove -> projectile_system.forget_owner); the
+	// effects it applied to others are removed and its own cleared.
 	w.removeProjectilesByOwner(netID, w.Tick)
+	if removed := w.entities[netID]; removed != nil {
+		w.ClearStatuses(removed)
+	}
+	w.forgetStatusAuthor(netID)
 	delete(w.entities, netID)
 	delete(w.history, netID)
 	delete(w.contributions, netID) // the life's ledger dies with the body
@@ -669,16 +678,22 @@ func (w *World) Step(tick uint32, inputs map[uint16]Input) {
 		w.history[id].record(tick, e.Char.Pos, e.Char.Yaw)
 	}
 
-	// 2b. Projectile commits (step 3 of the original director): attacks and
-	// abilities with a projectile fire on their commit tick, before the
-	// flight below. Origin/velocity are quantized and copied with the author.
+	// 2b. Ability commits and projectile shots (step 3 of the original
+	// director): self statuses/heals and the shots of attacks/abilities
+	// with a projectile on their commit tick. Origin/velocity are quantized
+	// and copied with the author.
+	w.processAbilityCommits(tick)
 	w.fireProjectiles(tick, inputs)
 
-	// 3. Combat: resolve active-window hits with lag compensation.
+	// 3. Combat: resolve active-window hits with lag compensation (melee
+	// attacks and melee abilities such as shield_bash/shield_rush).
 	w.resolveHits(tick)
 
 	// 3b. Projectile flight and first impacts (original steps 4-5).
 	w.stepProjectiles(tick)
+
+	// 3c. Status effects step 6: exact pulses (DoT/HoT) then expiry.
+	w.StepStatuses(tick)
 
 	// 4. Deaths, respawns and dummy self-heal.
 	w.stepLifecycle(tick)
@@ -727,6 +742,9 @@ func (w *World) resolveHits(tick uint32) {
 			continue
 		}
 		atk := attacker.Combat.ActiveAttackAt(tick)
+		if atk == nil {
+			atk = attacker.Combat.ActiveAbilityHitAt(tick)
+		}
 		if atk == nil {
 			continue
 		}
@@ -929,11 +947,21 @@ func (w *World) applyHitCore(attacker, target *Entity, atk *AttackDef, tick uint
 		resistance = target.Stats.Resistances[atk.DamageType]
 	}
 	damageScale := opts.damageScale
-	if damageScale <= 0 {
-		damageScale = attacker.Stats.DamageScale
-	}
-	if damageScale <= 0 {
-		damageScale = 1.0
+	if opts.projectile {
+		// Projectiles copied the shooter's status damage scale at launch;
+		// the victim's damage-taken statuses still apply at impact.
+		if damageScale <= 0 {
+			damageScale = 1.0
+		}
+		damageScale *= w.statusDamageTakenScale(target)
+	} else {
+		if damageScale <= 0 {
+			damageScale = attacker.Stats.DamageScale
+		}
+		if damageScale <= 0 {
+			damageScale = 1.0
+		}
+		damageScale *= w.statusDamageScale(attacker) * w.statusDamageTakenScale(target)
 	}
 	result := ComputeDamageFull(DamageInput{
 		BaseDamage: atk.BaseDamage, ChargeTicks: charge, ChargeMinTicks: atk.ChargeMinTicks,
@@ -941,6 +969,7 @@ func (w *World) applyHitCore(attacker, target *Entity, atk *AttackDef, tick uint
 		Critical: critical, Blocked: blocked, BlockMitigation: mitigation,
 		BlockStaminaPerDamage: staminaPerDamage, DefenderStamina: target.Combat.Stamina,
 		Armor: armor, ArmorRef: armorRef, Resistance: resistance, DamageScale: damageScale,
+		MitigationPenalty: w.statusMitigationPenalty(target),
 	})
 	w.hitsResolved.Add(1)
 	target.LastDamagedTick = tick
@@ -971,28 +1000,44 @@ func (w *World) applyHitCore(attacker, target *Entity, atk *AttackDef, tick uint
 	if critical {
 		flags |= HitFlagCritical
 	}
+	controlsApplied := false
 	if blocked {
 		flags |= HitFlagBlocked
 		if result.StaminaCost > 0 {
 			target.Combat.drainStamina(result.StaminaCost, tick)
+			controlsApplied = true
 		}
 		if result.GuardBreak {
 			flags |= HitFlagGuardBreak
 			if !lethal {
 				target.Combat.ImposeStun(tick, tick+uint32(CombatGuardBreakStunTicks))
+				controlsApplied = true
 			}
 		}
-	} else if !lethal && atk.StaggerTicks > 0 && !target.Combat.HyperArmorAt(tick) {
-		// _apply_hit_controls: stagger and radial push away from the attacker.
-		knock := Vec3{}
-		dx, dz := targetPos.X-attackerPos.X, targetPos.Z-attackerPos.Z
-		if d := math.Hypot(dx, dz); d > 0.0001 && atk.KnockbackSpeed > 0 {
-			knock = Vec3{X: dx / d * atk.KnockbackSpeed, Z: dz / d * atk.KnockbackSpeed}
+	} else if !lethal {
+		// _apply_hit_controls: stagger, stun and radial push away from the
+		// attacker; UNSTOPPABLE ignores staggers/knockbacks.
+		unstoppable := w.statusUnstoppable(target)
+		if atk.StaggerTicks > 0 && !target.Combat.HyperArmorAt(tick) && !unstoppable {
+			knock := Vec3{}
+			dx, dz := targetPos.X-attackerPos.X, targetPos.Z-attackerPos.Z
+			if d := math.Hypot(dx, dz); d > 0.0001 && atk.KnockbackSpeed > 0 {
+				knock = Vec3{X: dx / d * atk.KnockbackSpeed, Z: dz / d * atk.KnockbackSpeed}
+			}
+			target.Combat.ImposeStagger(tick, tick+uint32(atk.StaggerTicks), knock)
+			controlsApplied = true
 		}
-		target.Combat.ImposeStagger(tick, tick+uint32(atk.StaggerTicks), knock)
+		if atk.StunTicks > 0 && !unstoppable {
+			target.Combat.ImposeStun(tick, tick+uint32(atk.StunTicks))
+			controlsApplied = true
+		}
 	}
 	if lethal {
 		flags |= HitFlagLethal
+	} else if !blocked && !controlsApplied && applied > 0 && target.Combat.ImposeInterrupt(tick) {
+		// An impact with damage cuts drinking / an interruptible cast
+		// (CombatDirector._interrupt), before its commit.
+		flags |= HitFlagInterrupted
 	}
 	// The dummy announces the full formula damage (the DPS meter counts it in
 	// full); everybody else the applied damage.
@@ -1024,6 +1069,19 @@ func (w *World) applyHitCore(attacker, target *Entity, atk *AttackDef, tick uint
 	// (fortress_controller._on_defender_hit).
 	w.noteDefenderHit(target, attacker, tick)
 
+	// Status on hit (impact only, not on a block, and only for a surviving
+	// target) and lifesteal from the damage actually applied.
+	if !lethal && !blocked && atk.OnHitStatusID != 0 {
+		apps := atk.OnHitStatusApplications
+		if apps < 1 {
+			apps = 1
+		}
+		w.ApplyStatus(target, atk.OnHitStatusID, attacker.NetID, tick, 0, apps, 0)
+	}
+	if !lethal {
+		w.stealLife(attacker, applied, tick)
+	}
+
 	if lethal {
 		target.Dead = true
 		target.DeathTick = tick
@@ -1034,6 +1092,7 @@ func (w *World) applyHitCore(attacker, target *Entity, atk *AttackDef, tick uint
 		}
 		target.RespawnTick = tick + uint32(respawnDelay)
 		target.Combat.ImposeDeath(tick)
+		w.ClearStatuses(target)
 		if target.Npc != nil {
 			// M6-3C §C: a dead NPC drops its navigation path, its attack plan
 			// and its tokens; OnRespawn creates a fresh life.
@@ -1263,6 +1322,7 @@ func (w *World) respawnBody(e *Entity, id uint16, tick uint32) {
 	e.Char.PrevButtons = 0
 	e.Char.CoyoteTicks = 0
 	e.Char.JumpBufferTicks = 0
+	w.ClearStatuses(e)
 	e.Combat.Reset()
 	e.LastDamagedTick = 0
 	e.DeathTick = 0
