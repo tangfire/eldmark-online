@@ -132,11 +132,15 @@ attack_tokens.gd），测试见 TEST_RESULTS.md §M5。
     规则（f→h→gx→gz→layer）；目标不可达时返回离目标最近的已探索节点（同原版
     navmesh 的「最近可达点」）并记一次 `NavFailures`。路径 ≤ `NpcNavMaxPathNodes`。
   - **直线检查与拉直**：`walkCheck(a,b)` 每 0.1 m 采样：胶囊在「上一脚高−0.04」
-    不碰撞（领域门按当前 `GateBlocker` 与 NPC 的 `Side` 过滤）、地面在
-    `FloorSnap` 内可上台阶、不下落 >0.40 m、不高于线高 0.30 m 以上；平滑用贪心
-    最远可达跳点（≤32 格），只在 `walkCheck` 通过时跳，因此不会斜穿坡道侧或
-    墙脚。`steer()` 的「近距直达」规则也先过 `walkCheck`：目标在墙/坡道另一侧
-    时即使 <4 m 也走路径绕行。
+    不碰撞（领域门按当前 `GateBlocker` 与 NPC 的 `Side` 过滤；盒体除水平推出外
+    还检测**顶棚**：盒在胶囊上方且穿透 > `NpcNavCapsuleSkin=0.08 m` 即阻挡，
+    盒在下方视为地面/台阶；见 M6-3B.1）、地面在 `FloorSnap` 内可上台阶、不下落
+    >0.40 m、不高于线高 0.30 m 以上、**相邻采样间地面上升 ≤ `NpcNavMaxStep`×
+    采样距 + 0.02 m**（只允许从坡道脚进入坡道，禁止斜向踏上坡道侧面）；水平
+    距离为 0 时不做捷径直接返回 true，仍走坡度上界与采样（同投影不同楼层不
+    连通）。平滑用贪心最远可达跳点（≤32 格），只在 `walkCheck` 通过时跳，因此
+    不会斜穿坡道侧或墙脚。`steer()` 的「近距直达」规则也先过 `walkCheck`：目标
+    在墙/坡道另一侧时即使 <4 m 也走路径绕行。
   - **动态城门**：`steer()` 记录算路时的 `GateBlocker{Owner,Broken}`，变化即
     重算；边/层的 `gate` 标记在查询时按 `gateBlocksRealm(realm, gate)` 过滤
     （`blocks`：realm 0 永不被挡；broken 全通；owner 放行己方；中立关闭挡所有
@@ -150,10 +154,63 @@ attack_tokens.gd），测试见 TEST_RESULTS.md §M5。
     stuck_count、path_len、pos）供验收脚本核对「同一守卫、同一目标」的状态时序。
   - **路径生命周期**：`enterState`（含 `arriveHome`）、`beginReturn`、死亡
     （`applyHit` 置 `Dead` 时）、`OnRespawn` 均清空路径；`beginReturn` 置新目标；
-    追击目标移动 >1.5 m 或 45 tick 周期到点重算（`NavReplans`）；卡住检测
-    （`checkStuck`）清空路径强制重算，`PATROL` 连续 3 次仍卡才跳过不可达点，
-    `RETURN` 连续 3 次仍卡才强制复位（`NpcTeleports`，正常可达返岗必须为 0）。
+    重算条件（M6-3B.1）：无路径、目标移动 >1.5 m（`NpcRepathGoalDistance`）、
+    城门状态变化、卡住清路径、路径末端离目标 >1.5 m；**目标未变时不按 45 tick
+    定时重算**——平滑路径不是前缀稳定的，守卫刚切到下一个路点就重算会被拉回
+    前一个捷径点（跨层测试中的往返振荡）。卡住检测（`checkStuck`）清空路径
+    强制重算，`PATROL` 连续 3 次仍卡才跳过不可达点，`RETURN` 连续 3 次仍卡才
+    强制复位（`NpcTeleports`，正常可达返岗必须为 0）。
   - **实测（M6-3B 红/绿与验收）**：`test-results/m6-3b/<run-id>/`；见 PROGRESS。
+
+### M6-3B.1 跨层导航修复与同层语义（2026-12-22，分支 m6/npc-navigation）
+
+复核发现同一水平投影的上下层（院坝 y≈10.24 与走道 y=13.55，高差 3.31 m）被
+导航误连：`walkCheck` 在水平距离近零时直接返回 true、平滑把 17 节点压成 2 点、
+`PATROL` 只看水平距离在 tick 1 就推进路线索引。修复：
+
+- **同层语义**：`NpcSameFloorTol = NpcNavMaxStep = 0.62 m`（一条导航边能上/下的
+  最大高差，超过即在另一层）。用于巡逻到点（`horizontalDist ≤ 1.2` 且
+  `|Δy| ≤ 0.62`）、路点推进（`< 0.8` 且同层）、返岗到点（`≤ 1.5` 且同层）、
+  `loseTarget` 的「岗位附近」判定（`PostRadius` 且同层）、近战令牌/挥击/绕圈
+  （目标必须同层；跨层时改为 `steer` 走坡道接近）。不是硬编码坐标或本轮实验
+  阈值，而是由网格步高上限导出的同层判据。
+- **`walkCheck`**：去掉零水平距离直接 true；坡度上界（0.62×max(1,dist)）先拒绝
+  同投影跨层；采样循环的终点高差 0.45 m 仍保留。新增**相邻采样地面上升上界**
+  （0.62×采样距+0.02 m）：斜向从院坝踏上坡道侧面（一步 0.25 m）不再被当作
+  可行走，坡道只能从坡道脚进入（那里坡面与地面齐平、逐 0.1 m 上升 ≤0.05 m）。
+  否则平滑捷径虽然从格心看合法，但守卫在 0.8 m 路点切换半径内提前转向会在
+  坡道较高处撞上侧面。
+- **胶囊顶棚**：`navCapsuleBoxBlocked` 用与 `capsuleBoxPush` 相同的线段-盒
+  最近点迭代，但垂直主导接触不再一律忽略：盒在胶囊上方（推力向下/线段穿过
+  盒体）且穿透 >0.08 m 判为阻挡，盒在下方（静止在坡面/走道、在 `FloorSnap`
+  内踏上坡道脚）视为地面。由此坡道低半段下方净空不足 1.8 m 的院坝位置在
+  采样时即被拒绝（网格层枚举的 1.8 m 净空过滤与之一致）。
+- **`snapNode`**：垂直吸附半径从 1.2 m 收紧到 `NpcSameFloorTol=0.62 m`，起终点
+  只会吸附到一步之内可达的楼层（同投影的另一层 3.3 m 远，不会混层）。
+- **重算**：见「路径生命周期」——取消目标不变时的 45 tick 定时重算，消除
+  路点切换处的往返振荡；目标移动/门变化/卡住/路径末端不足仍触发重算。
+- **回归**（`nav_height_test.go`，`nav_return_test.go` 补 480 tick 期限断言）：
+  `TestNavStackedFloors` 南北两侧：层枚举 2 层、`walkCheck` 上下/近似同投影
+  均拒绝、同层零距离通过、双向路径 ≥3 节点且全程 `walkCheck` 通过并经过坡道
+  带（10.8<y<13.3）、新世界重复路径逐节点相同；守卫在下层以路线点 1 为
+  `PATROL` 目标：北侧 tick 385 / 南侧 tick 397 实际走到上层（y≈13.51/13.53）
+  才推进索引，0 跳变、0 复位、0 卡住、0 失败；反向（走道→院坝 P0）tick 283
+  到院坝才推进。`TestNavHeightUnreachableGoal`：20 m 高空无层可吸附 → 无路径
+  并计 1 次失败。`TestNpcChaseAcrossFloors`：院坝→走道（tick 259 命中，守卫
+  在坡道顶 y=13.18 同层语义内）、走道→院坝（tick 247）、移动目标（玩家沿走道
+  移动 5.5 m，守卫重规划 2 次，tick 301 在走道命中），均 0 跳变/复位/卡住/
+  失败且经过坡道带。
+- **计时与指标（M6-3B.1 §C）**：本机 Go 1.23.2 Windows 的 `time.Now` 步进约
+  508.7 µs（实测 2000 次 20 µs 忙等仅 1 次非零，非零值 508.7 µs），因此
+  tickfire 的 `time.Since` tick 统计把 8332/8385 个 tick 记为 0 样本、178 次
+  寻路的累计耗时导出为 0——**是时钟分辨率伪影，不是零开销**。修复：
+  `timer_windows.go` 直接读 `QueryPerformanceCounter`（实测 100 ns 分辨率，
+  `timer_other.go` 用 `time.Since`），`NavPath` 用它计时并记录
+  `game_nav_search_us_total/us_max/zero_samples`；`Adapter.Step` 用同一时钟
+  记录每 tick 耗时环形缓冲（4096）与累计计数，导出 `game_tick_samples/
+  zero_samples/mean_us/p50_us/p95_us/p99_us/max_us`；`Geometry.NavStats`
+  导出瓦片/单元/边构建数（冷缓存）。tickfire 的 `tickfire_zone_tick_*` 保持
+  原样（不改 TickFire），其零样本按上述伪影解释。
 - **路线数据来自真实场景**：`godot-client/tools/export_patrol_routes.gd` 读
   `vado_gris.tscn → Fuerte → vado_gris_fort.tscn` 导出
   `testdata/vado_patrol_routes.json`（go:embed，`patrol_routes.go` 校验
