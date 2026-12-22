@@ -188,6 +188,8 @@ type World struct {
 	navFailures    atomic.Uint64
 	navReplans     atomic.Uint64
 	navSearchNanos atomic.Uint64
+	navSearchMax   atomic.Uint64
+	navSearchZero  atomic.Uint64
 
 	// InputDebug logs one line per player tick that carries buttons or an
 	// active combat action (cmd flag -debug-inputs): the E2E trace that
@@ -233,8 +235,17 @@ func (w *World) NavSearches() uint64 { return w.navSearches.Load() }
 func (w *World) NavFailures() uint64 { return w.navFailures.Load() }
 func (w *World) NavReplans() uint64  { return w.navReplans.Load() }
 
-// NavSearchNanos is the accumulated wall time of the path searches.
+// NavSearchNanos is the accumulated wall time of the path searches
+// (monotonicNanos: QPC on Windows, nanosecond time.Since elsewhere).
 func (w *World) NavSearchNanos() uint64 { return w.navSearchNanos.Load() }
+
+// NavSearchMaxNanos is the longest single path search observed.
+func (w *World) NavSearchMaxNanos() uint64 { return w.navSearchMax.Load() }
+
+// NavSearchZeroSamples counts searches whose measured wall time was zero
+// (below the clock resolution): a non-zero value means the clock is too
+// coarse for the timer in use, not that the search was free.
+func (w *World) NavSearchZeroSamples() uint64 { return w.navSearchZero.Load() }
 
 // NpcDebugState is one NPC's brain state published for the acceptance
 // harness (M6-3B; /debug/npcs, opt-in): the server-side proof of which

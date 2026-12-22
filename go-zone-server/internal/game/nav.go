@@ -31,7 +31,6 @@ import (
 	"math"
 	"sort"
 	"sync"
-	"time"
 )
 
 const (
@@ -72,11 +71,30 @@ const (
 	NpcNavFloorTol = 0.30
 	// NpcNavWalkStep is the straight-line check sampling step (m).
 	NpcNavWalkStep = 0.10
+	// NpcNavCapsuleSkin is the contact depth (m) treated as resting contact
+	// instead of penetration. The capsule is a vertical segment plus the
+	// capsule radius while a ramp is sloped (~26° in the fort): resting on
+	// the ramp gives 0.04 m of apparent penetration, so 0.08 allows resting
+	// on a ramp while a real ceiling (the ramp slab underside / walkway
+	// slab through the capsule) is still blocked.
+	NpcNavCapsuleSkin = 0.08
+	// NpcSameFloorTol is the vertical tolerance (m) for "same walkable
+	// floor" decisions outside the grid: patrol/return arrival, waypoint
+	// advance and melee reach. A guard can only step NpcNavMaxStep per
+	// edge, so two points further apart vertically are on different floors
+	// (the yard under the walkway is 3.3 m below it).
+	NpcSameFloorTol = NpcNavMaxStep
 
 	// Steering constants from hfsm_brain.gd (_steer).
-	NpcDirectDistance     = 4.0 // DIRECT_DISTANCE
-	NpcDirectMaxHeight    = 1.2 // DIRECT_MAX_HEIGHT
-	NpcRepathTicks        = 45  // REPATH_TICKS
+	NpcDirectDistance  = 4.0 // DIRECT_DISTANCE
+	NpcDirectMaxHeight = 1.2 // DIRECT_MAX_HEIGHT
+	// NpcRepathTicks is the upstream REPATH_TICKS (45). The Go steering
+	// does not repath on a fixed timer while the goal is unchanged: a
+	// smoothed path is not prefix-stable, so re-smoothing from between two
+	// waypoints sent a guard back to an earlier shortcut node (M6-3B.1).
+	// Replans are triggered by a missing path, goal movement, a gate state
+	// change, a cleared path (stuck) or the path ending short of the goal.
+	NpcRepathTicks        = 45  // REPATH_TICKS (upstream cadence, see above)
 	NpcRepathGoalDistance = 1.5 // REPATH_GOAL_DISTANCE
 	NpcWaypointDistance   = 0.8 // WAYPOINT_DISTANCE
 )
@@ -200,10 +218,59 @@ func (x *navIndex) queryTris(minX, maxX, minZ, maxZ float64, fn func(i int32)) {
 	}
 }
 
-// capsuleAt reports whether the capsule at pos (feet at pos.Y) would be
-// pushed by a movement blocker — the same tests SlideCapsuleEx runs, at zero
-// velocity — and whether the only contact is a realm gate box (flagged, so
-// the caller decides by realm/gate state).
+// navCapsuleBoxBlocked reports whether the capsule at pos overlaps a
+// movement-blocking box. Unlike capsuleBoxPush (the movement resolver), a
+// vertical-dominant contact is NOT ignored when the box is above the
+// capsule: a low ceiling/overhang (the underside of a ramp slab or a
+// walkway slab through the capsule) leaves no headroom and blocks even
+// though the tick skips vertical pushes. A box below the capsule is a floor
+// or a step-up within the floor snap (ramp foot, ramp surface).
+func navCapsuleBoxBlocked(pos Vec3, b *orientedBox) bool {
+	segLo := pos.Y + CapsuleRadius
+	segHi := pos.Y + CapsuleHeight - CapsuleRadius
+	if segLo >= b.aabbMax.Y || segHi <= b.aabbMin.Y {
+		return false
+	}
+	dLo := Vec3{pos.X, segLo, pos.Z}.Sub(b.center)
+	dHi := Vec3{pos.X, segHi, pos.Z}.Sub(b.center)
+	a := Vec3{b.axes[0].Dot(dLo), b.axes[1].Dot(dLo), b.axes[2].Dot(dLo)}
+	bp := Vec3{b.axes[0].Dot(dHi), b.axes[1].Dot(dHi), b.axes[2].Dot(dHi)}
+	q := clampPointToBox(a.Add(bp).Scale(0.5), b.half)
+	var onSeg Vec3
+	for iter := 0; iter < 4; iter++ {
+		onSeg = closestPointOnSegment(q, a, bp)
+		q = clampPointToBox(onSeg, b.half)
+	}
+	delta := onSeg.Sub(q)
+	dist := delta.Length()
+	if dist >= CapsuleRadius {
+		return false
+	}
+	if dist <= 1e-9 {
+		return true // the capsule segment passes through the box volume
+	}
+	localPush := delta.Scale((CapsuleRadius - dist) / dist)
+	world := b.axes[0].Scale(localPush.X).
+		Add(b.axes[1].Scale(localPush.Y)).
+		Add(b.axes[2].Scale(localPush.Z))
+	l := world.Length()
+	if l <= 1e-12 {
+		return false
+	}
+	if math.Abs(world.Y)/l < pushNormalMaxY {
+		return true // horizontal contact: wall / ramp side
+	}
+	if world.Y >= 0 {
+		return false // box below: floor / step-up handled by the floor snap
+	}
+	// Box above: a ceiling blocks once the penetration exceeds resting skin.
+	return (CapsuleRadius - dist) > NpcNavCapsuleSkin
+}
+
+// capsuleAt reports whether the capsule at pos (feet at pos.Y) overlaps any
+// movement blocker (horizontal wall/side contact as the tick resolves it,
+// plus ceilings: see navCapsuleBoxBlocked), and whether the only contact is
+// a realm gate box (flagged, so the caller decides by realm/gate state).
 func (x *navIndex) capsuleAt(pos Vec3) (blocked, gate bool) {
 	minX, maxX := pos.X-CapsuleRadius, pos.X+CapsuleRadius
 	minZ, maxZ := pos.Z-CapsuleRadius, pos.Z+CapsuleRadius
@@ -216,7 +283,7 @@ func (x *navIndex) capsuleAt(pos Vec3) (blocked, gate bool) {
 			b.aabbMax.Z < minZ || b.aabbMin.Z > maxZ {
 			return
 		}
-		if _, ok := capsuleBoxPush(pos, b); !ok {
+		if !navCapsuleBoxBlocked(pos, b) {
 			return
 		}
 		if b.realmGate {
@@ -347,6 +414,7 @@ type navGrid struct {
 	tiles map[[2]int]*navTile
 	order [][2]int
 	// counters (tests/telemetry)
+	tileBuilds uint64
 	cellBuilds uint64
 	edgeChecks uint64
 }
@@ -393,6 +461,7 @@ func (n *navGrid) tile(tx, tz int) *navTile {
 	}
 	n.tiles[k] = t
 	n.order = append(n.order, k)
+	n.tileBuilds++
 	if len(n.order) > NpcNavMaxTiles {
 		old := n.order[0]
 		n.order = n.order[1:]
@@ -544,7 +613,8 @@ func (h *navOpenHeap) Pop() any {
 }
 
 // snapNode finds the standable node closest to p (horizontally within snap,
-// vertically within 1.2 m) that is usable for realm/gate.
+// vertically within one navigation step so stacked floors never mix) that
+// is usable for realm/gate.
 func (n *navGrid) snapNode(p Vec3, snap float64, realm int, gate *GateBlocker) (navNode, bool) {
 	blockedGate := gateBlocksRealm(realm, gate)
 	cx := int(math.Floor(p.X / NpcNavCellSize))
@@ -564,7 +634,7 @@ func (n *navGrid) snapNode(p Vec3, snap float64, realm int, gate *GateBlocker) (
 			layers := n.cell(gx, gz).layers
 			for li := range layers {
 				l := &layers[li]
-				if math.Abs(l.y-p.Y) > 1.2 {
+				if math.Abs(l.y-p.Y) > NpcSameFloorTol {
 					continue
 				}
 				if l.gate && blockedGate {
@@ -715,10 +785,11 @@ func (n *navGrid) findPath(from, to Vec3, realm int, gate *GateBlocker) ([]Vec3,
 // a line through a gate the realm cannot pass is rejected).
 func (n *navGrid) walkCheck(a, b Vec3, realm int, gate *GateBlocker) bool {
 	dist := horizontalDist(a, b)
-	if dist < 1e-6 {
-		return true
-	}
-	// slope bound: the line may not climb steeper than the steps allow
+	// slope bound: the line may not climb steeper than the steps allow.
+	// It also applies with (near) zero horizontal distance: two stacked
+	// floors with the same projection (the yard under the walkway, 3.3 m
+	// apart) are not connected by a walk, and the sampling loop below
+	// rejects any remaining vertical gap at the end.
 	if math.Abs(b.Y-a.Y) > NpcNavMaxStep*math.Max(1.0, dist) {
 		return false
 	}
@@ -727,6 +798,7 @@ func (n *navGrid) walkCheck(a, b Vec3, realm int, gate *GateBlocker) bool {
 	if steps < 1 {
 		steps = 1
 	}
+	ds := dist / float64(steps)
 	feet := a.Y
 	for s := 1; s <= steps; s++ {
 		t := float64(s) / float64(steps)
@@ -748,6 +820,14 @@ func (n *navGrid) walkCheck(a, b Vec3, realm int, gate *GateBlocker) bool {
 			return false
 		}
 		if f > y+NpcNavFloorTol {
+			return false
+		}
+		// The floor may only rise as fast as the walkable slope allows
+		// between samples: a side entry onto a ramp slab (a jump larger
+		// than the slope allows within 0.1 m) is rejected, so a shortcut
+		// enters a ramp only from its foot. (The 0.02 m allowance absorbs
+		// heightfield sampling noise.)
+		if f > feet+NpcNavMaxStep*ds+0.02 {
 			return false
 		}
 		feet = f
@@ -811,19 +891,45 @@ func (w *World) NavPath(from, to Vec3, realm int) []Vec3 {
 	ng := g.nav()
 	gate := w.gateBlocker()
 	ng.mu.Lock()
-	start := time.Now()
+	start := monotonicNanos()
 	path, reached := ng.findPath(from, to, realm, gate)
 	if len(path) > 0 {
 		path = ng.smooth(path, realm, gate)
 	}
-	elapsed := time.Since(start)
+	elapsed := monotonicNanos() - start
 	ng.mu.Unlock()
+	if elapsed < 0 {
+		elapsed = 0
+	}
 	w.navSearches.Add(1)
-	w.navSearchNanos.Add(uint64(elapsed.Nanoseconds()))
+	if elapsed == 0 {
+		w.navSearchZero.Add(1)
+	}
+	w.navSearchNanos.Add(uint64(elapsed))
+	for {
+		cur := w.navSearchMax.Load()
+		if uint64(elapsed) <= cur || w.navSearchMax.CompareAndSwap(cur, uint64(elapsed)) {
+			break
+		}
+	}
 	if !reached {
 		w.navFailures.Add(1)
 	}
 	return path
+}
+
+// NavStats reports the navigation grid cache work: tiles built (each tile
+// is built once per cache residency; eviction rebuilds), walkable cell
+// layers built and edge checks evaluated. Cold searches build the tiles
+// around the endpoints/corridor; warm searches reuse them.
+func (g *Geometry) NavStats() (tiles, cells, edges uint64) {
+	if g == nil {
+		return 0, 0, 0
+	}
+	ng := g.nav()
+	ng.mu.Lock()
+	defer ng.mu.Unlock()
+	return ng.tileBuilds, ng.cellBuilds, ng.edgeChecks
 }
 
 // navDirectOK reports whether the short straight line between two points is

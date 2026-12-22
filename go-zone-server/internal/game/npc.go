@@ -287,7 +287,11 @@ func (b *NpcBrain) think(tick uint32, self *Entity, w *World) {
 			break
 		}
 		goal := b.route[b.routeIndex]
-		if horizontalDist(pos, goal) <= NpcArriveDistance {
+		// M6-3B.1: arrive only on the goal's floor — the horizontal radius
+		// alone matched a guard on the yard directly below the walkway route
+		// point (same projection, 3.3 m lower).
+		if horizontalDist(pos, goal) <= NpcArriveDistance &&
+			math.Abs(pos.Y-goal.Y) <= NpcSameFloorTol {
 			b.advanceRoute()
 			b.restUntil = tick + uint32(b.randRange(NpcPatrolRestMin, NpcPatrolRestMax))
 			b.restYaw = yaw
@@ -441,9 +445,19 @@ func (b *NpcBrain) steer(goal, pos Vec3, tick uint32, self *Entity, w *World) Ve
 		b.clearPath()
 		return goal
 	}
-	need := len(b.path) == 0 || tick-b.pathTick >= NpcRepathTicks ||
+	// Recompute when there is no path, the goal moved, the gate state
+	// changed, or the path ended short of the goal. No periodic repath
+	// while the goal is unchanged: a smoothed path is not prefix-stable,
+	// so re-smoothing from between two waypoints sent a guard that had
+	// just switched waypoints back to an earlier shortcut node (M6-3B.1
+	// stacked-floor oscillation).
+	need := len(b.path) == 0 ||
 		distance3(b.pathGoal, goal) > NpcRepathGoalDistance ||
 		!b.pathHasGate || b.pathGate != gate
+	if !need && b.pathIndex >= len(b.path)-1 &&
+		distance3(b.path[len(b.path)-1], goal) > NpcRepathGoalDistance {
+		need = true
+	}
 	if need {
 		if len(b.path) > 0 {
 			w.navReplans.Add(1)
@@ -462,7 +476,8 @@ func (b *NpcBrain) steer(goal, pos Vec3, tick uint32, self *Entity, w *World) Ve
 	if len(b.path) == 0 {
 		return goal
 	}
-	for b.pathIndex < len(b.path)-1 && horizontalDist(pos, b.path[b.pathIndex]) < NpcWaypointDistance {
+	for b.pathIndex < len(b.path)-1 && horizontalDist(pos, b.path[b.pathIndex]) < NpcWaypointDistance &&
+		math.Abs(pos.Y-b.path[b.pathIndex].Y) <= NpcSameFloorTol {
 		b.pathIndex++
 	}
 	if b.pathIndex >= len(b.path) {
@@ -577,6 +592,11 @@ func (b *NpcBrain) thinkCombat(tick uint32, self *Entity, w *World) {
 	}
 
 	dist := horizontalDist(pos, target.Char.Pos)
+	// A target on another floor (the yard under the walkway and the walkway
+	// itself share the same XZ projection) is not in melee reach: the guard
+	// closes in through the navigation path (ramp) instead of swinging at
+	// the floor / circling under the bridge.
+	sameFloor := math.Abs(pos.Y-target.Char.Pos.Y) <= NpcSameFloorTol
 	b.planYaw = yawToward(pos, target.Char.Pos)
 
 	// Mid-attack (or still inside the press window): only aim and renew the
@@ -591,12 +611,12 @@ func (b *NpcBrain) thinkCombat(tick uint32, self *Entity, w *World) {
 	}
 
 	ready := tick >= b.nextAttackTick
-	if ready && dist <= NpcAttackReach+NpcTokenRequestMargin {
+	if ready && sameFloor && dist <= NpcAttackReach+NpcTokenRequestMargin {
 		if w.tryClaimNpcToken(target.NetID, b.NetID, tick) {
 			b.tokenTarget = target.NetID
 		}
 	}
-	if b.tokenTarget != 0 && ready && dist <= NpcAttackReach {
+	if b.tokenTarget != 0 && ready && sameFloor && dist <= NpcAttackReach {
 		// Swing: press the light attack for NpcPressTicks.
 		b.pressUntil = tick + NpcPressTicks
 		b.nextAttackTick = tick + uint32(b.randRange(b.Def.AttackGapMinTicks, b.Def.AttackGapMaxTicks))
@@ -609,7 +629,7 @@ func (b *NpcBrain) thinkCombat(tick uint32, self *Entity, w *World) {
 	// when already at the circle ring without a token.
 	b.planButtons = 0
 	b.wantsMove = true
-	if b.tokenTarget == 0 && dist <= b.Def.CircleDistance+0.5 {
+	if b.tokenTarget == 0 && sameFloor && dist <= b.Def.CircleDistance+0.5 {
 		// Circle: strafe right at the circle distance.
 		b.planMoveX, b.planMoveY = 127, 0
 		return
@@ -627,10 +647,11 @@ func (b *NpcBrain) thinkReturn(tick uint32, self *Entity, w *World) {
 	pos := self.Char.Pos
 	b.planButtons = 0
 	teleport := tick-b.returnStartTick >= NpcReturnMaxTicks || b.stuckCount >= NpcMaxStuck
-	if horizontalDist(pos, post) <= 1.5 || teleport {
+	arrived := horizontalDist(pos, post) <= 1.5 && math.Abs(pos.Y-post.Y) <= NpcSameFloorTol
+	if arrived || teleport {
 		// Arrived (or the upstream teleport after RETURN_MAX_TICKS /
 		// MAX_STUCK): home, regenerated, back to rest.
-		if horizontalDist(pos, post) > 1.5 {
+		if !arrived {
 			if w != nil {
 				w.npcTeleports.Add(1)
 			}
@@ -674,7 +695,10 @@ func (b *NpcBrain) loseTarget(tick uint32, self *Entity, w *World) {
 	b.tokenTarget = 0
 	b.loseRadiusOverride = 0
 	pos := self.Char.Pos
-	if horizontalDist(pos, self.SpawnPos) <= b.Def.PostRadius {
+	// "Near the post" also needs the post's floor: a guard on the walkway
+	// above the yard post (or on the yard below it) is not home yet.
+	if horizontalDist(pos, self.SpawnPos) <= b.Def.PostRadius &&
+		math.Abs(pos.Y-self.SpawnPos.Y) <= NpcSameFloorTol {
 		b.arriveHome(tick, self.Char.Yaw, self)
 	} else {
 		b.beginReturn(tick, w)

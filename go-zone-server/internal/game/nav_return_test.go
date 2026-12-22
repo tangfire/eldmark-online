@@ -22,7 +22,10 @@ type returnProbe struct {
 	maxJump      float64
 	teleports    int // jumps while in RETURN (the forced reset)
 	homeArrivals int
-	resumed      bool
+	homeTick     uint32 // first REST arrival at the post
+	resumed      bool   // entered PATROL again AFTER the REST arrival
+	resumedTick  uint32
+	leftPost     bool // walked > 2 m from the post in PATROL after the arrival
 	stuckMax     int
 	stuckTicks   int
 }
@@ -50,7 +53,6 @@ func runGuardReturn(t *testing.T, postIdx int, mode string) (returnProbe, *Entit
 	}
 	var p returnProbe
 	atHome := false
-	leftHome := false
 	for tick := uint32(1); tick <= limit; tick++ {
 		if tick == 5148 && (mode == "observer" || mode == "both") {
 			w.SpawnPlayer("PatrolAna", 1, Vec3{X: -5.62, Y: 10.2, Z: -11.87}, 0, tick)
@@ -79,17 +81,28 @@ func runGuardReturn(t *testing.T, postIdx int, mode string) (returnProbe, *Entit
 		if b.stuckCount > 0 {
 			p.stuckTicks++
 		}
-		nearPost := horizontalDist(e.Char.Pos, post.Pos) <= 1.5
+		nearPost := horizontalDist(e.Char.Pos, post.Pos) <= 1.5 &&
+			math.Abs(e.Char.Pos.Y-post.Pos.Y) <= NpcSameFloorTol
 		if nearPost && st != NpcRest && b.State == NpcRest {
 			p.homeArrivals++ // walked home: the REST transition happens at the post
+			if p.homeTick == 0 {
+				p.homeTick = tick
+			}
 		}
-		if nearPost {
+		if nearPost && p.homeTick > 0 {
 			atHome = true
-		} else if atHome && b.State == NpcPatrol && horizontalDist(e.Char.Pos, post.Pos) > 2.0 {
-			leftHome = true
+		}
+		if p.homeTick > 0 && b.State == NpcPatrol {
+			if !p.resumed {
+				p.resumed = true
+				p.resumedTick = tick
+			}
+			if atHome && horizontalDist(e.Char.Pos, post.Pos) > 2.0 {
+				p.leftPost = true
+			}
 		}
 	}
-	p.resumed = leftHome
+	p.resumed = p.resumedTick > 0
 	return p, e, w
 }
 
@@ -126,12 +139,27 @@ func TestGuardReturnNoTeleport(t *testing.T) {
 				t.Errorf("the guard never arrived home (REST within 1.5 m of the post)")
 			}
 			if tc.mode == "forced" {
-				// The forced start must be walked home within the limit and
-				// the guard must resume its patrol (route index preserved).
-				if w.NpcTeleports() != 0 || !p.resumed {
-					t.Errorf("forced return: teleports=%d resumed=%v (pos=%v state=%v)",
-						w.NpcTeleports(), p.resumed, e.Char.Pos, e.Npc.State)
+				// The forced start must be walked home within the deadline
+				// (the 480-tick limit) and the guard must resume its patrol
+				// (route index preserved).
+				if p.homeTick == 0 || p.homeTick > tc.limit {
+					t.Errorf("forced return: home arrival tick = %d, want 1..%d (pos=%v state=%v)",
+						p.homeTick, tc.limit, e.Char.Pos, e.Npc.State)
 				}
+				if w.NpcTeleports() != 0 || !p.resumed || !p.leftPost {
+					t.Errorf("forced return: teleports=%d resumed=%v leftPost=%v (pos=%v state=%v)",
+						w.NpcTeleports(), p.resumed, p.leftPost, e.Char.Pos, e.Npc.State)
+				}
+				t.Logf("forced return: homeTick=%d resumedTick=%d leftPost=%v teleports=%d",
+					p.homeTick, p.resumedTick, p.leftPost, w.NpcTeleports())
+			}
+			if needsReturn {
+				if !p.resumed {
+					t.Errorf("the guard did not resume patrol after returning home (homeArrivals=%d homeTick=%d)",
+						p.homeArrivals, p.homeTick)
+				}
+				t.Logf("return: homeArrivals=%d homeTick=%d resumedTick=%d leftPost=%v stuckMax=%d",
+					p.homeArrivals, p.homeTick, p.resumedTick, p.leftPost, p.stuckMax)
 			}
 		})
 	}

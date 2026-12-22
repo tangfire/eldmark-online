@@ -86,6 +86,19 @@ func TestNavLayersAndRampSide(t *testing.T) {
 	if ng.walkCheck(Vec3{X: 5.3, Y: 10.24, Z: -12}, Vec3{X: 12, Y: 10.25, Z: -12}, 0, nil) {
 		t.Fatal("walkCheck accepted the straight line across RampaNorte")
 	}
+	// a diagonal that enters the ramp slab from the side (not from its
+	// foot) is rejected: the floor would have to jump 0.25 m in 0.1 m
+	if ng.walkCheck(Vec3{X: 8.5, Y: 10.26, Z: -10.5}, Vec3{X: 7.5, Y: 10.99, Z: -12.5}, 0, nil) {
+		t.Fatal("walkCheck accepted a diagonal entry onto the ramp side")
+	}
+	// headroom: the yard under the low ramp slab is blocked for the capsule,
+	// the yard under the walkway (3.3 m headroom) is free
+	if bl, _ := ng.idx.capsuleAt(Vec3{X: 7.5, Y: 10.2, Z: -14.5}); !bl {
+		t.Fatal("capsuleAt did not block the yard under the low ramp slab (no headroom)")
+	}
+	if bl, _ := ng.idx.capsuleAt(Vec3{X: 7.5, Y: 10.2, Z: -18.5}); bl {
+		t.Fatal("capsuleAt blocked the yard under the walkway (3.3 m headroom)")
+	}
 }
 
 // TestNavPathAroundRamp: the forced-start path walks around the ramp (every
@@ -261,7 +274,16 @@ func TestNavSearchBudgetAndCost(t *testing.T) {
 		{{X: 5.3, Y: 10.24, Z: 12}, {X: 12, Y: 10.25, Z: 12}},
 		{{X: 0, Y: 10.2, Z: -10}, {X: 0, Y: 10.2, Z: 0}}, // unreachable (keep)
 	}
-	// warm the tiles
+	// cold start: the first search builds the tiles along its corridor
+	cold0 := monotonicNanos()
+	coldPath := w.NavPath(routes[1][0], routes[1][1], 0)
+	coldUs := float64(monotonicNanos()-cold0) / 1000.0
+	ct, cc, ce := w.Arena.Geometry.NavStats()
+	if len(coldPath) == 0 {
+		t.Fatal("cold search returned no path")
+	}
+	t.Logf("nav search cold: %.1f µs (tiles=%d cells=%d edges=%d)", coldUs, ct, cc, ce)
+	// warm the remaining tiles
 	for _, r := range routes[:4] {
 		w.NavPath(r[0], r[1], 0)
 	}
@@ -283,8 +305,8 @@ func TestNavSearchBudgetAndCost(t *testing.T) {
 	if w.NavFailures() != beforeFail+1 {
 		t.Fatalf("unreachable goal did not count a failure (%d → %d)", beforeFail, w.NavFailures())
 	}
-	if w.NavSearches() != uint64(reps*4+5) {
-		t.Fatalf("searches = %d, want %d", w.NavSearches(), reps*4+5)
+	if w.NavSearches() != uint64(reps*4+6) {
+		t.Fatalf("searches = %d, want %d", w.NavSearches(), reps*4+6)
 	}
 	sortFloats(samples)
 	avg, p95, mx := 0.0, 0.0, samples[len(samples)-1]
@@ -292,11 +314,18 @@ func TestNavSearchBudgetAndCost(t *testing.T) {
 		avg += s
 	}
 	avg /= float64(len(samples))
+	p50 := samples[len(samples)/2]
 	p95 = samples[int(0.95*float64(len(samples)))]
-	t.Logf("nav search cost: n=%d avg=%.1f µs p95=%.1f µs max=%.1f µs (single-search wall time)",
-		len(samples), avg, p95, mx)
+	t.Logf("nav search warm: n=%d zeros=%d avg=%.1f µs p50=%.1f p95=%.1f max=%.1f µs (single-search wall time, monotonicNanos)",
+		len(samples), w.NavSearchZeroSamples(), avg, p50, p95, mx)
+	if z := w.NavSearchZeroSamples(); z != 0 {
+		t.Errorf("nav search zero-clock samples = %d, want 0 with the high-resolution timer", z)
+	}
 	if avg > 2000 || mx > 8000 {
 		t.Errorf("nav search too slow: avg %.1f µs max %.1f µs (budget avg 2000 / max 8000 µs)", avg, mx)
+	}
+	if coldUs > 20000 {
+		t.Errorf("cold nav search %.1f µs exceeds 20 ms", coldUs)
 	}
 }
 
