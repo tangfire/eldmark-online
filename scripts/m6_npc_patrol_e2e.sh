@@ -100,7 +100,7 @@ echo "== build + start zone (vado_gris, -fortress active garrison) ==" | tee -a 
 (cd "$ROOT/go-zone-server" && go build -o "$RES/bin/go-zone.exe" ./cmd/go-zone) || { note "FAIL zone build"; exit 1; }
 "$RES/bin/go-zone.exe" -addr "127.0.0.1:$Z_PORT" -metrics ":$Z_METRICS" \
   -presence-addr "host.docker.internal:$Z_METRICS" -zone vado_gris \
-  -ticket-key "$HARNESS_KEY" -fortress -nakama-addr="$NAKAMA" \
+  -ticket-key "$HARNESS_KEY" -fortress -npc-debug -nakama-addr="$NAKAMA" \
   > "$RES/zone.log" 2>&1 &
 ZONE_PID=$!
 zs=""
@@ -117,6 +117,7 @@ echo "== observers: live protocol client + two graphical clients ==" | tee -a "$
 ( cd "$ROOT/go-zone-server" && PATROL_LIVE_ADDR="127.0.0.1:$Z_PORT" \
     PATROL_LIVE_OUT="$(cygpath -m "$RES/live-observer.json")" \
     PATROL_LIVE_GO="$(cygpath -m "$RES/go-signal")" \
+    PATROL_LIVE_DEBUG_URL="http://127.0.0.1:$Z_METRICS/debug/npcs" \
     timeout 420 go test -count=1 -timeout 400s -run TestPatrolLiveObserver -v ./internal/e2e/ ) \
     > "$RES/live-observer.log" 2>&1 &
 OBS_PIDS+=($!)
@@ -193,6 +194,7 @@ fi
 for _p in "${OBS_PIDS[@]}"; do wait "$_p" || true; done
 note "observers done"
 
+curl -sf "http://127.0.0.1:$Z_METRICS/metrics" > "$RES/metrics.txt" 2>/dev/null || true
 echo "== cross-check ==" | tee -a "$REPORT"
 CHECK_RC=0
 python "$ROOT/scripts/m6_npc_patrol_check.py" "$RES" >> "$REPORT" 2>&1 || CHECK_RC=1

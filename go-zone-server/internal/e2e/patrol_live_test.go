@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 	"net"
+	"net/http"
 	"os"
 	"testing"
 	"time"
@@ -12,23 +13,49 @@ import (
 	"github.com/tangfire/tickfire/protocol"
 )
 
-// TestPatrolLiveObserver (M6-3A §C): a REAL protocol client against a LIVE
-// zone (started by scripts/m6_npc_patrol_e2e.sh with -fortress and the
-// harness ticket key). It joins as a normal player (the first session, so
-// it spawns inside the keep room, hidden from the garrison's sight), records
-// the authoritative guard trajectories by net_id from the snapshots, and
-// then drives the acceptance choreography:
+// npcDebugJSON mirrors game.NpcDebugSnapshot (the /debug/npcs payload).
+type npcDebugJSON struct {
+	Tick uint32 `json:"tick"`
+	NPCs []struct {
+		NetID      uint16     `json:"net_id"`
+		Name       string     `json:"name"`
+		State      uint8      `json:"state"`
+		TargetID   uint16     `json:"target_id"`
+		RouteIndex int        `json:"route_index"`
+		StuckCount int        `json:"stuck_count"`
+		PathLen    int        `json:"path_len"`
+		Pos        [3]float64 `json:"pos"`
+		Dead       bool       `json:"dead"`
+	} `json:"npcs"`
+	Teleports   uint64 `json:"teleports"`
+	PatrolStuck uint64 `json:"patrol_stuck"`
+	NavSearches uint64 `json:"nav_searches"`
+	NavFailures uint64 `json:"nav_failures"`
+	NavReplans  uint64 `json:"nav_replans"`
+}
+
+// TestPatrolLiveObserver (M6-3A §C, extended M6-3B): a REAL protocol client
+// against a LIVE zone (started by scripts/m6_npc_patrol_e2e.sh with
+// -fortress, -npc-debug and the harness ticket key). It joins as a normal
+// player (the first session, so it spawns inside the keep room, hidden from
+// the garrison's sight), records the authoritative guard trajectories by
+// net_id from the snapshots, polls the server's NPC brain states
+// (/debug/npcs: the server-side state machine and target ids), and drives
+// the acceptance choreography:
 //
 //  1. patrol_inside_keep — stands at (-1, 1) inside the keep while both
 //     guards walk their routes on the real ramp/walkway geometry; waits for
 //     the GO signal file (the graphical observers are in the zone and ready).
 //  2. approach_and_hold — walks out to the south route's yard point (7, 7)
-//     and holds until a guard comes within 4 m (the south guard reaches its
-//     patrol point P0 and engages: chase observed).
-//  3. retreat_beyond_leash — retreats via (6, -6) to (-5, -5), > 15 m from
-//     the south post (leash 12 m): the guard gives up, returns to its post.
+//     and holds until a guard comes within 4 m on the same floor.
+//  3. retreat_beyond_leash — retreats via (6, -6) to (-5, -5), beyond the
+//     south post's 12 m leash: the guard gives up, returns to its post.
 //  4. watch_return_and_resume — watches the guard rest at its post and
 //     resume the patrol.
+//
+// The report carries the raw trajectories, the server state transitions,
+// the guard lifecycle events and the findings the cross-check script
+// (scripts/m6_npc_patrol_check.py) validates against the graphical clients.
 //
 // Gated by PATROL_LIVE_ADDR (host:port). Unset = skipped and never counted
 // as a pass: the orchestrator requires the report file.
@@ -42,6 +69,7 @@ func TestPatrolLiveObserver(t *testing.T) {
 		t.Fatal("PATROL_LIVE_OUT not set")
 	}
 	goPath := os.Getenv("PATROL_LIVE_GO")
+	debugURL := os.Getenv("PATROL_LIVE_DEBUG_URL")
 	raddr, err := net.ResolveUDPAddr("udp", addr)
 	if err != nil {
 		t.Fatalf("resolve %s: %v", addr, err)
@@ -62,15 +90,16 @@ func TestPatrolLiveObserver(t *testing.T) {
 	if err := b.ready(); err != nil {
 		t.Fatalf("ready: %v", err)
 	}
-	if _, err := b.waitSpawnNamed("PatrolWatcher", 3*time.Second); err != nil {
+	ownSpawn, err := b.waitSpawnNamed("PatrolWatcher", 3*time.Second)
+	if err != nil {
 		t.Fatalf("own spawn: %v", err)
 	}
+	ownNet := ownSpawn.Target
 	if _, err := b.waitSnapshotAfter(0, 3*time.Second); err != nil {
 		t.Fatalf("first snapshot: %v", err)
 	}
 
-	// The join backlog (roster SPAWN events) names the fort's NPCs and
-	// carries their spawn markers (the guard posts).
+	// The join backlog (roster SPAWN events) names the fort's NPCs.
 	guardNames := map[string]bool{"Hollow Guard": true, "Garrison Guard": true,
 		"Ford Captain": true, "Garrison Captain": true}
 	type sample struct {
@@ -119,6 +148,65 @@ func TestPatrolLiveObserver(t *testing.T) {
 	var phases []phase
 	var ownSamples []sample
 
+	// --- server NPC state polling (/debug/npcs) --------------------------------
+	type npcStateRec struct {
+		Tick       uint32  `json:"tick"`
+		NetID      uint16  `json:"net_id"`
+		State      uint8   `json:"state"`
+		Target     uint16  `json:"target_id"`
+		RouteIndex int     `json:"route_index"`
+		Stuck      int     `json:"stuck_count"`
+		PathLen    int     `json:"path_len"`
+		X          float64 `json:"x"`
+		Y          float64 `json:"y"`
+		Z          float64 `json:"z"`
+	}
+	var npcStates []npcStateRec
+	type lastState struct {
+		state, target uint8
+		route         int
+	}
+	lastSeen := map[uint16]lastState{}
+	var dbgCounters = map[string]uint64{}
+	dbgClient := &http.Client{Timeout: 400 * time.Millisecond}
+	lastPoll := time.Time{}
+	pollDebug := func(force bool) {
+		if debugURL == "" {
+			return
+		}
+		if !force && time.Since(lastPoll) < 80*time.Millisecond {
+			return
+		}
+		lastPoll = time.Now()
+		resp, err := dbgClient.Get(debugURL)
+		if err != nil {
+			return
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != 200 {
+			return
+		}
+		var snap npcDebugJSON
+		if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
+			return
+		}
+		for _, n := range snap.NPCs {
+			ls, ok := lastSeen[n.NetID]
+			if !ok || ls.state != n.State || ls.target != uint8(n.TargetID&0xFF) || ls.route != n.RouteIndex {
+				npcStates = append(npcStates, npcStateRec{Tick: snap.Tick, NetID: n.NetID, State: n.State,
+					Target: n.TargetID, RouteIndex: n.RouteIndex, Stuck: n.StuckCount, PathLen: n.PathLen,
+					X: n.Pos[0], Y: n.Pos[1], Z: n.Pos[2]})
+				lastSeen[n.NetID] = lastState{state: n.State, target: uint8(n.TargetID & 0xFF), route: n.RouteIndex}
+			}
+		}
+		dbgCounters["tick"] = uint64(snap.Tick)
+		dbgCounters["teleports"] = snap.Teleports
+		dbgCounters["patrol_stuck"] = snap.PatrolStuck
+		dbgCounters["nav_searches"] = snap.NavSearches
+		dbgCounters["nav_failures"] = snap.NavFailures
+		dbgCounters["nav_replans"] = snap.NavReplans
+	}
+
 	// record consumes a new snapshot: guard trajectories + own position.
 	seen := uint64(0)
 	var lastTick uint32
@@ -138,7 +226,7 @@ func TestPatrolLiveObserver(t *testing.T) {
 		lastOwnY = float64(snap.Own.Y)
 		botHP = int(snap.Own.Health)
 		ownSamples = append(ownSamples, sample{Tick: snap.ServerTick, X: botX,
-			Y: float64(snap.Own.Y), Z: botZ})
+			Y: lastOwnY, Z: botZ})
 		for _, rec := range snap.Entities {
 			if gt, ok := traj[rec.NetID]; ok {
 				gt.Samples = append(gt.Samples, sample{Tick: snap.ServerTick,
@@ -155,6 +243,7 @@ func TestPatrolLiveObserver(t *testing.T) {
 		deadline := time.Now().Add(dur)
 		for time.Now().Before(deadline) {
 			record()
+			pollDebug(false)
 			var in protocol.Input
 			in.Tick = lastTick + 8
 			if walk && lastTick > 0 {
@@ -223,7 +312,7 @@ func TestPatrolLiveObserver(t *testing.T) {
 	endPhase(&p1)
 
 	// Phase 2: walk out to the south route's yard point (7, 7) and hold
-	// until a guard comes within 4 m (chase observed).
+	// until a guard comes within 4 m on the same floor.
 	p2 := startPhase("approach_and_hold")
 	var chaseGuard uint16
 	got := drive(150*time.Second, true, 7, 7, func() bool {
@@ -234,6 +323,7 @@ func TestPatrolLiveObserver(t *testing.T) {
 		return false
 	})
 	endPhase(&p2)
+	pollDebug(true)
 	if !got || chaseGuard == 0 {
 		t.Fatalf("no guard came within 4 m of the hold point (7, 7) in 150 s (bot at %.2f, %.2f hp=%d)",
 			botX, botZ, botHP)
@@ -256,10 +346,14 @@ func TestPatrolLiveObserver(t *testing.T) {
 	p4 := startPhase("watch_return_and_resume")
 	drive(45*time.Second, false, 0, 0, nil)
 	endPhase(&p4)
+	pollDebug(true)
 
-	// --- analysis from the recorded trajectories only (snapshots) ------------
+	// --- analysis ---------------------------------------------------------------
 	south := []game.Vec3{{X: 7, Z: 7}, {X: 7, Z: 18.77}, {X: -12, Z: 18.77}}
 	north := []game.Vec3{{X: 7, Z: -7}, {X: 7, Z: -18.77}, {X: -12, Z: -18.77}}
+	// expected surface heights along each route (yard point on the ground,
+	// the two walkway points on the walkway top 13.55)
+	routeHeights := []float64{10.2, 13.55, 13.55}
 	visitCount := func(gt *guardTraj, pts []game.Vec3) int {
 		hit := make([]bool, len(pts))
 		for _, s := range gt.Samples {
@@ -280,12 +374,53 @@ func TestPatrolLiveObserver(t *testing.T) {
 		}
 		return n
 	}
-	// Home posts: the SPAWN events of the late-join roster carry the guard's
-	// CURRENT position, not its post. The two patrolling posts are bound to
-	// their scene routes (VadoGuardPosts): a guard that walked a route
-	// belongs to that post; fixed posts and the captain keep their position.
+	type routeVisit struct {
+		Point int     `json:"point"`
+		Tick  uint32  `json:"tick"`
+		X     float64 `json:"x"`
+		Y     float64 `json:"y"`
+		Z     float64 `json:"z"`
+	}
+	// routeVisits returns the sequence of distinct route point visits of one
+	// guard: a sample within 1.6 m horizontally of point i AND on the
+	// expected surface height (yard point ~10.2, walkway points ~13.55).
+	routeVisits := func(gt *guardTraj, pts []game.Vec3) []routeVisit {
+		var out []routeVisit
+		last := -1
+		for _, s := range gt.Samples {
+			for i, p := range pts {
+				if i == last {
+					continue
+				}
+				if horiz(game.Vec3{X: s.X, Z: s.Z}, p) <= 1.6 && math.Abs(s.Y-routeHeights[i]) <= 0.6 {
+					out = append(out, routeVisit{Point: i, Tick: s.Tick, X: s.X, Y: s.Y, Z: s.Z})
+					last = i
+					break
+				}
+			}
+		}
+		return out
+	}
+	// patternCovered reports whether seq contains the bounce pattern
+	// [0,1,2,1] or [2,1,0,1] as a contiguous run (all three points, the
+	// endpoint reversal and the return leg).
+	patternCovered := func(seq []routeVisit) bool {
+		pts := make([]int, len(seq))
+		for i, v := range seq {
+			pts[i] = v.Point
+		}
+		for i := 0; i+4 <= len(pts); i++ {
+			w := pts[i : i+4]
+			if (w[0] == 0 && w[1] == 1 && w[2] == 2 && w[3] == 1) ||
+				(w[0] == 2 && w[1] == 1 && w[2] == 0 && w[3] == 1) {
+				return true
+			}
+		}
+		return false
+	}
 	posts := game.VadoGuardPosts()
 	homePost := map[uint16][2]float64{}
+	routeOf := map[uint16]string{}
 	for id, gt := range traj {
 		var p game.Vec3
 		matched := false
@@ -293,6 +428,7 @@ func TestPatrolLiveObserver(t *testing.T) {
 			if len(gp.Route) >= 2 && visitCount(gt, gp.Route) >= 1 {
 				p = gp.Pos
 				matched = true
+				routeOf[id] = gp.RouteName
 				break
 			}
 		}
@@ -304,14 +440,17 @@ func TestPatrolLiveObserver(t *testing.T) {
 	southVisited, northVisited := 0, 0
 	var southGuardNet, northGuardNet uint16
 	walkwaySamples := map[uint16]int{}
+	routeVisitsByGuard := map[uint16][]routeVisit{}
+	southCovered, northCovered := false, false
+	var southRouteGuard, northRouteGuard uint16
 	for id, gt := range traj {
-		w := 0
+		ws := 0
 		for _, s := range gt.Samples {
 			if s.Y > 13.0 {
-				w++
+				ws++
 			}
 		}
-		walkwaySamples[id] = w
+		walkwaySamples[id] = ws
 		if gt.Name != "Hollow Guard" {
 			continue
 		}
@@ -323,7 +462,93 @@ func TestPatrolLiveObserver(t *testing.T) {
 			northVisited = v
 			northGuardNet = id
 		}
+		// route specific to this guard's post (hollow_north / hollow_south)
+		switch routeOf[id] {
+		case "hollow_south":
+			rv := routeVisits(gt, south)
+			routeVisitsByGuard[id] = rv
+			if patternCovered(rv) {
+				southCovered = true
+				southRouteGuard = id
+			}
+		case "hollow_north":
+			rv := routeVisits(gt, north)
+			routeVisitsByGuard[id] = rv
+			if patternCovered(rv) {
+				northCovered = true
+				northRouteGuard = id
+			}
+		}
 	}
+	// fixed posts: guards whose post is not one of the two patrolling posts
+	// must stay at their post the whole observation.
+	patrolPosts := map[[2]float64]bool{}
+	for _, gp := range posts {
+		if len(gp.Route) >= 2 {
+			patrolPosts[[2]float64{gp.Pos.X, gp.Pos.Z}] = true
+		}
+	}
+	fixedDrift := map[uint16]float64{}
+	for id, gt := range traj {
+		if patrolPosts[homePost[id]] {
+			continue
+		}
+		maxD := 0.0
+		for _, s := range gt.Samples {
+			if d := horiz(game.Vec3{X: s.X, Z: s.Z}, game.Vec3{X: homePost[id][0], Z: homePost[id][1]}); d > maxD {
+				maxD = d
+			}
+		}
+		fixedDrift[id] = maxD
+	}
+	// jumps: consecutive samples (tick gap <= 6) whose horizontal step
+	// exceeds the maximum walk/run speed (chase 0.85 * 5 m/s) + tolerance.
+	type jumpRec struct {
+		Tick  uint32  `json:"tick"`
+		Prev  uint32  `json:"prev_tick"`
+		Step  float64 `json:"step"`
+		FromX float64 `json:"from_x"`
+		FromZ float64 `json:"from_z"`
+		ToX   float64 `json:"to_x"`
+		ToZ   float64 `json:"to_z"`
+	}
+	var jumps []jumpRec
+	for id, gt := range traj {
+		for i := 1; i < len(gt.Samples); i++ {
+			a, c := gt.Samples[i-1], gt.Samples[i]
+			dt := c.Tick - a.Tick
+			if dt == 0 || dt > 6 {
+				continue
+			}
+			allowed := 4.6*(float64(dt)/60.0) + 0.06
+			if d := horiz(game.Vec3{X: a.X, Z: a.Z}, game.Vec3{X: c.X, Z: c.Z}); d > allowed {
+				jumps = append(jumps, jumpRec{Tick: c.Tick, Prev: a.Tick, Step: d,
+					FromX: a.X, FromZ: a.Z, ToX: c.X, ToZ: c.Z})
+				_ = id
+			}
+		}
+	}
+	// guard lifecycle events from the protocol stream (death/respawn/spawn/
+	// despawn): the cross-check script classifies jumps against these.
+	type lifeEvent struct {
+		Tick   uint32 `json:"tick"`
+		Kind   uint8  `json:"kind"`
+		Target uint16 `json:"target"`
+		Name   string `json:"name"`
+	}
+	var lifecycle []lifeEvent
+	b.mu.Lock()
+	for _, ev := range b.events {
+		if _, ok := traj[ev.Target]; !ok {
+			continue
+		}
+		if ev.Kind == protocol.EventDeath || ev.Kind == protocol.EventRespawn ||
+			ev.Kind == protocol.EventSpawn || ev.Kind == protocol.EventDespawn {
+			lifecycle = append(lifecycle, lifeEvent{Tick: ev.Tick, Kind: ev.Kind, Target: ev.Target, Name: ev.Name})
+		}
+	}
+	b.mu.Unlock()
+
 	// holdTick: the first own sample at the hold point (7, 7) in phase 2.
 	var holdTick uint32
 	for _, s := range ownSamples {
@@ -350,8 +575,6 @@ func TestPatrolLiveObserver(t *testing.T) {
 	}
 	gtChase := traj[chaseGuard]
 	post := homePost[chaseGuard]
-	// min distance between the chased guard and the bot's own trajectory
-	// over the hold + retreat window (common ticks).
 	ownByTick := map[uint32][2]float64{}
 	for _, s := range ownSamples {
 		ownByTick[s.Tick] = [2]float64{s.X, s.Z}
@@ -368,7 +591,7 @@ func TestPatrolLiveObserver(t *testing.T) {
 		}
 	}
 	// back_at_post: after the chase began, the chased guard comes within
-	// 3.0 m of its spawn post; resumed_patrol: after that it moves more than
+	// 3.0 m of its post; resumed_patrol: after that it moves more than
 	// 4.0 m away from the post again (leaves on its route).
 	backAtPost := false
 	var returnTick uint32
@@ -395,30 +618,101 @@ func TestPatrolLiveObserver(t *testing.T) {
 		}
 		resumed = maxFromPostAfter > 4.0
 	}
+	// server-side state machine (from /debug/npcs): the SAME guard must have
+	// entered COMBAT/ALERT with target_id == this client's net id, then
+	// RETURN, then REST at its post and PATROL again, in that order.
+	const (
+		stateRest   = 0
+		statePatrol = 1
+		stateAlert  = 2
+		stateCombat = 3
+		stateReturn = 4
+	)
+	serverAlert, serverCombat := false, false
+	serverReturn, serverHome, serverResume := false, false, false
+	var tCombat, tReturn, tHome, tResume uint32
+	var chaseSeq []npcStateRec
+	for _, rec := range npcStates {
+		if rec.NetID != chaseGuard {
+			continue
+		}
+		chaseSeq = append(chaseSeq, rec)
+		switch rec.State {
+		case stateAlert:
+			if rec.Target == ownNet && !serverCombat {
+				serverAlert = true
+			}
+		case stateCombat:
+			if rec.Target == ownNet && !serverCombat {
+				serverCombat = true
+				tCombat = rec.Tick
+			}
+		case stateReturn:
+			if serverCombat && !serverReturn {
+				serverReturn = true
+				tReturn = rec.Tick
+			}
+		case stateRest:
+			if serverReturn && !serverHome {
+				serverHome = true
+				tHome = rec.Tick
+			}
+		case statePatrol:
+			if serverHome && !serverResume {
+				serverResume = true
+				tResume = rec.Tick
+			}
+		}
+	}
 	report := map[string]any{
-		"observer":    "PatrolWatcher",
-		"zone":        "vado_gris",
-		"guards":      traj,
-		"own_samples": ownSamples,
-		"phases":      phases,
-		"home_posts":  homePost,
-		"chase_guard": chaseGuard,
-		"phase_span":  map[string]any{"start_tick": ownSamples[0].Tick, "end_tick": lastTick},
+		"observer":        "PatrolWatcher",
+		"zone":            "vado_gris",
+		"own_net":         ownNet,
+		"guards":          traj,
+		"own_samples":     ownSamples,
+		"phases":          phases,
+		"home_posts":      homePost,
+		"route_of":        routeOf,
+		"route_visits":    routeVisitsByGuard,
+		"npc_states":      npcStates,
+		"events":          lifecycle,
+		"jumps":           jumps,
+		"chase_guard":     chaseGuard,
+		"phase_span":      map[string]any{"start_tick": ownSamples[0].Tick, "end_tick": lastTick},
+		"server_counters": dbgCounters,
 		"findings": map[string]any{
 			"south_route_points_visited": southVisited,
 			"north_route_points_visited": northVisited,
 			"south_guard_net":            southGuardNet,
 			"north_guard_net":            northGuardNet,
+			"south_route_covered":        southCovered,
+			"north_route_covered":        northCovered,
+			"south_route_guard":          southRouteGuard,
+			"north_route_guard":          northRouteGuard,
 			"walkway_samples":            walkwaySamples,
+			"fixed_post_drift":           fixedDrift,
+			"jumps":                      len(jumps),
 			"hold_tick":                  holdTick,
 			"chased":                     chased,
 			"chase_guard":                chaseGuard,
+			"chase_target_net":           ownNet,
 			"chase_guard_post":           post,
 			"chase_min_distance":         chaseMinDist,
 			"back_at_post":               backAtPost,
 			"return_tick":                returnTick,
 			"resumed_patrol":             resumed,
 			"max_from_post_after_return": maxFromPostAfter,
+			"server_alert":               serverAlert,
+			"server_combat":              serverCombat,
+			"server_return":              serverReturn,
+			"server_home":                serverHome,
+			"server_resume":              serverResume,
+			"server_ticks":               map[string]any{"combat": tCombat, "return": tReturn, "home": tHome, "resume": tResume},
+			"server_teleports":           dbgCounters["teleports"],
+			"server_patrol_stuck":        dbgCounters["patrol_stuck"],
+			"nav_searches":               dbgCounters["nav_searches"],
+			"nav_failures":               dbgCounters["nav_failures"],
+			"nav_replans":                dbgCounters["nav_replans"],
 		},
 	}
 	if raw, err := json.MarshalIndent(report, "", "  "); err == nil {
@@ -426,9 +720,11 @@ func TestPatrolLiveObserver(t *testing.T) {
 			t.Fatalf("write %s: %v", outPath, err)
 		}
 	}
-	t.Logf("live observer: ticks %d..%d, guards=%d, southVisited=%d northVisited=%d chased=%v guard=%d post=(%.1f,%.1f) minDist=%.2f backAtPost=%v returnTick=%d resumed=%v maxAfter=%.2f botHP=%d",
-		ownSamples[0].Tick, lastTick, len(traj), southVisited, northVisited, chased, chaseGuard,
-		post[0], post[1], chaseMinDist, backAtPost, returnTick, resumed, maxFromPostAfter, botHP)
+	t.Logf("live observer: ticks %d..%d, guards=%d, southVisited=%d northVisited=%d covered=%v/%v chased=%v guard=%d post=(%.1f,%.1f) minDist=%.2f backAtPost=%v returnTick=%d resumed=%v maxAfter=%.2f jumps=%d botHP=%d",
+		ownSamples[0].Tick, lastTick, len(traj), southVisited, northVisited, southCovered, northCovered, chased, chaseGuard,
+		post[0], post[1], chaseMinDist, backAtPost, returnTick, resumed, maxFromPostAfter, len(jumps), botHP)
+	t.Logf("server states: alert=%v combat=%v(target=%d) return=%v home=%v resume=%v ticks=%d/%d/%d/%d counters=%v",
+		serverAlert, serverCombat, ownNet, serverReturn, serverHome, serverResume, tCombat, tReturn, tHome, tResume, dbgCounters)
 	for _, p := range phases {
 		t.Logf("phase %-24s ticks %d..%d bot (%.2f,%.2f)->(%.2f,%.2f)",
 			p.Name, p.StartTick, p.EndTick, p.StartX, p.StartZ, p.EndX, p.EndZ)
@@ -436,19 +732,40 @@ func TestPatrolLiveObserver(t *testing.T) {
 	for id, gt := range traj {
 		if len(gt.Samples) > 0 {
 			a, z := gt.Samples[0], gt.Samples[len(gt.Samples)-1]
-			t.Logf("guard %d %-16s samples=%d walkway=%d first=(%.2f,%.2f) last=(%.2f,%.2f) post=(%.1f,%.1f)",
-				id, gt.Name, len(gt.Samples), walkwaySamples[id], a.X, a.Z, z.X, z.Z,
-				homePost[id][0], homePost[id][1])
+			t.Logf("guard %d %-16s samples=%d walkway=%d route=%s visits=%d post=(%.1f,%.1f) drift=%.2f last=(%.2f,%.2f)",
+				id, gt.Name, len(gt.Samples), walkwaySamples[id], routeOf[id], len(routeVisitsByGuard[id]),
+				homePost[id][0], homePost[id][1], fixedDrift[id], z.X, z.Z)
+			_ = a
 		}
 	}
-	if southVisited < 2 {
-		t.Errorf("south route points visited = %d, want >= 2 (the south guard must walk its route)", southVisited)
+	if len(jumps) != 0 || dbgCounters["teleports"] != 0 {
+		t.Errorf("position jumps=%d server teleports=%d, want 0", len(jumps), dbgCounters["teleports"])
 	}
-	if northVisited < 2 {
-		t.Errorf("north route points visited = %d, want >= 2", northVisited)
+	if dbgCounters["patrol_stuck"] != 0 {
+		t.Errorf("server patrol stuck events=%d, want 0", dbgCounters["patrol_stuck"])
+	}
+	if debugURL != "" && dbgCounters["nav_searches"] == 0 {
+		t.Errorf("no navigation search recorded on the server (nav_searches=0)")
+	}
+	for id, d := range fixedDrift {
+		if d > 1.5 {
+			t.Errorf("fixed-post guard %d drifted %.2f m from its post, want <= 1.5", id, d)
+		}
+	}
+	if !southCovered {
+		t.Errorf("south route not covered (needs points 0,1,2,1 or 2,1,0,1 on the right heights): visits=%v", routeVisitsByGuard)
+	}
+	if !northCovered {
+		t.Errorf("north route not covered (needs points 0,1,2,1 or 2,1,0,1 on the right heights): visits=%v", routeVisitsByGuard)
 	}
 	if !chased {
-		t.Error("no guard approached the hold point (7, 7) (chase not observed)")
+		t.Error("no guard approached the hold point (7, 7) on the same floor (chase not observed)")
+	}
+	if debugURL != "" && !serverCombat {
+		t.Errorf("server never reported COMBAT with target=%d for guard %d (states=%v)", ownNet, chaseGuard, chaseSeq)
+	}
+	if debugURL != "" && (!serverReturn || !serverHome || !serverResume) {
+		t.Errorf("server state sequence incomplete: return=%v home=%v resume=%v (states=%v)", serverReturn, serverHome, serverResume, chaseSeq)
 	}
 	if !backAtPost {
 		t.Error("the chased guard did not return to its post within 3 m")
