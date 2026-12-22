@@ -211,6 +211,76 @@ attack_tokens.gd），测试见 TEST_RESULTS.md §M5。
   zero_samples/mean_us/p50_us/p95_us/p99_us/max_us`；`Geometry.NavStats`
   导出瓦片/单元/边构建数（冷缓存）。tickfire 的 `tickfire_zone_tick_*` 保持
   原样（不改 TickFire），其零样本按上述伪影解释。
+### M6-3B.2 坡道入口转向与导航进度检测（2026-12-22，分支 m6/npc-navigation）
+
+复核扩大起点范围后发现：从北走道下层 (6.9,10.24,-18.5) 出发的守卫 10000 tick
+仍未到上层（累计移动 357.158 m、搜索 22 次、0 失败/0 卡住/0 复位）；两批定向
+起点（南北各 56 与各 75，共 262）仅 63/112 与 70/150 通过。
+
+- **根因（提前转向到不可走直线）**：`steer()` 在守卫进入当前路点 0.8 m
+  （`WAYPOINT_DISTANCE`）内即推进 `pathIndex`，但平滑路径只保证「节点→节点」
+  的直线通过 `walkCheck`，不保证「0.8 m 半径内任意实际位置→下一节点」可走。
+  对 x=6.9 的路径 `[..., (5.5,10.24,-10.5), (6.5,10.506,-11.5 坡道脚),
+  (6.5,13.42,-17.5 坡道中), ...]`：tick 205 在 (5.525,-11.105)（距坡道脚路点
+  1.05 m）推进到坡道脚，tick 217 在 (5.898,10.245,-11.248) 距坡道脚 0.65 m
+  且 `|Δy|=0.26 ≤ NpcSameFloorTol` 又推进到坡道中节点；从 (5.898,-11.248) 到
+  (6.5,13.42,-17.5) 的直线在 z≈-12.3 处以 0.65 m 台阶跨上坡道侧面（`walkCheck`
+  地面上升上界拒绝、真实胶囊被坡道侧面向外推），守卫被推回后在坡道脚西侧绕圈；
+  因为一直在移动（90 tick 位移 >0.5 m），`checkStuck` 从不计数，且目标未变不
+  重算路径（`replans=0`）。x=7.0 的相邻起点之所以成功，是因为其切换点到下一
+  节点的直线恰好在坡道东缘 z≈-11.6（坡面高出地面 0.30 m ≤ FloorSnap）处踏上
+  坡道；对照实验只把 `NpcWaypointDistance` 改为 0.25 m 即 262/262 通过、x=6.9
+  在 tick 421 到达（16.389 m），印证是提前转向而非寻路错误。
+- **修复（小步改动，无坐标特判）**：
+  1. `steer()` 计算路径后从 `pathIndex = 0`（吸附起点节点）开始沿路径走，
+     不再跳过起点节点直接冲向 `path[1]`（平滑验证的是从起点节点出发的段）。
+  2. 推进到下一节点前用与平滑相同的 `walkCheck` 验证**当前位置→下一节点**的
+     直线（`w.navDirectOK(pos, next, realm)`，含城门/楼层语义）；不可走则保持
+     当前路点继续靠近（保留坡道脚/转向节点），到达后再转向。
+  3. 节点到达兜底：`nodeArrivalEps = 0.5 × RunSpeed × ChaseSpeedScale ×
+     ThinkIntervalTicks/60`（标准守卫 0.2125 m，即两次思考之间最远行走距离的
+     一半）；当守卫在节点附近但出边被 `walkCheck` 判为更严（网格边仅由
+     `edgeCheck` 验证）时，仍保证推进，避免卡在节点上。路点切换距离保持原版
+     `WAYPOINT_DISTANCE=0.8`，不引入速度/转角相关的魔数半径。
+  4. `think()` 开头按本次计划重置 `wantsMove`（`walkTo`/追击/绕圈置 true），
+     原地挥击不再被误判为受阻移动。
+- **导航进度检测（`checkNavProgress`，轻量、无额外 A*）**：`checkStuck` 只看
+  90 tick 净位移，绕圈时永远不触发。新增：存在路径且计划要求移动时，记录到
+  当前路点的距离在「上一次有效进展」时的值 `navBestDist` 与该时刻
+  `navBestTick`；距离需在 `NpcNavNoProgressTicks=300` tick 内至少再缩短
+  `NpcNavProgressMin=0.5 m` 才算有效进展（正常绕障暂时远离目标不算失败，只
+  看是否接近当前路点）。超时无进展：`navStallCount++`、`game_nav_stalls`
+  计数、清空路径（下一次 `steer` 做一次有界重算，检测器本身不跑 A*）；连续
+  `NpcNavStallMax=3` 次无进展且无任何路点推进 → 复用 `MAX_STUCK` 的有界恢复
+  （COMBAT→RETURN、PATROL 跳过该路线点并计 `game_patrol_stuck`、RETURN 置
+  `stuckCount=MAX_STUCK` 触发既有的 RETURN 强制复位）。路点推进、目标变化
+  （>1.5 m）、状态切换/返岗/重生会重置计数；同一目标的重复重算保留计数。
+  `/metrics` 新增 `game_nav_stalls`，`/debug/npcs` 快照新增 `nav_stalls`。
+- **回归**（`nav_waypoint_test.go`、`observe_spot_test.go`）：
+  - 复核两批 262 个起点全部通过（nearby 北 56/56、南 56/56；intermediate 北
+    75/75、南 75/75；每侧断言样本数，不静默跳过）：每个起点都在 1500 tick 内
+    到达上层（|Δy| ≤ 0.62、y ≥ 13.0、水平 ≤1.3 m），0 跳变、0 复位、0 卡住、
+    0 失败、0 进度停滞，最大到达 tick 439（北）/445（南），最大累计移动
+    17.24 m，每个场景 1 次寻路；北侧 x=7.5 / x=7.0 / x=6.9 到达 tick
+    421 / 415 / 415（累计 16.37 / 16.15 / 16.16 m），手工路点对照 659 tick；
+    0.25 m 副本对照为 262/262、x=6.9 tick 421 / 16.389 m（行为相近，正式方案
+    不改原版 0.8 m 切换距离且不依赖固定小半径）。
+  - 镜像与双向：南北镜像在 x∈{6.5,6.9,7.0,7.5,8.5} 上下行均通过且 x=6.9 两侧
+    到达 tick 相同；同起点两次新世界逐 tick 位置完全一致（确定性）。
+  - 追击速度转角：x=6.9/7.0 南北四组，追到走道目标 tick 283–289，经坡道带
+    81 采样，0 停滞/卡住/复位/失败。
+  - 巡逻速度 0.25/0.45/0.85：x=6.9 分别 tick 733/415/235 到达上层，0 停滞。
+  - 进度检测单测：绕圈每 300 tick 触发 1 次停滞并清路径（不调用 A*）、3 次后
+    PATROL 跳过/COMBAT 转 RETURN/RETURN 置强制复位条件；推进路径与「先短暂
+    远离再接近」不误报；`wantsMove=false` 不触发。
+  - 控制组观察点：`TestKeepObservationSpotNotInterfering` 玩家站在 keep 内
+    (2,1) 6000 tick：无守卫进入 ALERT/COMBAT、无守卫以玩家为目标、最近守卫
+    8.68 m、两条巡逻路线照常完成，证明该观察点不干扰巡逻（Docker 阻塞时控制
+    组联机验收的离线依据）。
+  - 原 6.4 m 返岗回归（forced homeTick=97）、跨层回归（上行 tick 421/427、
+    下行 283）、城门/破门返岗、8 段真实几何巡逻（偏差北 0.45/南 0.98 ≤1.6）、
+    换防/重生/不可达用例全部保持通过。
+
 - **路线数据来自真实场景**：`godot-client/tools/export_patrol_routes.gd` 读
   `vado_gris.tscn → Fuerte → vado_gris_fort.tscn` 导出
   `testdata/vado_patrol_routes.json`（go:embed，`patrol_routes.go` 校验
