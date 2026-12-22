@@ -454,3 +454,123 @@ func evString(ev protocol.Event) string {
 	return fmt.Sprintf("kind=%d tick=%d atk=%d tgt=%d amt=%d dt=%d flags=%d aid=%d",
 		ev.Kind, ev.Tick, ev.Attacker, ev.Target, ev.Amount, ev.DamageType, ev.HitFlags, ev.AttackID)
 }
+
+// TestNpcCombatProtocolCaptainSpecial records one complete Ford Captain
+// special attack over the real UDP protocol (test config: the unmodified
+// captain definition — heavy_chance 0, block_chance 0, special_every 3 —
+// with the first-attack/gap/reaction timings pinned short).
+//
+// The bot holds BLOCK facing the captain for the whole fight:
+//   - attacks 1 and 2 are the sweep (attackID 2, 110 slash): fully blocked by
+//     the sword_shield (mitigation 1.0) -> HIT amount 0, flag BLOCKED, the
+//     bot stays at 100 health;
+//   - attack 3 is the special crush (attackID 1, 300 blunt, unblockable):
+//     the remote action byte goes CHARGE 0x03 then HEAVY windup 0x02 for its
+//     60-tick telegraph, the HIT lands with amount 100 (lethal, no BLOCKED
+//     flag) and the bot's own health goes 100 -> 0 with a DEATH event.
+func TestNpcCombatProtocolCaptainSpecial(t *testing.T) {
+	def := game.FordCaptain()
+	def.FirstAttackMinTicks, def.FirstAttackMaxTicks = 6, 6
+	def.ReactionMinTicks, def.ReactionMaxTicks = 1, 1
+	def.AttackGapMinTicks, def.AttackGapMaxTicks = 30, 30
+	var cap *game.Entity
+	fx := startZoneWith(t, func(w *game.World) {
+		cap = w.SpawnNpc("Ford Captain", def, game.Vec3{X: 0, Y: 10.2, Z: -8}, math.Pi, 0)
+	})
+	a, _, _, ownID := join(t, fx, "char-npc-captain", "CaptainBot")
+
+	var hits []protocol.Event
+	var death *protocol.Event
+	_, samples := driveCombatBot(t, a, cap.NetID, 45*time.Second,
+		func(snap protocol.Snapshot, nrec protocol.EntityRecord, present bool) uint16 {
+			return protocol.BtnBlock
+		},
+		func(snap protocol.Snapshot, evs []protocol.Event) bool {
+			hits = hits[:0]
+			for i := range evs {
+				ev := evs[i]
+				if ev.Kind == protocol.EventHit && ev.Attacker == cap.NetID && ev.Target == ownID {
+					hits = append(hits, ev)
+				}
+				if ev.Kind == protocol.EventDeath && ev.Target == ownID && ev.Killer == cap.NetID {
+					cp := ev
+					death = &cp
+				}
+			}
+			return death != nil
+		})
+	if len(hits) < 3 {
+		t.Fatalf("expected sweep, sweep, crush on the wire; got %d hits: %v", len(hits), hits)
+	}
+	for i := 0; i < 2; i++ {
+		h := hits[i]
+		if h.AttackID != uint32(game.AttackIDNpcCaptainSweep) || h.DamageType != 0 ||
+			h.Amount != 0 || h.HitFlags != game.HitFlagBlocked {
+			t.Fatalf("attack %d = %s, want blocked sweep (attackID %d, amount 0, BLOCKED)",
+				i+1, evString(h), game.AttackIDNpcCaptainSweep)
+		}
+	}
+	crush := hits[2]
+	if crush.AttackID != uint32(game.AttackIDNpcCaptainCrush) || crush.DamageType != 2 ||
+		crush.Amount != 100 || crush.HitFlags&game.HitFlagLethal == 0 || crush.HitFlags&game.HitFlagBlocked != 0 {
+		t.Fatalf("attack 3 = %s, want unblockable crush (attackID %d, blunt, applied 100, LETHAL, not BLOCKED)",
+			evString(crush), game.AttackIDNpcCaptainCrush)
+	}
+	if death == nil || death.Tick != crush.Tick {
+		t.Fatalf("death event = %v (want at the lethal hit tick %d)", death, crush.Tick)
+	}
+	// Health on the wire: 100 while the sweeps are blocked, 0 after the crush.
+	var maxHealthBefore uint16
+	sawZero := false
+	for _, s := range samples {
+		if s.tick <= crush.Tick && s.ownHealth > maxHealthBefore {
+			maxHealthBefore = s.ownHealth
+		}
+		if s.tick >= crush.Tick && s.ownHealth == 0 {
+			sawZero = true
+		}
+	}
+	if maxHealthBefore != 100 || !sawZero {
+		t.Fatalf("own health: max before crush %d (want 100), reached 0=%v", maxHealthBefore, sawZero)
+	}
+	// Telegraph and action bytes observed on the captain's remote record.
+	var chargeAt, heavyWindupAt uint32
+	heavyWindupSamples := 0
+	seen := map[uint8]bool{}
+	for _, s := range samples {
+		if !s.npcSeen || s.tick > crush.Tick {
+			continue
+		}
+		if s.npcAction != 0x30 && s.npcAction != 0 {
+			seen[s.npcAction] = true
+		}
+		switch s.npcAction {
+		case 0x03:
+			if chargeAt == 0 {
+				chargeAt = s.tick
+			}
+		case 0x02:
+			if heavyWindupAt == 0 {
+				heavyWindupAt = s.tick
+			}
+			heavyWindupSamples++
+		}
+	}
+	if !seen[0x01] || !seen[0x11] || !seen[0x21] {
+		t.Fatalf("sweep action bytes missing (want 0x01/0x11/0x21): %v", seen)
+	}
+	if chargeAt == 0 || heavyWindupAt == 0 {
+		t.Fatalf("crush telegraph bytes missing (want CHARGE 0x03 and HEAVY windup 0x02): %v", seen)
+	}
+	if chargeAt >= heavyWindupAt {
+		t.Fatalf("charge sample %d not before heavy windup sample %d", chargeAt, heavyWindupAt)
+	}
+	if d := int(crush.Tick) - int(heavyWindupAt); d < 56 || d > 68 {
+		t.Fatalf("crush hit tick %d vs first HEAVY windup sample %d: %d ticks (windup 60)", crush.Tick, heavyWindupAt, d)
+	}
+	if heavyWindupSamples < 20 {
+		t.Fatalf("HEAVY windup telegraph samples = %d, want ~30 (60 ticks at the 2-tick snapshot cadence)", heavyWindupSamples)
+	}
+	t.Logf("protocol captain special: sweep1=%s sweep2=%s crush=%s deathTick=%d chargeSample=%d heavyWindupSample=%d heavyWindupSamples=%d bytes=%v",
+		evString(hits[0]), evString(hits[1]), evString(crush), death.Tick, chargeAt, heavyWindupAt, heavyWindupSamples, seen)
+}
