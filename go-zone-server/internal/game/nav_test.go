@@ -274,7 +274,9 @@ func TestNavSearchBudgetAndCost(t *testing.T) {
 		{{X: 5.3, Y: 10.24, Z: 12}, {X: 12, Y: 10.25, Z: 12}},
 		{{X: 0, Y: 10.2, Z: -10}, {X: 0, Y: 10.2, Z: 0}}, // unreachable (keep)
 	}
-	// cold start: the first search builds the tiles along its corridor
+	// cold start: the first search builds the tiles along its corridor (the
+	// grid is shared per geometry, so report the deltas built by this search)
+	t0, c0, e0 := w.Arena.Geometry.NavStats()
 	cold0 := monotonicNanos()
 	coldPath := w.NavPath(routes[1][0], routes[1][1], 0)
 	coldUs := float64(monotonicNanos()-cold0) / 1000.0
@@ -282,7 +284,8 @@ func TestNavSearchBudgetAndCost(t *testing.T) {
 	if len(coldPath) == 0 {
 		t.Fatal("cold search returned no path")
 	}
-	t.Logf("nav search cold: %.1f µs (tiles=%d cells=%d edges=%d)", coldUs, ct, cc, ce)
+	t.Logf("nav search cold: %.1f µs (built this search: tiles=%d cells=%d edges=%d; cumulative tiles=%d)",
+		coldUs, ct-t0, cc-c0, ce-e0, ct)
 	// warm the remaining tiles
 	for _, r := range routes[:4] {
 		w.NavPath(r[0], r[1], 0)
