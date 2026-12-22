@@ -159,11 +159,13 @@ func test_spawn_max_health_and_weapon_loadout() -> void:
 func test_attack_catalog_ids_map_for_hit_events() -> void:
 	var spy := _connect_spy()
 	var names := {
-		1: &"npc_captain_crush", 2: &"npc_captain_sweep",
-		3: &"npc_guard_bash", 4: &"npc_guard_slash",
-		5: &"npc_hollow_slam", 6: &"npc_hollow_swipe",
-		7: &"sword_heavy", 8: &"sword_light_1",
-		9: &"sword_light_2", 10: &"sword_light_3",
+		1: &"bow_drawn", 2: &"bow_quick",
+		3: &"npc_captain_crush", 4: &"npc_captain_sweep",
+		5: &"npc_guard_bash", 6: &"npc_guard_slash",
+		7: &"npc_guardian_halberd", 8: &"npc_guardian_thrust",
+		9: &"npc_hollow_slam", 10: &"npc_hollow_swipe",
+		11: &"sword_heavy", 12: &"sword_light_1",
+		13: &"sword_light_2", 14: &"sword_light_3",
 	}
 	for zone_id: int in names:
 		var want: int = CombatCatalog.attack_id(names[zone_id])
@@ -175,7 +177,7 @@ func test_attack_catalog_ids_map_for_hit_events() -> void:
 	spy._own_attack_catalog_id = 1234
 	assert_eq(spy._attack_id_for(7, 99), 1234, "own fallback stays")
 	# A HIT delivered from the event lane carries the mapped client attack id.
-	spy._handle_datagram(_hit_event(1, 42, 7, 2))
+	spy._handle_datagram(_hit_event(1, 42, 7, 4))
 	var hit: NetMessages.EntityEvent = null
 	for bytes: PackedByteArray in spy.packets:
 		var ev: NetMessages.EntityEvent = NetMessages.EntityEvent.decode(bytes)

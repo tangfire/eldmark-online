@@ -722,6 +722,12 @@ func (w *World) resolveHits(tick uint32) {
 			if !w.meleeLineOfSight(attPos, tPos) {
 				continue
 			}
+			// Dodge invulnerability (Outcome.INVULNERABLE): the hit does
+			// nothing and the attack stays alive (not marked as hit) so a
+			// later active tick after the i-frames can still land.
+			if target.Combat.InvulnerableAt(tick) {
+				continue
+			}
 			attacker.Combat.HitTargets[tid] = true
 			w.applyHitAt(attacker, target, atk, tick, attPos, tPos, tYaw)
 		}
@@ -781,6 +787,11 @@ func (w *World) applyHit(attacker, target *Entity, atk *AttackDef, tick uint32) 
 // stun on guard break) → death.
 func (w *World) applyHitAt(attacker, target *Entity, atk *AttackDef, tick uint32,
 	attackerPos, targetPos Vec3, targetYaw float64) {
+	// Dodge invulnerability: no effect (direct callers; resolveHits skips
+	// before marking the target).
+	if target.Combat.InvulnerableAt(tick) {
+		return
+	}
 	// slice: an NPC on its way home after the leash is immune (upstream
 	// protected_until = tick + 3600 set when RETURN begins).
 	if target.Npc != nil && target.Npc.State == NpcReturn {

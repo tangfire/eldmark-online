@@ -101,16 +101,20 @@ const NPC_WEAPONS: Dictionary = {
 ## Go zone CombatCatalog attack ids (alphabetical order of the attack names)
 ## -> client CombatCatalog attack id, for HIT events (own and remote).
 const ZONE_ATTACK_NAMES: Dictionary = {
-	1: &"npc_captain_crush",
-	2: &"npc_captain_sweep",
-	3: &"npc_guard_bash",
-	4: &"npc_guard_slash",
-	5: &"npc_hollow_slam",
-	6: &"npc_hollow_swipe",
-	7: &"sword_heavy",
-	8: &"sword_light_1",
-	9: &"sword_light_2",
-	10: &"sword_light_3",
+	1: &"bow_drawn",
+	2: &"bow_quick",
+	3: &"npc_captain_crush",
+	4: &"npc_captain_sweep",
+	5: &"npc_guard_bash",
+	6: &"npc_guard_slash",
+	7: &"npc_guardian_halberd",
+	8: &"npc_guardian_thrust",
+	9: &"npc_hollow_slam",
+	10: &"npc_hollow_swipe",
+	11: &"sword_heavy",
+	12: &"sword_light_1",
+	13: &"sword_light_2",
+	14: &"sword_light_3",
 }
 var _own_attack_catalog_id: int = 0
 var _malformed: int = 0

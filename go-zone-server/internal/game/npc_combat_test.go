@@ -198,22 +198,17 @@ func TestNpcCombatGoldenVectors(t *testing.T) {
 		}
 	}
 
-	// Attacks (including the catalog IDs: alphabetical order 1..n).
-	if len(allAttacks) != len(g.Attacks) || len(g.AttackOrder) != len(g.Attacks) {
-		t.Fatalf("attack count: go %d golden %d order %d", len(allAttacks), len(g.Attacks), len(g.AttackOrder))
-	}
-	catalog := map[string]uint16{}
-	for i, name := range g.AttackOrder {
-		catalog[name] = uint16(i + 1)
+	// Attacks. The catalog IDs are checked against the full Godot catalog in
+	// TestPlayerCombatGoldenCatalog (player_combat_v2.json); the values here
+	// (damage/shape/timing) are compared with the original .tres subset.
+	if len(allAttacks) < len(g.Attacks) {
+		t.Fatalf("attack count: go %d golden %d", len(allAttacks), len(g.Attacks))
 	}
 	for name, want := range g.Attacks {
 		got := allAttacks[name]
 		if got == nil {
 			t.Errorf("attack %s missing in Go", name)
 			continue
-		}
-		if got.ID != catalog[name] {
-			t.Errorf("attack %s catalog id = %d, want %d", name, got.ID, catalog[name])
 		}
 		if got.Name != want.ID || got.Heavy != want.Heavy ||
 			got.WindupTicks != want.WindupTicks || got.WindupTicks != ticksOf(want.WindupS) ||

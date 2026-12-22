@@ -9,6 +9,8 @@ package game
 // WeaponDef mirrors WeaponDefinition (subset the slice uses).
 type WeaponDef struct {
 	ID                    string
+	CatalogID             uint16
+	Name                  string
 	LightCombo            []*AttackDef
 	Heavy                 *AttackDef
 	BlockAngleDeg         float64
@@ -17,6 +19,9 @@ type WeaponDef struct {
 	BlockTurnRate         float64
 	BlockStaminaPerDamage float64
 	CanBlock              bool
+	Dodge                 *DodgeDef
+	Abilities             [3]*AbilityDef
+	BackstabMultiplier    float64
 }
 
 // NPC attack shapes (data/combat/npc/shapes/*.tres).
@@ -30,16 +35,20 @@ var (
 // Catalog u16 attack IDs: the original CombatCatalog assigns 1..n in
 // alphabetical order of the attack id; these are the attacks of this zone.
 const (
-	AttackIDNpcCaptainCrush uint16 = 1
-	AttackIDNpcCaptainSweep uint16 = 2
-	AttackIDNpcGuardBash    uint16 = 3
-	AttackIDNpcGuardSlash   uint16 = 4
-	AttackIDNpcHollowSlam   uint16 = 5
-	AttackIDNpcHollowSwipe  uint16 = 6
-	AttackIDSwordHeavy      uint16 = 7
-	AttackIDSwordLight1     uint16 = 8
-	AttackIDSwordLight2     uint16 = 9
-	AttackIDSwordLight3     uint16 = 10
+	AttackIDBowDrawn           uint16 = 1
+	AttackIDBowQuick           uint16 = 2
+	AttackIDNpcCaptainCrush    uint16 = 3
+	AttackIDNpcCaptainSweep    uint16 = 4
+	AttackIDNpcGuardBash       uint16 = 5
+	AttackIDNpcGuardSlash      uint16 = 6
+	AttackIDNpcGuardianHalberd uint16 = 7
+	AttackIDNpcGuardianThrust  uint16 = 8
+	AttackIDNpcHollowSlam      uint16 = 9
+	AttackIDNpcHollowSwipe     uint16 = 10
+	AttackIDSwordHeavy         uint16 = 11
+	AttackIDSwordLight1        uint16 = 12
+	AttackIDSwordLight2        uint16 = 13
+	AttackIDSwordLight3        uint16 = 14
 )
 
 // npc_guard (data/combat/npc/npc_guard*.tres).
@@ -50,7 +59,7 @@ var (
 		CancelToDodgeFromTicks: ticksOf(0.85),
 		LungeSpeed:             1.5, TurnRate: 5.0, MoveSpeedScale: 0.2,
 		BaseDamage: 85, DamageType: 0, ChargeDamageScale: 1.0, ChargeMoveScale: 0.4,
-		ChargeTurnRate: 4.0, Shape: npcShapeGuard,
+		ChargeTurnRate: 4.0, ChargeSpeedScale: 1.0, OnHitStatusApplications: 1, ProjectileSpeedMPS: 45.0, Shape: npcShapeGuard,
 	}
 	attackNpcGuardBash = &AttackDef{
 		ID: AttackIDNpcGuardBash, Name: "npc_guard_bash", Heavy: true,
@@ -60,14 +69,17 @@ var (
 		BaseDamage: 150, DamageType: 2, HyperArmor: true,
 		StaggerTicks: ticksOf(0.5), KnockbackSpeed: 3.0,
 		ChargeMinTicks: ticksOf(0.35), ChargeMaxTicks: ticksOf(0.6), ChargeDamageScale: 1.0,
-		ChargeMoveScale: 0.3, ChargeTurnRate: 5.0, Shape: npcShapeGuard,
+		ChargeMoveScale: 0.3, ChargeTurnRate: 5.0, ChargeSpeedScale: 1.0, OnHitStatusApplications: 1, ProjectileSpeedMPS: 45.0, Shape: npcShapeGuard,
 	}
 	weaponNpcGuard = &WeaponDef{
 		ID:            "npc_guard",
+		CatalogID:     3,
+		Name:          "npc_guard",
 		LightCombo:    []*AttackDef{attackNpcGuardSlash, attackNpcGuardSlash, attackNpcGuardSlash},
 		Heavy:         attackNpcGuardBash,
 		BlockAngleDeg: 120.0, BlockMitigation: 1.0, BlockMoveScale: 0.5, BlockTurnRate: 8.0,
 		BlockStaminaPerDamage: 1.0, CanBlock: true,
+		Dodge: standardDodge, BackstabMultiplier: 1.5,
 	}
 )
 
@@ -79,7 +91,7 @@ var (
 		CancelToDodgeFromTicks: ticksOf(0.9),
 		LungeSpeed:             1.2, TurnRate: 5.0, MoveSpeedScale: 0.2,
 		BaseDamage: 70, DamageType: 0, ChargeDamageScale: 1.0, ChargeMoveScale: 0.4,
-		ChargeTurnRate: 4.0, Shape: npcShapeHollow,
+		ChargeTurnRate: 4.0, ChargeSpeedScale: 1.0, OnHitStatusApplications: 1, ProjectileSpeedMPS: 45.0, Shape: npcShapeHollow,
 	}
 	attackNpcHollowSlam = &AttackDef{
 		ID: AttackIDNpcHollowSlam, Name: "npc_hollow_slam", Heavy: true,
@@ -89,14 +101,17 @@ var (
 		BaseDamage: 160, DamageType: 2, HyperArmor: true,
 		StaggerTicks: ticksOf(0.5), KnockbackSpeed: 3.0,
 		ChargeMinTicks: ticksOf(0.35), ChargeMaxTicks: ticksOf(0.6), ChargeDamageScale: 1.0,
-		ChargeMoveScale: 0.3, ChargeTurnRate: 5.0, Shape: npcShapeHollow,
+		ChargeMoveScale: 0.3, ChargeTurnRate: 5.0, ChargeSpeedScale: 1.0, OnHitStatusApplications: 1, ProjectileSpeedMPS: 45.0, Shape: npcShapeHollow,
 	}
 	weaponNpcHollow = &WeaponDef{
 		ID:            "npc_hollow",
+		CatalogID:     5,
+		Name:          "npc_hollow",
 		LightCombo:    []*AttackDef{attackNpcHollowSwipe, attackNpcHollowSwipe, attackNpcHollowSwipe},
 		Heavy:         attackNpcHollowSlam,
 		BlockAngleDeg: 120.0, BlockMitigation: 0.9, BlockMoveScale: 0.5, BlockTurnRate: 8.0,
 		BlockStaminaPerDamage: 1.0, CanBlock: true,
+		Dodge: standardDodge, BackstabMultiplier: 1.5,
 	}
 )
 
@@ -110,7 +125,8 @@ var (
 		LungeSpeed:             1.0, TurnRate: 4.5, MoveSpeedScale: 0.2,
 		BaseDamage: 110, DamageType: 0, StaggerTicks: ticksOf(0.3),
 		ChargeDamageScale: 1.0, ChargeMoveScale: 0.4, ChargeTurnRate: 4.0,
-		Shape: npcShapeCaptainSweep,
+		ChargeSpeedScale: 1.0, OnHitStatusApplications: 1,
+		ProjectileSpeedMPS: 45.0, Shape: npcShapeCaptainSweep,
 	}
 	attackNpcCaptainCrush = &AttackDef{
 		ID: AttackIDNpcCaptainCrush, Name: "npc_captain_crush", Heavy: true,
@@ -120,14 +136,17 @@ var (
 		BaseDamage: 300, DamageType: 2, HyperArmor: true, Unblockable: true,
 		StaggerTicks: ticksOf(0.8), KnockbackSpeed: 6.0,
 		ChargeMinTicks: ticksOf(0.35), ChargeMaxTicks: ticksOf(0.5), ChargeDamageScale: 1.0,
-		ChargeMoveScale: 0.2, ChargeTurnRate: 4.0, Shape: npcShapeCaptainCrush,
+		ChargeMoveScale: 0.2, ChargeTurnRate: 4.0, ChargeSpeedScale: 1.0, OnHitStatusApplications: 1, ProjectileSpeedMPS: 45.0, Shape: npcShapeCaptainCrush,
 	}
 	weaponNpcCaptain = &WeaponDef{
 		ID:            "npc_captain",
+		CatalogID:     2,
+		Name:          "npc_captain",
 		LightCombo:    []*AttackDef{attackNpcCaptainSweep, attackNpcCaptainSweep, attackNpcCaptainSweep},
 		Heavy:         attackNpcCaptainCrush,
 		BlockAngleDeg: 120.0, BlockMitigation: 1.0, BlockMoveScale: 0.5, BlockTurnRate: 8.0,
 		BlockStaminaPerDamage: 1.0, CanBlock: true,
+		Dodge: standardDodge, BackstabMultiplier: 1.5,
 	}
 )
 
@@ -143,14 +162,34 @@ var (
 		BaseDamage: 180, DamageType: 0, HyperArmor: true,
 		StaggerTicks: ticksOf(0.5), KnockbackSpeed: 4.0,
 		ChargeMinTicks: ticksOf(0.35), ChargeMaxTicks: ticksOf(1.2), ChargeDamageScale: 1.7,
-		ChargeMoveScale: 0.4, ChargeTurnRate: 4.0, Shape: swordLightShape,
+		ChargeMoveScale: 0.4, ChargeTurnRate: 4.0, ChargeSpeedScale: 1.0, OnHitStatusApplications: 1, ProjectileSpeedMPS: 45.0, Shape: swordLightShape,
 	}
 	swordShieldWeapon = &WeaponDef{
 		ID:            "sword_shield",
+		CatalogID:     6,
+		Name:          "sword_shield",
 		LightCombo:    LightCombo,
 		Heavy:         attackSwordHeavy,
 		BlockAngleDeg: 120.0, BlockMitigation: 1.0, BlockMoveScale: 0.5, BlockTurnRate: 8.0,
 		BlockStaminaPerDamage: 1.0, CanBlock: true,
+		Dodge:              standardDodge,
+		Abilities:          [3]*AbilityDef{abilityShieldBash, abilityShieldRush, abilityShieldWall},
+		BackstabMultiplier: 1.5,
+	}
+	// bow (data/combat/bow/bow.tres): light bow_quick, heavy bow_drawn
+	// (charged shot), no shield; same standard dodge. Ability slots 0-2:
+	// bow_volley, bow_slowing_shot, bow_evasive_shot.
+	bowWeapon = &WeaponDef{
+		ID:            "bow",
+		CatalogID:     1,
+		Name:          "bow",
+		LightCombo:    []*AttackDef{attackBowQuick},
+		Heavy:         attackBowDrawn,
+		BlockAngleDeg: 120.0, BlockMitigation: 1.0, BlockMoveScale: 0.5, BlockTurnRate: 8.0,
+		BlockStaminaPerDamage: 1.0, CanBlock: false,
+		Dodge:              standardDodge,
+		Abilities:          [3]*AbilityDef{abilityBowVolley, abilityBowSlowingShot, abilityBowEvasiveShot},
+		BackstabMultiplier: 1.5,
 	}
 )
 

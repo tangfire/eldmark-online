@@ -68,30 +68,36 @@ const (
 type AttackDef struct {
 	// ID is the catalog u16 of the original CombatCatalog (alphabetical
 	// order of the attack ids; 0 = none) carried by HIT events.
-	ID                     uint16
-	Name                   string
-	Heavy                  bool
-	WindupTicks            int
-	ActiveTicks            int
-	RecoveryTicks          int
-	ComboWindowTicks       int
-	CancelToDodgeFromTicks int
-	StaminaCost            int
-	LungeSpeed             float64
-	TurnRate               float64
-	MoveSpeedScale         float64
-	BaseDamage             int
-	DamageType             uint8
-	HyperArmor             bool
-	Unblockable            bool
-	StaggerTicks           int
-	KnockbackSpeed         float64
-	ChargeMinTicks         int
-	ChargeMaxTicks         int
-	ChargeDamageScale      float64
-	ChargeMoveScale        float64
-	ChargeTurnRate         float64
-	Shape                  HitShape
+	ID                      uint16
+	Name                    string
+	Heavy                   bool
+	WindupTicks             int
+	ActiveTicks             int
+	RecoveryTicks           int
+	ComboWindowTicks        int
+	CancelToDodgeFromTicks  int
+	StaminaCost             int
+	LungeSpeed              float64
+	TurnRate                float64
+	MoveSpeedScale          float64
+	BaseDamage              int
+	DamageType              uint8
+	HyperArmor              bool
+	Unblockable             bool
+	StaggerTicks            int
+	KnockbackSpeed          float64
+	ChargeMinTicks          int
+	ChargeMaxTicks          int
+	ChargeDamageScale       float64
+	ChargeMoveScale         float64
+	ChargeTurnRate          float64
+	ChargeSpeedScale        float64
+	ProjectileID            uint16
+	ProjectileSpeedMPS      float64
+	StunTicks               int
+	OnHitStatusID           uint8
+	OnHitStatusApplications int
+	Shape                   HitShape
 }
 
 // TotalTicks is windup + active + recovery.
@@ -116,28 +122,31 @@ var swordLightShape = HitShape{
 // LightCombo is the sword_shield light combo (data/combat/sword_shield/*.tres).
 var LightCombo = []*AttackDef{
 	{
-		ID: 8, Name: "sword_light_1", WindupTicks: ticksOf(0.2), ActiveTicks: ticksOf(0.1),
+		ID: AttackIDSwordLight1, Name: "sword_light_1", WindupTicks: ticksOf(0.2), ActiveTicks: ticksOf(0.1),
 		RecoveryTicks: ticksOf(0.3), ComboWindowTicks: ticksOf(0.15),
 		CancelToDodgeFromTicks: ticksOf(0.4),
 		LungeSpeed:             1.5, TurnRate: 6.0, MoveSpeedScale: 0.3, BaseDamage: 90,
 		DamageType: 0, ChargeDamageScale: 1.0, ChargeMoveScale: 0.4, ChargeTurnRate: 4.0,
+		ChargeSpeedScale: 1.0, ProjectileSpeedMPS: 45.0, OnHitStatusApplications: 1,
 		Shape: swordLightShape,
 	},
 	{
-		ID: 9, Name: "sword_light_2", WindupTicks: ticksOf(0.18), ActiveTicks: ticksOf(0.1),
+		ID: AttackIDSwordLight2, Name: "sword_light_2", WindupTicks: ticksOf(0.18), ActiveTicks: ticksOf(0.1),
 		RecoveryTicks: ticksOf(0.3), ComboWindowTicks: ticksOf(0.15),
 		CancelToDodgeFromTicks: ticksOf(0.38),
 		LungeSpeed:             1.5, TurnRate: 6.0, MoveSpeedScale: 0.3, BaseDamage: 90,
 		DamageType: 0, ChargeDamageScale: 1.0, ChargeMoveScale: 0.4, ChargeTurnRate: 4.0,
+		ChargeSpeedScale: 1.0, ProjectileSpeedMPS: 45.0, OnHitStatusApplications: 1,
 		Shape: swordLightShape,
 	},
 	{
-		ID: 10, Name: "sword_light_3", WindupTicks: ticksOf(0.25), ActiveTicks: ticksOf(0.1),
+		ID: AttackIDSwordLight3, Name: "sword_light_3", WindupTicks: ticksOf(0.25), ActiveTicks: ticksOf(0.1),
 		RecoveryTicks: ticksOf(0.45), ComboWindowTicks: 0,
 		CancelToDodgeFromTicks: ticksOf(0.5),
 		LungeSpeed:             2.0, TurnRate: 6.0, MoveSpeedScale: 0.2, BaseDamage: 130,
 		DamageType: 0, StaggerTicks: ticksOf(0.3),
 		ChargeDamageScale: 1.0, ChargeMoveScale: 0.4, ChargeTurnRate: 4.0,
+		ChargeSpeedScale: 1.0, ProjectileSpeedMPS: 45.0, OnHitStatusApplications: 1,
 		Shape: swordLightShape,
 	},
 }
@@ -156,6 +165,37 @@ const (
 	ActionStagger CombatAction = 6
 	ActionStun    CombatAction = 7
 	ActionDead    CombatAction = 8
+	ActionAbility CombatAction = 9
+	ActionSwap    CombatAction = 10
+	ActionDowned  CombatAction = 11 // not simulated by the Go slice
+	ActionRevive  CombatAction = 12 // not simulated by the Go slice
+	ActionExecute CombatAction = 13 // not simulated by the Go slice
+)
+
+// Input buffer kinds (Godot CombatState.BUFFER_*).
+const (
+	BufferNone        = 0
+	BufferPrimary     = 1
+	BufferDodge       = 2
+	BufferLink        = 3
+	BufferAbility1    = 4
+	BufferAbility2    = 5
+	BufferAbility3    = 6
+	BufferSwap        = 7
+	BufferConsumable1 = 8
+	BufferConsumable2 = 9
+	// AbilityTicks.REARM_TICKS: minimum gap left in a slot when a cast is cut
+	// before commit (the action byte cannot tell two casts apart).
+	AbilityRearmTicks = 6
+	// CombatRules.swap_move_scale.
+	CombatSwapMoveScale = 0.8
+)
+
+// Result of trying to start an action (ActionMachine._try_dodge / try_ability).
+const (
+	tryRetry   = 0
+	tryStarted = 1
+	tryDropped = 2
 )
 
 // Action phases of ActionMachine.phase (bits 4-5 of the wire action byte).
@@ -210,6 +250,25 @@ type CombatState struct {
 	// KnockbackX/Z is the horizontal knockback (m/s) of a STAGGER, decaying
 	// linearly until CCUntilTick.
 	KnockbackX, KnockbackZ float64
+	// ActionDir is the quantized yaw of a dodge or an ability advance.
+	ActionDir uint16
+	// AltWeapon is the weapon in the other slot (nil = no swap).
+	AltWeapon *WeaponDef
+	// Buffered is the single input-buffer slot: bits 0-3 kind (Buffer*),
+	// bits 4-7 ticks left.
+	Buffered uint8
+	// AbilityReady holds the first tick each ability slot is ready again:
+	// 0..2 the active weapon, 3..5 the other slot's weapon.
+	AbilityReady [6]uint32
+	// Ability/AbilitySlot are the ability in progress (ACTION_ABILITY).
+	Ability     *AbilityDef
+	AbilitySlot int
+	// MoveEffectIDs/Until are the two movement effect slots (slow/root).
+	MoveEffectIDs   [2]uint8
+	MoveEffectUntil [2]uint32
+	// ConsumableReadyTick/Charges belong to the shared consumable cooldown.
+	ConsumableReadyTick uint32
+	ConsumableCharges   uint8
 }
 
 // NewCombatState returns a character at rest with full stamina and the
@@ -243,6 +302,14 @@ func (c *CombatState) Reset() {
 	c.CCUntilTick = 0
 	c.NoStamina = false
 	c.KnockbackX, c.KnockbackZ = 0, 0
+	c.ActionDir = 0
+	c.Buffered = 0
+	c.Ability = nil
+	c.AbilitySlot = 0
+	c.AbilityReady = [6]uint32{}
+	c.MoveEffectIDs = [2]uint8{}
+	c.MoveEffectUntil = [2]uint32{}
+	c.ConsumableReadyTick = 0
 }
 
 // WeaponOf returns the resolved weapon (sword_shield when unset).
@@ -256,7 +323,89 @@ func (c *CombatState) weapon() *WeaponDef {
 // SetWeapon assigns the weapon and resets the action state to rest.
 func (c *CombatState) SetWeapon(w *WeaponDef) {
 	c.Weapon = w
+	c.AltWeapon = nil
 	c.Reset()
+}
+
+// SetDualWeapon assigns the two weapon slots (primary in hand, alt for the
+// swap) and resets the action state.
+func (c *CombatState) SetDualWeapon(primary, alt *WeaponDef) {
+	c.Weapon = primary
+	c.AltWeapon = alt
+	c.Reset()
+}
+
+// weapon resolves the active weapon (sword_shield when unset) — kept for the
+// existing call sites; see WeaponDef below.
+func (c *CombatState) activeWeapon() *WeaponDef { return c.weapon() }
+
+// SwapWeapons swaps the two weapon slots and the ability cooldown halves.
+func (c *CombatState) SwapWeapons() {
+	if c.AltWeapon == nil {
+		return
+	}
+	c.Weapon, c.AltWeapon = c.AltWeapon, c.Weapon
+	for i := 0; i < 3; i++ {
+		c.AbilityReady[i], c.AbilityReady[3+i] = c.AbilityReady[3+i], c.AbilityReady[i]
+	}
+}
+
+// BufferKind / BufferTicksLeft decode the single input buffer slot.
+func (c *CombatState) BufferKind() int      { return int(c.Buffered & 15) }
+func (c *CombatState) BufferTicksLeft() int { return int(c.Buffered >> 4) }
+
+func (c *CombatState) storeBuffer(kind int) {
+	if kind <= 0 || kind > 15 {
+		return
+	}
+	ticks := CombatInputBufferTicks
+	if ticks < 1 {
+		ticks = 1
+	}
+	if ticks > 15 {
+		ticks = 15
+	}
+	c.Buffered = uint8(kind&15) | uint8(ticks<<4)
+}
+
+func (c *CombatState) clearLink() {
+	c.PendingLink = false
+	c.Buffered = 0
+}
+
+// InvulnerableAt mirrors ActionMachine.is_invulnerable: the DODGE's
+// invulnerability ticks [from, to) since the dodge started.
+func (c *CombatState) InvulnerableAt(tick uint32) bool {
+	if c.Action != ActionDodge {
+		return false
+	}
+	w := c.weapon()
+	if w == nil || w.Dodge == nil {
+		return false
+	}
+	return w.Dodge.InvulnerableAt(int(tick - c.ActionTick))
+}
+
+// IsBlockingChannel mirrors AbilityRules.is_blocking_channel (shield wall).
+func (c *CombatState) IsBlockingChannel(tick uint32) bool {
+	if c.Action != ActionAbility || c.Ability == nil || !c.Ability.Channel || !c.Ability.Blocks {
+		return false
+	}
+	rel := int(tick - c.ActionTick)
+	return rel >= c.Ability.CastTicks && rel < c.Ability.ActiveTo()
+}
+
+// Rooted reports whether any movement effect slot roots the character.
+func (c *CombatState) Rooted() bool {
+	for i := 0; i < 2; i++ {
+		if c.MoveEffectIDs[i] == 0 {
+			continue
+		}
+		if st := StatusByID(c.MoveEffectIDs[i]); st != nil && (st.Kind == StatusKindRoot || st.MoveSpeedScale <= 0) {
+			return true
+		}
+	}
+	return false
 }
 
 // Relative is the tick offset since the current action started (-1 at rest).
@@ -277,6 +426,20 @@ func (c *CombatState) IsAttackAction() bool {
 func (c *CombatState) PhaseAt(tick uint32) int {
 	if c.Action == ActionCharge {
 		return PhaseWindup
+	}
+	if c.Action == ActionAbility {
+		ab := c.Ability
+		if ab == nil {
+			return PhaseNone
+		}
+		rel := int(tick - c.ActionTick)
+		if rel < ab.CastTicks {
+			return PhaseWindup
+		}
+		if rel < ab.ActiveTo() {
+			return PhaseActive
+		}
+		return PhaseRecovery
 	}
 	if (c.Action != ActionLight && c.Action != ActionHeavy) || c.Attack == nil {
 		return PhaseNone
@@ -318,49 +481,84 @@ func (c *CombatState) HyperArmorAt(tick uint32) bool {
 // bits 0-3 the action, 4-5 the phase, 6-7 the light combo step (0..2).
 func (c *CombatState) ActionByteAt(tick uint32) uint8 {
 	step := 0
-	if c.Action == ActionLight {
+	switch c.Action {
+	case ActionLight:
 		// ComboStep is the NEXT combo index; the current one is step-1 mod n.
 		n := len(c.weapon().LightCombo)
 		if n > 0 {
 			step = (c.ComboStep + n - 1) % n
 		}
+	case ActionAbility:
+		// Bits 6-7 carry the ability slot (0-2; 3 = consumable).
+		if c.Ability != nil && c.Ability.ConsumableIndex >= 0 {
+			step = 3
+		} else {
+			step = c.AbilitySlot & 3
+		}
 	}
 	return uint8(c.Action&15) | uint8(c.PhaseAt(tick)&3)<<4 | uint8(step&3)<<6
 }
 
-// Step advances the action machine one tick (ActionMachine.step subset) and
-// returns how the character must move this tick. prevButtons is the button
-// mask of the previous tick (edges are derived from it).
+// Step advances the action machine one tick (ActionMachine.step subset plus
+// DODGE, ABILITIES, SWAP and the single input buffer) and returns how the
+// character must move this tick. prevButtons is the previous tick's button
+// mask (edges derive from it).
 func (c *CombatState) Step(in Input, grounded bool, tick uint32, prevButtons uint16) ActionOutput {
 	w := c.weapon()
 	down := in.Buttons &^ btnSubstituted
 	justPressed := down &^ prevButtons
 	// real is false for the zone's substituted input (a tick the client did
 	// not send): it repeats the last buttons but must not count the hold to
-	// heavy nor launch a charge at the maximum (ActionMachine._run_primary /
-	// _run_charge).
+	// heavy nor launch a charge at the maximum.
 	real := in.Buttons&btnSubstituted == 0
+	c.NoStamina = false
 
 	// 1. actions that end.
 	c.finishExpired(tick, w, grounded)
-	// 2. stamina regeneration (not while blocking or charging).
+	// 4a: a channel released (real input) ends before the commit without
+	// spending its cooldown (it leaves the REARM_TICKS margin instead).
+	if real {
+		c.endChannelByInput(tick, down, in)
+	}
+	// 2. stamina regeneration (not while blocking, charging, dodging or in a
+	// blocking channel).
 	c.regenStamina(tick, w)
+	// 4b. the single-slot input buffer (priority over this tick's edges).
+	c.runBuffer(tick, w, grounded, in, down, real)
+	w = c.weapon()
 
-	// 3. PRIMARY: edge, held and released (ActionMachine._run_primary). A
-	// press while blocking starts the attack and lowers the shield.
+	// 4c: new edges by priority DODGE > ABILITY_1..3 > PRIMARY > SWAP > BLOCK.
+	if justPressed&btnDodge != 0 {
+		if c.tryDodge(tick, w, in, grounded) == tryRetry {
+			c.storeBuffer(BufferDodge)
+		}
+	}
+	for slot := 0; slot < 3; slot++ {
+		if justPressed&(btnAbility1<<uint(slot)) != 0 {
+			if c.tryAbility(slot, tick, w, grounded, in, down, false) == tryRetry {
+				c.storeBuffer(BufferAbility1 + slot)
+			}
+		}
+	}
+
+	// PRIMARY: edge, held and released. A press while blocking starts the
+	// attack and lowers the shield.
 	if down&btnPrimary != 0 {
 		if justPressed&btnPrimary != 0 {
 			if c.Action != ActionCharge {
 				c.PrimaryHeld = 1
-				if (c.Action == ActionNone || c.Action == ActionBlock) && grounded {
+				if c.canStartAttack(tick, w, grounded) {
 					c.tryStartLight(tick, w)
-				} else if c.Action == ActionLight && c.Attack != nil &&
-					c.Attack.ComboWindowTicks > 0 {
+				} else if c.Action == ActionLight && c.Attack != nil && c.Attack.ComboWindowTicks > 0 {
 					// Combo link: stored and applied when the recovery ends.
 					end := c.ActionTick + uint32(c.Attack.TotalTicks())
 					if tick >= end-uint32(c.Attack.ComboWindowTicks+CombatInputBufferTicks) {
 						c.PendingLink = true
+					} else {
+						c.storeBuffer(BufferPrimary)
 					}
+				} else {
+					c.storeBuffer(BufferPrimary)
 				}
 			}
 		} else if c.PrimaryHeld > 0 && real {
@@ -379,11 +577,18 @@ func (c *CombatState) Step(in Input, grounded bool, tick uint32, prevButtons uin
 		c.LightOfPress = false
 	}
 
-	// 4. CHARGE: release (after the minimum) or maximum launches the heavy.
+	// CHARGE: release (after the minimum) or maximum launches the heavy.
 	c.runCharge(tick, w, down, real)
 
-	// 5. BLOCK: level-based, starts from NONE only; a real edge opens the
-	// parry window when the cooldown has passed (ActionMachine._run_block).
+	// SWAP: legal when no windup/active/cast is in progress.
+	if justPressed&btnSwapWpn != 0 {
+		if c.trySwap(tick, w) == tryRetry {
+			c.storeBuffer(BufferSwap)
+		}
+	}
+
+	// BLOCK: level-based, starts from NONE only; a real edge opens the parry
+	// window when the cooldown has passed (ActionMachine._run_block).
 	blockDown := down&btnBlock != 0
 	if c.Action == ActionBlock {
 		if !blockDown || !grounded || !w.CanBlock {
@@ -400,10 +605,331 @@ func (c *CombatState) Step(in Input, grounded bool, tick uint32, prevButtons uin
 		}
 	}
 
+	// Step 5: commit (ability cast tick: cooldown, stamina restore...).
+	c.commitAbility(tick)
+
 	if c.Action == ActionNone {
 		return RestOutput()
 	}
 	return c.output(tick, w)
+}
+
+// canStartAttack mirrors ActionMachine._can_start_attack: on the ground and
+// in NONE, BLOCK, in the cancelable part of a DODGE or in an ABILITY's
+// cancel_to_attack window.
+func (c *CombatState) canStartAttack(tick uint32, w *WeaponDef, grounded bool) bool {
+	if !grounded {
+		return false
+	}
+	switch c.Action {
+	case ActionNone, ActionBlock:
+		return true
+	case ActionDodge:
+		return w != nil && w.Dodge != nil && tick >= c.ActionTick+uint32(w.Dodge.CancelToAttackFromTicks)
+	case ActionAbility:
+		if c.Ability == nil {
+			return true
+		}
+		lim := c.Ability.ActiveTo()
+		if c.Ability.CancelToAttackFromTicks < lim {
+			lim = c.Ability.CancelToAttackFromTicks
+		}
+		return int(tick-c.ActionTick) >= lim
+	}
+	return false
+}
+
+// dodgeYaw mirrors ActionMachine._dodge_yaw: the movement direction relative
+// to the camera, or backward (look_yaw + PI) without movement.
+func dodgeYaw(in Input) float64 {
+	mx, my := in.Move()
+	if math.Hypot(mx, my) < 0.1 {
+		return in.LookYaw() + math.Pi
+	}
+	return in.LookYaw() + math.Atan2(-mx, my)
+}
+
+// tryDodge mirrors ActionMachine._try_dodge: allowed from NONE, BLOCK,
+// CHARGE or after the attack/ability cancel_to_dodge tick; a press that
+// cannot start now goes to the buffer (tryRetry); lack of stamina/exhaustion
+// drops it (tryDropped, NoStamina flag).
+func (c *CombatState) tryDodge(tick uint32, w *WeaponDef, in Input, grounded bool) int {
+	if w == nil || w.Dodge == nil {
+		return tryDropped
+	}
+	dodge := w.Dodge
+	allowed := false
+	switch c.Action {
+	case ActionNone, ActionBlock, ActionCharge:
+		allowed = true
+	case ActionLight, ActionHeavy:
+		allowed = c.Attack != nil && int(tick-c.ActionTick) >= c.Attack.CancelToDodgeFromTicks
+	case ActionAbility:
+		allowed = c.Ability == nil || int(tick-c.ActionTick) >= c.Ability.CancelToDodgeFromTicks
+	}
+	if !allowed || !grounded {
+		return tryRetry
+	}
+	if c.Exhausted || c.Stamina < dodge.StaminaCost {
+		c.NoStamina = true
+		return tryDropped
+	}
+	c.drainStamina(dodge.StaminaCost, tick)
+	c.closeChannel(tick, false)
+	c.clearLink()
+	c.LightOfPress = false
+	c.Action = ActionDodge
+	c.Attack = nil
+	c.Ability = nil
+	c.ActionTick = tick
+	c.ComboStep = 0
+	c.ChargeTicks = 0
+	c.ChargeStartTick = 0
+	c.KnockbackX, c.KnockbackZ = 0, 0
+	c.CCUntilTick = 0
+	c.ActionDir = quantizeYaw(dodgeYaw(in))
+	return tryStarted
+}
+
+// abilityButton is the input bit of ability slot 0..2.
+func abilityButton(slot int) uint16 { return btnAbility1 << uint(slot) }
+
+// actionAllowsAbility mirrors AbilityRules.action_allows_ability.
+func (c *CombatState) actionAllowsAbility(tick uint32, w *WeaponDef) bool {
+	switch c.Action {
+	case ActionNone, ActionBlock, ActionCharge:
+		return true
+	case ActionDodge:
+		return w != nil && w.Dodge != nil && tick >= c.ActionTick+uint32(w.Dodge.CancelToAttackFromTicks)
+	case ActionLight, ActionHeavy:
+		return c.Attack == nil || int(tick-c.ActionTick) >= c.Attack.ActiveTo()
+	case ActionAbility:
+		if c.Ability == nil {
+			return true
+		}
+		lim := c.Ability.ActiveTo()
+		if c.Ability.CancelToAttackFromTicks < lim {
+			lim = c.Ability.CancelToAttackFromTicks
+		}
+		return int(tick-c.ActionTick) >= lim
+	}
+	return false
+}
+
+// tryAbility mirrors AbilityRules.try_ability / _try_start.
+func (c *CombatState) tryAbility(slot int, tick uint32, w *WeaponDef, grounded bool, in Input, down uint16, fromBuffer bool) int {
+	if w == nil || slot < 0 || slot >= 3 || w.Abilities[slot] == nil {
+		return tryDropped
+	}
+	ab := w.Abilities[slot]
+	if ab.DashDistanceM > 0 && c.Rooted() {
+		return tryDropped
+	}
+	if ab.Blocks && c.Exhausted {
+		c.NoStamina = true
+		return tryDropped
+	}
+	if fromBuffer && ab.Channel && ab.ChannelHold && down&abilityButton(slot) == 0 {
+		return tryDropped
+	}
+	if tick < c.AbilityReady[slot] {
+		return tryRetry
+	}
+	if !c.actionAllowsAbility(tick, w) {
+		return tryRetry
+	}
+	if !grounded && !ab.UsableInAir {
+		return tryRetry
+	}
+	c.closeChannel(tick, false)
+	c.clearLink()
+	c.LightOfPress = false
+	c.Action = ActionAbility
+	c.Ability = ab
+	c.AbilitySlot = slot
+	c.Attack = nil
+	c.ActionTick = tick
+	c.ActionDir = quantizeYaw(abilityDashYaw(ab, in))
+	c.ComboStep = 0
+	c.ChargeTicks = 0
+	c.ChargeStartTick = 0
+	c.KnockbackX, c.KnockbackZ = 0, 0
+	c.CCUntilTick = 0
+	return tryStarted
+}
+
+// abilityDashYaw mirrors AbilityRules._dash_yaw (0 look yaw, 1 backward, 2
+// following the movement like the dodge).
+func abilityDashYaw(ab *AbilityDef, in Input) float64 {
+	switch ab.DashDirection {
+	case 1:
+		return in.LookYaw() + math.Pi
+	case 2:
+		return dodgeYaw(in)
+	}
+	return in.LookYaw()
+}
+
+// commitAbility mirrors AbilityRules.commit: on the cast tick a non-channel
+// ability sets its slot cooldown and restores stamina (channels set their
+// cooldown when they end).
+func (c *CombatState) commitAbility(tick uint32) {
+	if c.Action != ActionAbility || c.Ability == nil {
+		return
+	}
+	ab := c.Ability
+	if int(tick-c.ActionTick) != ab.CastTicks {
+		return
+	}
+	if !ab.Channel && ab.CooldownTicks > 0 {
+		c.AbilityReady[c.AbilitySlot] = tick + uint32(ab.CooldownTicks)
+	}
+	if ab.StaminaRestore > 0 {
+		c.Stamina += ab.StaminaRestore
+		if c.Stamina > CombatStaminaMax {
+			c.Stamina = CombatStaminaMax
+		}
+		if c.Exhausted && c.Stamina > CombatExhaustedExitThreshold {
+			c.Exhausted = false
+		}
+	}
+}
+
+// closeChannel mirrors AbilityRules.close_channel: a committed channel that
+// ends or is cut sets its slot cooldown.
+func (c *CombatState) closeChannel(tick uint32, afterStep bool) {
+	if c.Action != ActionAbility || c.Ability == nil || !c.Ability.Channel {
+		return
+	}
+	ab := c.Ability
+	elapsed := int(tick - c.ActionTick)
+	committed := elapsed > ab.CastTicks
+	if afterStep {
+		committed = elapsed >= ab.CastTicks
+	}
+	if !committed || ab.CooldownTicks <= 0 {
+		return
+	}
+	c.AbilityReady[c.AbilitySlot] = tick + uint32(ab.CooldownTicks)
+}
+
+// rearmAfterInterrupt mirrors AbilityRules.rearm_after_interrupt: a cast cut
+// before the commit leaves REARM_TICKS in its slot.
+func (c *CombatState) rearmAfterInterrupt(tick uint32) {
+	if c.Action != ActionAbility || c.Ability == nil {
+		return
+	}
+	ready := tick + AbilityRearmTicks
+	if c.AbilityReady[c.AbilitySlot] < ready {
+		c.AbilityReady[c.AbilitySlot] = ready
+	}
+}
+
+// endChannelByInput mirrors AbilityRules.end_by_input for a held channel.
+func (c *CombatState) endChannelByInput(tick uint32, down uint16, in Input) {
+	if c.Action != ActionAbility || c.Ability == nil || !c.Ability.Channel {
+		return
+	}
+	ab := c.Ability
+	elapsed := int(tick - c.ActionTick)
+	if elapsed < ab.CastTicks {
+		return
+	}
+	released := ab.ChannelHold && down&abilityButton(c.AbilitySlot) == 0
+	mx, my := in.Move()
+	moved := ab.ChannelBreaksOnMove && math.Hypot(mx, my) >= 0.1
+	if !released && !moved {
+		return
+	}
+	if elapsed <= ab.CastTicks {
+		if ready := tick + AbilityRearmTicks; c.AbilityReady[c.AbilitySlot] < ready {
+			c.AbilityReady[c.AbilitySlot] = ready
+		}
+	}
+	c.closeChannel(tick, false)
+	c.toNone()
+}
+
+// trySwap mirrors AbilityRules.try_swap: NONE, BLOCK, attack/ability recovery
+// (after active_to) or a dodge past cancel_to_attack swap the weapons and
+// the two halves of the ability cooldowns; otherwise it goes to the buffer.
+func (c *CombatState) trySwap(tick uint32, w *WeaponDef) int {
+	if c.AltWeapon == nil {
+		return tryDropped
+	}
+	allowed := false
+	switch c.Action {
+	case ActionNone, ActionBlock:
+		allowed = true
+	case ActionLight, ActionHeavy:
+		allowed = c.Attack == nil || int(tick-c.ActionTick) >= c.Attack.ActiveTo()
+	case ActionAbility:
+		allowed = c.Ability == nil || int(tick-c.ActionTick) >= c.Ability.ActiveTo()
+	case ActionDodge:
+		allowed = w != nil && w.Dodge != nil && tick >= c.ActionTick+uint32(w.Dodge.CancelToAttackFromTicks)
+	}
+	if !allowed {
+		return tryRetry
+	}
+	c.closeChannel(tick, false)
+	c.clearLink()
+	c.LightOfPress = false
+	c.Action = ActionSwap
+	c.Attack = nil
+	c.Ability = nil
+	c.ActionTick = tick
+	c.ComboStep = 0
+	c.ChargeTicks = 0
+	c.ChargeStartTick = 0
+	c.KnockbackX, c.KnockbackZ = 0, 0
+	c.CCUntilTick = 0
+	c.SwapWeapons()
+	return tryStarted
+}
+
+// runBuffer executes the single buffered action when it becomes possible,
+// otherwise ages it (a link that is no longer in a light attack becomes a
+// stored press; an expired press outside a light attack resets the combo).
+func (c *CombatState) runBuffer(tick uint32, w *WeaponDef, grounded bool, in Input, down uint16, real bool) {
+	kind := c.BufferKind()
+	if kind == 0 {
+		return
+	}
+	done := false
+	switch kind {
+	case BufferDodge:
+		done = c.tryDodge(tick, w, in, grounded) != tryRetry
+	case BufferPrimary, BufferLink:
+		if c.canStartAttack(tick, w, grounded) {
+			done = c.tryStartLight(tick, w)
+		}
+	case BufferAbility1, BufferAbility2, BufferAbility3:
+		done = c.tryAbility(kind-BufferAbility1, tick, w, grounded, in, down, true) != tryRetry
+	case BufferSwap:
+		done = c.trySwap(tick, w) != tryRetry
+	default:
+		done = true
+	}
+	if done {
+		c.Buffered = 0
+		c.PendingLink = false
+		return
+	}
+	if kind == BufferLink {
+		if c.Action != ActionLight {
+			c.storeBuffer(BufferPrimary)
+		}
+		return
+	}
+	left := c.BufferTicksLeft() - 1
+	if left <= 0 {
+		c.Buffered = 0
+		if c.Action != ActionLight {
+			c.ComboStep = 0
+		}
+		return
+	}
+	c.Buffered = uint8(kind&15) | uint8(left<<4)
 }
 
 // finishExpired ends Light/Heavy (linking the stored combo press or going to
@@ -420,6 +946,25 @@ func (c *CombatState) finishExpired(tick uint32, w *WeaponDef, grounded bool) {
 				c.ComboStep = 0
 			}
 		}
+	case ActionDodge:
+		if w == nil || w.Dodge == nil || tick >= c.ActionTick+uint32(w.Dodge.DurationTicks) {
+			c.toNone()
+		}
+	case ActionAbility:
+		if c.Ability == nil {
+			c.toNone()
+		} else if c.Ability.Channel {
+			if tick >= c.ActionTick+uint32(c.Ability.ActiveTo()) {
+				c.closeChannel(tick, false)
+				c.toNone()
+			}
+		} else if tick >= c.ActionTick+uint32(c.Ability.TotalTicks) {
+			c.toNone()
+		}
+	case ActionSwap:
+		if tick >= c.ActionTick+CombatSwapTicks {
+			c.toNone()
+		}
 	case ActionStagger, ActionStun:
 		if tick >= c.CCUntilTick {
 			c.toNone()
@@ -430,6 +975,7 @@ func (c *CombatState) finishExpired(tick uint32, w *WeaponDef, grounded bool) {
 func (c *CombatState) toNone() {
 	c.Action = ActionNone
 	c.Attack = nil
+	c.Ability = nil
 	c.ChargeTicks = 0
 	c.ChargeStartTick = 0
 	c.PendingLink = false
@@ -561,7 +1107,8 @@ func (c *CombatState) regenStamina(tick uint32, w *WeaponDef) {
 	if tick < c.StaminaRegenTick {
 		return
 	}
-	if c.Action == ActionBlock || c.Action == ActionCharge {
+	if c.Action == ActionBlock || c.Action == ActionCharge || c.Action == ActionDodge ||
+		c.IsBlockingChannel(tick) {
 		return
 	}
 	if c.Stamina < CombatStaminaMax {
@@ -598,34 +1145,48 @@ func (c *CombatState) drainStamina(amount int, tick uint32) {
 // ImposeStagger interrupts the current action with STAGGER until untilTick
 // (exclusive) and a decaying horizontal knockback (ActionMachine.impose_stagger).
 func (c *CombatState) ImposeStagger(tick, untilTick uint32, knockback Vec3) {
-	if c.Action == ActionDead {
+	if c.Action == ActionDead || c.Action == ActionDowned {
 		return
 	}
+	c.leaveImposed(tick)
 	c.Action = ActionStagger
 	c.Attack = nil
+	c.Ability = nil
 	c.ActionTick = tick
 	c.CCUntilTick = untilTick
+	c.Buffered = 0
 	c.PendingLink = false
 	c.PrimaryHeld = 0
 	c.LightOfPress = false
+	c.ComboStep = 0
 	c.ChargeTicks = 0
 	c.ChargeStartTick = 0
 	c.BlockParryAt = 0
 	c.KnockbackX, c.KnockbackZ = knockback.X, knockback.Z
 }
 
-// ImposeStun interrupts with STUN until untilTick (exclusive).
-func (c *CombatState) ImposeStun(tick, untilTick uint32) {
-	if c.Action == ActionDead {
-		return
-	}
-	c.Action = ActionStun
-	c.Attack = nil
-	c.ActionTick = tick
-	c.CCUntilTick = untilTick
+// leaveImposed mirrors ActionMachine._leave_imposed: a committed channel cut
+// by an imposed action sets its cooldown; the transient input state clears.
+func (c *CombatState) leaveImposed(tick uint32) {
+	c.closeChannel(tick, true)
+	c.Buffered = 0
 	c.PendingLink = false
+	c.ComboStep = 0
 	c.PrimaryHeld = 0
 	c.LightOfPress = false
+}
+
+// ImposeStun interrupts with STUN until untilTick (exclusive).
+func (c *CombatState) ImposeStun(tick, untilTick uint32) {
+	if c.Action == ActionDead || c.Action == ActionDowned {
+		return
+	}
+	c.leaveImposed(tick)
+	c.Action = ActionStun
+	c.Attack = nil
+	c.Ability = nil
+	c.ActionTick = tick
+	c.CCUntilTick = untilTick
 	c.ChargeTicks = 0
 	c.ChargeStartTick = 0
 	c.BlockParryAt = 0
@@ -636,13 +1197,12 @@ func (c *CombatState) ImposeStun(tick, untilTick uint32) {
 // respawn Reset (ActionMachine.impose_death). The action tick is the death
 // tick.
 func (c *CombatState) ImposeDeath(tick uint32) {
+	c.leaveImposed(tick)
 	c.Action = ActionDead
 	c.Attack = nil
+	c.Ability = nil
 	c.ActionTick = tick
 	c.CCUntilTick = 0
-	c.PendingLink = false
-	c.PrimaryHeld = 0
-	c.LightOfPress = false
 	c.ChargeTicks = 0
 	c.ChargeStartTick = 0
 	c.BlockParryAt = 0
@@ -703,6 +1263,54 @@ func (c *CombatState) output(tick uint32, w *WeaponDef) ActionOutput {
 		out.ScaledMovement = true
 		out.MoveScale = w.BlockMoveScale
 		out.TurnRate = w.BlockTurnRate
+		out.AllowSprint = false
+	case ActionDodge:
+		if w == nil || w.Dodge == nil {
+			return out
+		}
+		rel := int(tick - c.ActionTick)
+		heading := dequantizeYaw(c.ActionDir)
+		speed := w.Dodge.SpeedAt(rel)
+		out.ScaledMovement = true
+		out.ForcedVelocity = true
+		out.Velocity = Vec3{X: -math.Sin(heading) * speed, Z: -math.Cos(heading) * speed}
+		out.MoveScale = 0
+		out.TurnRate = 0
+		out.AllowJump = false
+		out.AllowSprint = false
+	case ActionAbility:
+		ab := c.Ability
+		if ab == nil {
+			return out
+		}
+		out.ScaledMovement = true
+		out.MoveScale = ab.MoveSpeedScale
+		out.AllowJump = false
+		out.AllowSprint = false
+		rel := int(tick - c.ActionTick)
+		if rel == 0 {
+			out.SnapYaw = true
+		}
+		if ab.IsDashing(rel) {
+			heading := dequantizeYaw(c.ActionDir)
+			speed := ab.DashSpeedAt(rel)
+			out.ForcedVelocity = true
+			out.Velocity = Vec3{X: -math.Sin(heading) * speed, Z: -math.Cos(heading) * speed}
+			out.MoveScale = 0
+			out.TurnRate = 0
+		} else if rel < ab.ActiveTo() {
+			out.TurnRate = ab.TurnRate
+			if !ab.Channel || rel < ab.CastTicks {
+				out.LungeSpeed = ab.LungeSpeed
+			}
+		} else {
+			out.TurnRate = 0
+		}
+	case ActionSwap:
+		out.ScaledMovement = true
+		out.MoveScale = CombatSwapMoveScale
+		out.TurnRate = -1
+		out.AllowJump = false
 		out.AllowSprint = false
 	case ActionStagger:
 		out.ScaledMovement = true
@@ -914,4 +1522,9 @@ func InFront(defenderPos Vec3, defenderYaw float64, attackerPos Vec3, coneDeg fl
 		cos = -1
 	}
 	return math.Acos(cos) <= coneDeg*math.Pi/180*0.5+1e-9
+}
+
+// dequantizeYaw is the inverse of quantizeYaw (radians in [0, TAU)).
+func dequantizeYaw(q uint16) float64 {
+	return float64(q) / 65536 * 2 * math.Pi
 }

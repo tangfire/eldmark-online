@@ -303,9 +303,9 @@ func TestCombatTimelineReplayIsIdentical(t *testing.T) {
 	for _, rt := range timeline {
 		for _, ev := range rt.Events {
 			switch {
-			case strings.Contains(ev, "kind=1 ") && strings.Contains(ev, "aid=1 "):
+			case strings.Contains(ev, "kind=1 ") && strings.Contains(ev, "aid=3 "):
 				counts["crush_hit"]++
-			case strings.Contains(ev, "kind=1 ") && strings.Contains(ev, "aid=2 "):
+			case strings.Contains(ev, "kind=1 ") && strings.Contains(ev, "aid=4 "):
 				counts["sweep_hit"]++
 			case strings.HasPrefix(ev, "kind=1 "):
 				counts["other_hit"]++

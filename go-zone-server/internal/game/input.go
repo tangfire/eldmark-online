@@ -56,6 +56,13 @@ const (
 	btnDodge       = protocol.BtnDodge
 	btnPrimary     = protocol.BtnPrimary
 	btnBlock       = protocol.BtnBlock
+	btnAbility1    = protocol.BtnAbility1
+	btnAbility2    = protocol.BtnAbility2
+	btnAbility3    = protocol.BtnAbility3
+	btnInteract    = protocol.BtnInteract
+	btnSwapWpn     = protocol.BtnSwapWpn
+	btnConsum1     = protocol.BtnConsum1
+	btnConsum2     = protocol.BtnConsum2
 	btnSubstituted = protocol.BtnSubstitut
 )
 

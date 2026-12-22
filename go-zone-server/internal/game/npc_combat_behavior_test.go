@@ -647,15 +647,21 @@ func TestHitWindowBoundariesAndMultiTarget(t *testing.T) {
 
 // wallGeometry builds a single vertical world-blocking box (test walls).
 func wallGeometry(center, half Vec3) *Geometry {
-	return &Geometry{boxes: []orientedBox{{
-		center:     center,
-		axes:       [3]Vec3{{X: 1}, {Y: 1}, {Z: 1}},
-		half:       half,
-		vertical:   true,
-		worldBlock: true,
-		aabbMin:    center.Sub(half),
-		aabbMax:    center.Add(half),
-	}}}
+	return &Geometry{
+		boxes: []orientedBox{{
+			center:     center,
+			axes:       [3]Vec3{{X: 1}, {Y: 1}, {Z: 1}},
+			half:       half,
+			vertical:   true,
+			worldBlock: true,
+			aabbMin:    center.Sub(half),
+			aabbMax:    center.Add(half),
+		}},
+		// Flat floor at y=0 so movement (gravity/ground snap) can run on
+		// this synthetic arena too.
+		heightfield: &heightfieldDoc{Origin: [2]float64{-100, -100}, Step: 200, Width: 2, Depth: 2,
+			Heights: []float64{0, 0, 0, 0}},
+	}
 }
 
 // swingingEntity sets a player's combat state to the first active tick of a
