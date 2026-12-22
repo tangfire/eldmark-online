@@ -102,6 +102,13 @@ func (s *snapNakama) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				PrimaryWeapon: 6, AltWeapon: 0,
 				Stats: combatsnap.Stats{PhysicalArmor: 393, ElementalArmor: 347, DamageScale: 1.0, Level: 1},
 			}
+		case "u3|c3":
+			snap = combatsnap.Snapshot{
+				Format: 1, UserID: "u3", CharacterID: "c3", CharRef: "cr3",
+				Name: "BowTwin", Realm: 1, Level: 1, Revision: 1, UpdatedAt: 1700000000,
+				PrimaryWeapon: 1, AltWeapon: 0,
+				Stats: combatsnap.Stats{PhysicalArmor: 393, ElementalArmor: 347, DamageScale: 1.0, Level: 1},
+			}
 		default:
 			http.NotFound(w, r)
 			return

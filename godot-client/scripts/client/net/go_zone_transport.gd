@@ -88,6 +88,11 @@ var _dummy_net_id: int = 0
 ## with an assumed 100 made the 300/500 HP NPCs' health bars stay full until
 ## their last 100 points (M6-3C §F).
 var _max_health_by_net: Dictionary = {}
+# M6-4 §F: the Go zone announces projectiles with the existing SPAWN event
+# (name "arrow") and DESPAWN reasons 4/5. They are transient (not player
+# bodies): tracked here so they are not mistaken for ghost players; HIT
+# events still reach feedback/VFX with the real bow attack id.
+var _projectile_ids: Dictionary = {}
 ## NPC display name -> weapon (the Go wire carries no weapon id; the client
 ## already owns the npc_* weapon and clip resources, so the transport tells
 ## the remote view which weapon the body holds through a LOADOUT event).
@@ -866,6 +871,9 @@ func _emit_spawn(d: Dictionary) -> void:
 	if spawn_name.begins_with("struct:"):
 		_emit_structure_spawn(d, spawn_name.substr(7))
 		return
+	if spawn_name == "arrow":
+		_projectile_ids[int(d["target"])] = true
+		return
 	var spawn := NetMessages.EntitySpawn.new()
 	spawn.net_id = d["target"]
 	spawn.kind = NetProtocol.EntityKind.PLAYER
@@ -902,6 +910,9 @@ func _emit_spawn(d: Dictionary) -> void:
 
 func _emit_despawn(d: Dictionary) -> void:
 	var target: int = int(d["target"])
+	if _projectile_ids.has(target):
+		_projectile_ids.erase(target)
+		return
 	if _fort_net_id != 0 and target == _fort_net_id:
 		# Packed war notice: reason = code | realm<<4 (FORTRESS_MIGRATION
 		# section 2) -> the original WAR EntityEvent the UI already renders.

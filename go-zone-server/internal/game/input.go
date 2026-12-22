@@ -61,6 +61,7 @@ const (
 	btnAbility3    = protocol.BtnAbility3
 	btnInteract    = protocol.BtnInteract
 	btnSwapWpn     = protocol.BtnSwapWpn
+	btnAimLeft     = protocol.BtnAimLeft
 	btnConsum1     = protocol.BtnConsum1
 	btnConsum2     = protocol.BtnConsum2
 	btnSubstituted = protocol.BtnSubstitut

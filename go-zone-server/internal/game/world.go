@@ -258,16 +258,26 @@ type World struct {
 	// aligns a client swing with what Combat.Step actually received
 	// (M6-1A §4.2). Off by default; print-only, no behaviour change.
 	InputDebug bool
+
+	// Projectiles (M6-4 §F): live arrows in spawn order, the id allocator
+	// with its quarantine table and cumulative counters. Owned by the
+	// simulation goroutine only.
+	projectiles          []*Projectile
+	nextProjectileID     uint16
+	projectileQuarantine map[uint16]uint32
+	projectileCounters   ProjectileCounters
 }
 
 // NewWorld creates an empty world.
 func NewWorld(arena Arena) *World {
 	return &World{
-		Arena:     arena,
-		NextNetID: 1,
-		entities:  make(map[uint16]*Entity),
-		history:   make(map[uint16]*entityHistory),
-		npcTokens: make(map[uint16][]npcToken),
+		Arena:                arena,
+		NextNetID:            1,
+		entities:             make(map[uint16]*Entity),
+		history:              make(map[uint16]*entityHistory),
+		npcTokens:            make(map[uint16][]npcToken),
+		nextProjectileID:     FirstProjectileID,
+		projectileQuarantine: make(map[uint16]uint32),
 	}
 }
 
@@ -543,6 +553,9 @@ func (w *World) RemoveEntity(netID uint16, reason uint8) {
 	if _, ok := w.entities[netID]; !ok {
 		return
 	}
+	// The removed body's arrows leave the air with DESPAWN 5
+	// (combat_director.remove -> projectile_system.forget_owner).
+	w.removeProjectilesByOwner(netID, w.Tick)
 	delete(w.entities, netID)
 	delete(w.history, netID)
 	delete(w.contributions, netID) // the life's ledger dies with the body
@@ -656,8 +669,16 @@ func (w *World) Step(tick uint32, inputs map[uint16]Input) {
 		w.history[id].record(tick, e.Char.Pos, e.Char.Yaw)
 	}
 
+	// 2b. Projectile commits (step 3 of the original director): attacks and
+	// abilities with a projectile fire on their commit tick, before the
+	// flight below. Origin/velocity are quantized and copied with the author.
+	w.fireProjectiles(tick, inputs)
+
 	// 3. Combat: resolve active-window hits with lag compensation.
 	w.resolveHits(tick)
+
+	// 3b. Projectile flight and first impacts (original steps 4-5).
+	w.stepProjectiles(tick)
 
 	// 4. Deaths, respawns and dummy self-heal.
 	w.stepLifecycle(tick)
@@ -667,8 +688,11 @@ func (w *World) Step(tick uint32, inputs map[uint16]Input) {
 
 	// Refresh the shared gate state from the fortress result, so the next
 	// movement step sees this tick's breakage/ownership (deterministic:
-	// written once per step, after the fortress step).
-	w.Arena.GateState = w.gateBlocker()
+	// written once per step, after the fortress step). An arena without a
+	// fort site keeps an externally supplied GateState (test geometry).
+	if len(w.fortOrder) > 0 {
+		w.Arena.GateState = w.gateBlocker()
+	}
 }
 
 // debugPlayerInput prints the input/combat state Combat.Step is about to
@@ -704,6 +728,11 @@ func (w *World) resolveHits(tick uint32) {
 		}
 		atk := attacker.Combat.ActiveAttackAt(tick)
 		if atk == nil {
+			continue
+		}
+		// Bow attacks (and any projectile-only source) settle through the
+		// projectile flight, not through the melee sector.
+		if atk.ProjectileID != 0 && atk.Shape.RangeM <= 0 {
 			continue
 		}
 
@@ -814,8 +843,25 @@ func (w *World) applyHit(attacker, target *Entity, atk *AttackDef, tick uint32) 
 // (frontal cone, physical only) → damage formula (charge, backstab crit,
 // mitigation, block stamina, guard break) → controls (stagger + knockback,
 // stun on guard break) → death.
+// hitOptions carries the projectile-specific overrides of applyHitCore
+// (M6-4 §F): the charge and damage scale copied at launch, no parry for
+// arrows and no backstab critical (the original arrow hit is never critical).
+type hitOptions struct {
+	projectile    bool
+	charge        int
+	damageScale   float64
+	noParry       bool
+	forceCritical bool
+	critical      bool
+}
+
 func (w *World) applyHitAt(attacker, target *Entity, atk *AttackDef, tick uint32,
 	attackerPos, targetPos Vec3, targetYaw float64) {
+	w.applyHitCore(attacker, target, atk, tick, attackerPos, targetPos, targetYaw, hitOptions{})
+}
+
+func (w *World) applyHitCore(attacker, target *Entity, atk *AttackDef, tick uint32,
+	attackerPos, targetPos Vec3, targetYaw float64, opts hitOptions) {
 	// Dodge invulnerability: no effect (direct callers; resolveHits skips
 	// before marking the target).
 	if target.Combat.InvulnerableAt(tick) {
@@ -832,15 +878,18 @@ func (w *World) applyHitAt(attacker, target *Entity, atk *AttackDef, tick uint32
 		return
 	}
 	charge := 0
-	if attacker.Combat.Action == ActionHeavy && attacker.Combat.Attack == atk {
+	if opts.projectile {
+		charge = opts.charge
+	} else if attacker.Combat.Action == ActionHeavy && attacker.Combat.Attack == atk {
 		charge = attacker.Combat.ChargeTicks
 	}
 	weapon := target.Combat.weapon()
 	blocked := false
 	if weapon != nil && !atk.Unblockable {
 		inFront := InFront(targetPos, targetYaw, attackerPos, weapon.BlockAngleDeg)
-		// Parry: only the real block edge inside the window, from the front.
-		if target.Combat.ParryWindowAt(tick) && inFront {
+		// Parry: only the real block edge inside the window, from the front
+		// (never for arrows: original projectile defense has no parry).
+		if !opts.noParry && target.Combat.ParryWindowAt(tick) && inFront {
 			if !attacker.Dead {
 				attacker.Combat.ImposeStagger(tick, tick+uint32(CombatParryStaggerTicks), Vec3{})
 			}
@@ -859,8 +908,12 @@ func (w *World) applyHitAt(attacker, target *Entity, atk *AttackDef, tick uint32
 	}
 	// Backstab critical (DamageFormula.is_backstab): an impact or blocked hit
 	// from behind the victim's facing (more than backstab_angle_deg from its
-	// body yaw) multiplies by crit_multiplier (M6-4 §D).
-	critical := IsBackstab(attackerPos, targetPos, targetYaw, CombatBackstabAngleDeg)
+	// body yaw) multiplies by crit_multiplier (M6-4 §D). Projectile hits
+	// force their own critical value (false: arrows do not backstab).
+	critical := opts.critical
+	if !opts.forceCritical {
+		critical = IsBackstab(attackerPos, targetPos, targetYaw, CombatBackstabAngleDeg)
+	}
 	mitigation, staminaPerDamage := 0.0, 0.0
 	if blocked {
 		mitigation = weapon.BlockMitigation
@@ -875,7 +928,10 @@ func (w *World) applyHitAt(attacker, target *Entity, atk *AttackDef, tick uint32
 	if int(atk.DamageType) < len(target.Stats.Resistances) {
 		resistance = target.Stats.Resistances[atk.DamageType]
 	}
-	damageScale := attacker.Stats.DamageScale
+	damageScale := opts.damageScale
+	if damageScale <= 0 {
+		damageScale = attacker.Stats.DamageScale
+	}
 	if damageScale <= 0 {
 		damageScale = 1.0
 	}

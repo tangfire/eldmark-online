@@ -85,14 +85,14 @@ func _hit_event(seq: int, attacker: int, target: int, zone_attack_id: int) -> Pa
 	return out
 
 
-func _despawn_event(seq: int, target: int) -> PackedByteArray:
+func _despawn_event(seq: int, target: int, reason: int = 0) -> PackedByteArray:
 	var out := PackedByteArray()
 	GoProtocol.write_header(out, GoProtocol.MSG_EVENT, 9, 1, 0)
 	_app_u32(out, seq)
 	_app_u32(out, 102)
 	_app_u8(out, GoProtocol.EVENT_DESPAWN)
 	_app_u16(out, target)
-	_app_u8(out, 0)
+	_app_u8(out, reason)
 	return out
 
 
@@ -188,3 +188,26 @@ func test_attack_catalog_ids_map_for_hit_events() -> void:
 	assert_eq(hit.amount, 110)
 	assert_eq(hit.attack_id, CombatCatalog.attack_id(&"npc_captain_sweep"),
 		"NPC sweep hit reaches feedback/VFX as npc_captain_sweep")
+
+
+func test_projectile_spawn_and_despawn_are_transient() -> void:
+	var spy := _connect_spy()
+	# M6-4 §F: arrow events reuse SPAWN(name "arrow") and DESPAWN reasons 4/5.
+	# They must not become ghost player bodies; the HIT still reaches feedback.
+	spy._handle_datagram(_spawn_event(1, 60000, "arrow", 0))
+	assert_eq(spy.packets.size(), 0, "arrow SPAWN does not emit an EntitySpawn")
+	spy._handle_datagram(_hit_event(2, 60000, 7, 2))
+	var hit: NetMessages.EntityEvent = null
+	for bytes: PackedByteArray in spy.packets:
+		var ev: NetMessages.EntityEvent = NetMessages.EntityEvent.decode(bytes)
+		if ev != null and ev.event == NetMessages.EntityEvent.Kind.HIT:
+			hit = ev
+	assert_true(hit != null, "arrow HIT is delivered")
+	assert_eq(hit.attack_id, CombatCatalog.attack_id(&"bow_quick"),
+		"arrow hit carries the real bow_quick attack id")
+	var before := spy.packets.size()
+	spy._handle_datagram(_despawn_event(3, 60000, 4))
+	assert_eq(spy.packets.size(), before, "arrow DESPAWN reason 4 is consumed silently")
+	# A real body after an arrow is still spawned normally.
+	spy._handle_datagram(_spawn_event(4, 43, "Hollow Guard", 300))
+	assert_true(spy.packets.size() > before, "non-arrow SPAWN still emits EntitySpawn")
