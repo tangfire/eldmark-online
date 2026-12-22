@@ -255,6 +255,10 @@ attack_tokens.gd），测试见 TEST_RESULTS.md §M5。
   （COMBAT→RETURN、PATROL 跳过该路线点并计 `game_patrol_stuck`、RETURN 置
   `stuckCount=MAX_STUCK` 触发既有的 RETURN 强制复位）。路点推进、目标变化
   （>1.5 m）、状态切换/返岗/重生会重置计数；同一目标的重复重算保留计数。
+  检测只针对**沿路径行进**的计划（`steer` 返回路径节点时置 `navFollowing`；
+  战斗中原地挥击或绕圈等待令牌不属于导航停滞）；`TestNavSearchBudgetAndCost`
+  在 `-race` 下只报告时间预算（-race 插桩约 4-6 倍慢，warm 2.1 ms vs release
+  0.34 ms），行为断言保留。
   `/metrics` 新增 `game_nav_stalls`，`/debug/npcs` 快照新增 `nav_stalls`。
 - **回归**（`nav_waypoint_test.go`、`observe_spot_test.go`）：
   - 复核两批 262 个起点全部通过（nearby 北 56/56、南 56/56；intermediate 北
