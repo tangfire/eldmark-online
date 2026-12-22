@@ -382,6 +382,9 @@ func (b *NpcBrain) reactToThreat(tick uint32, self *Entity, w *World) bool {
 		return true
 	}
 	b.targetID = target.NetID
+	if b.State != NpcAlert {
+		b.resetNavProgress()
+	}
 	b.State = NpcAlert
 	b.reactionUntil = tick + uint32(b.randRange(b.Def.ReactionMinTicks, b.Def.ReactionMaxTicks))
 	b.planIdle(yawToward(pos, target.Char.Pos))
@@ -403,9 +406,8 @@ func (b *NpcBrain) enterState(state NpcState, tick uint32, pos Vec3) {
 	b.stuckRef = pos
 	b.wantsMove = false
 	b.routeVia = -1
-	b.navStallCount = 0
-	b.navBestDist = 0
 	b.clearPath()
+	b.resetNavProgress()
 }
 
 // patrolVia picks the intermediate route point a patrolling guard finishes
@@ -442,8 +444,22 @@ func (b *NpcBrain) clearPath() {
 	b.path = nil
 	b.pathIndex = 0
 	b.pathTick = 0
-	b.pathGoal = Vec3{}
+	// pathGoal is kept: a dropped path for the SAME goal (stuck check,
+	// navigation stall) must not look like a new goal to the progress
+	// detector's stall streak (M6-3C §A). enterState/beginReturn/OnRespawn
+	// reset the streak explicitly.
 	b.pathHasGate = false
+	b.navBestDist = 0
+	b.navBestTick = 0
+}
+
+// resetNavProgress clears the navigation progress/stall state (state change
+// or lifecycle reset). The stall streak belongs to one goal within one
+// behaviour; a new state or life starts fresh.
+func (b *NpcBrain) resetNavProgress() {
+	b.navBestDist = 0
+	b.navBestTick = 0
+	b.navStallCount = 0
 }
 
 // steer returns the point to walk toward for `goal` from `pos` (hfsm
@@ -503,6 +519,7 @@ func (b *NpcBrain) steer(goal, pos Vec3, tick uint32, self *Entity, w *World) Ve
 		b.navBestDist = 0
 		b.navBestTick = tick
 	}
+	recomputed := need
 	if len(b.path) == 0 {
 		b.navFollowing = false
 		return goal
@@ -528,7 +545,13 @@ func (b *NpcBrain) steer(goal, pos Vec3, tick uint32, self *Entity, w *World) Ve
 		b.pathIndex++
 		b.navBestDist = 0
 		b.navBestTick = tick
-		b.navStallCount = 0 // waypoint progress
+		if !recomputed {
+			// Advancing from the snapped start node right after a recompute
+			// is not real progress: the same-goal stall streak must survive
+			// the replan (M6-3C §A). Real movement resets it in
+			// checkNavProgress when the waypoint distance improves.
+			b.navStallCount = 0
+		}
 	}
 	if b.pathIndex >= len(b.path) {
 		b.pathIndex = len(b.path) - 1
@@ -587,8 +610,7 @@ func (b *NpcBrain) checkNavProgress(tick uint32, pos Vec3, w *World) {
 	if w != nil {
 		w.navStalls.Add(1)
 	}
-	b.clearPath()
-	b.navBestDist = 0
+	b.clearPath() // keeps pathGoal so the same-goal replan keeps the streak
 	if b.navStallCount >= NpcNavStallMax {
 		b.navStallCount = 0
 		switch b.State {
@@ -670,12 +692,15 @@ func (b *NpcBrain) checkStuck(tick uint32, pos Vec3, w *World) {
 	}
 	b.stuckRef = pos
 	b.stuckTick = tick
-	b.wantsMove = false
+	// wantsMove is NOT cleared here: the plan produced by this think keeps
+	// running until the next think, and the navigation progress detector's
+	// 300-tick window must see it (M6-3C §A; think() resets it per plan).
 }
 
 // enterCombat transitions to COMBAT and wakes the group (group alert).
 func (b *NpcBrain) enterCombat(tick uint32, pos Vec3, w *World) {
 	b.State = NpcCombat
+	b.resetNavProgress()
 	b.stuckCount = 0
 	b.stuckTick = tick
 	b.stuckRef = pos
@@ -841,9 +866,8 @@ func (b *NpcBrain) beginReturn(tick uint32, w *World) {
 	b.stuckCount = 0
 	b.wantsMove = false
 	b.planButtons = 0
-	b.navStallCount = 0
-	b.navBestDist = 0
 	b.clearPath()
+	b.resetNavProgress()
 }
 
 // OnRespawn resets the brain for a spawner respawn: a fresh brain in all
@@ -865,9 +889,8 @@ func (b *NpcBrain) OnRespawn(tick uint32, spawnYaw float64) {
 	b.stuckCount = 0
 	b.stuckTick = tick
 	b.wantsMove = false
-	b.navStallCount = 0
-	b.navBestDist = 0
 	b.clearPath()
+	b.resetNavProgress()
 	b.nextThinkTick = tick + uint32(int(b.NetID)%NpcThinkIntervalTicks)
 }
 
