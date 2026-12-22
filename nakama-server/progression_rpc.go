@@ -51,7 +51,8 @@ func mapProgressionErr(err error) error {
 		return runtime.NewError(err.Error(), 16) // UNAUTHENTICATED
 	case errNoUserIdFound, ErrBadAmount, ErrIllegalItem, ErrCannotEquip, ErrClaimNotEarned, ErrBadRequest:
 		return runtime.NewError(err.Error(), 3) // INVALID_ARGUMENT
-	case ErrNoRoom, ErrLocked, ErrStaleItem:
+	case ErrNoRoom, ErrLocked, ErrStaleItem, ErrInsufficientGold, ErrNotSellable,
+		ErrBoundItem, ErrMerchantItem, ErrBuybackNotFound:
 		return runtime.NewError(err.Error(), 9) // FAILED_PRECONDITION (re-read the profile)
 	case ErrRealmConflict, ErrNameConflict, ErrRealmUnset, ErrNameUnset:
 		// FAILED_PRECONDITION: identity conflicts are explicit (M6-2A §1.3).

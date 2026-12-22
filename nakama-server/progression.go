@@ -115,6 +115,7 @@ type ItemDef struct {
 	EquipSlot      int
 	RequiredLevel  int
 	MaxStack       int
+	BaseValue      int
 	Starter        bool
 	Destroyable    bool
 	BindRule       int
@@ -139,10 +140,10 @@ var itemDefs = map[string]ItemDef{
 	"rusty_sword":       {ID: "rusty_sword", RefID: "sword_shield", Category: ItemCategoryWeapon, EquipSlot: SlotWeapon, RequiredLevel: 1, MaxStack: 1, Starter: true, BindRule: BindRuleOnPickup},
 	"sword_shield_vado": {ID: "sword_shield_vado", RefID: "sword_shield", Category: ItemCategoryWeapon, EquipSlot: SlotWeapon, RequiredLevel: 1, MaxStack: 1, BindRule: BindRuleOnPickup},
 	"bow_vado":          {ID: "bow_vado", RefID: "bow", Category: ItemCategoryWeapon, EquipSlot: SlotWeapon, RequiredLevel: 1, MaxStack: 1, BindRule: BindRuleOnPickup},
-	"cloth_vest":        {ID: "cloth_vest", Category: ItemCategoryArmor, EquipSlot: SlotChest, RequiredLevel: 1, MaxStack: 1, Starter: true, BindRule: BindRuleOnPickup, PhysicalArmor: 64, ElementalArmor: 102},
-	"cloth_helm":        {ID: "cloth_helm", Category: ItemCategoryArmor, EquipSlot: SlotHead, RequiredLevel: 1, MaxStack: 1, Starter: true, BindRule: BindRuleOnPickup, PhysicalArmor: 27, ElementalArmor: 44},
-	"potion_health":     {ID: "potion_health", RefID: "potion_health", Category: ItemCategoryConsumable, EquipSlot: SlotNone, RequiredLevel: 1, MaxStack: 15, Starter: true, Destroyable: true, BindRule: BindRuleOnPickup, CampRefill: 3},
-	"potion_stamina":    {ID: "potion_stamina", RefID: "potion_stamina", Category: ItemCategoryConsumable, EquipSlot: SlotNone, RequiredLevel: 1, MaxStack: 15, Starter: true, Destroyable: true, BindRule: BindRuleOnPickup, CampRefill: 2},
+	"cloth_vest":        {ID: "cloth_vest", Category: ItemCategoryArmor, EquipSlot: SlotChest, RequiredLevel: 1, MaxStack: 1, BaseValue: 10, Starter: true, BindRule: BindRuleOnPickup, PhysicalArmor: 64, ElementalArmor: 102},
+	"cloth_helm":        {ID: "cloth_helm", Category: ItemCategoryArmor, EquipSlot: SlotHead, RequiredLevel: 1, MaxStack: 1, BaseValue: 7, Starter: true, BindRule: BindRuleOnPickup, PhysicalArmor: 27, ElementalArmor: 44},
+	"potion_health":     {ID: "potion_health", RefID: "potion_health", Category: ItemCategoryConsumable, EquipSlot: SlotNone, RequiredLevel: 1, MaxStack: 15, BaseValue: 6, Starter: true, Destroyable: true, BindRule: BindRuleOnPickup, CampRefill: 3},
+	"potion_stamina":    {ID: "potion_stamina", RefID: "potion_stamina", Category: ItemCategoryConsumable, EquipSlot: SlotNone, RequiredLevel: 1, MaxStack: 15, BaseValue: 6, Starter: true, Destroyable: true, BindRule: BindRuleOnPickup, CampRefill: 2},
 	// Illegal-by-example item: known definition but level requirement beyond
 	// any slice character, used by the tests (items.md required_level<=40).
 	"royal_blade": {ID: "royal_blade", RefID: "sword_shield", Category: ItemCategoryWeapon, EquipSlot: SlotWeapon, RequiredLevel: 40, MaxStack: 1},
@@ -189,9 +190,31 @@ type CharacterState struct {
 	Revision int64 `json:"revision,omitempty"`
 	// InventoryRequests/ConsumedEvents are bounded idempotency key lists for
 	// client inventory operations and signed zone consumptions (M6-4 §I).
-	InventoryRequests []string `json:"inventory_requests,omitempty"`
-	ConsumedEvents    []string `json:"consumed_events,omitempty"`
-	UpdatedAt         int64    `json:"updated_at"`
+	InventoryRequests []string       `json:"inventory_requests,omitempty"`
+	ConsumedEvents    []string       `json:"consumed_events,omitempty"`
+	MerchantRequests  []string       `json:"merchant_requests,omitempty"`
+	Buyback           []BuybackEntry `json:"buyback,omitempty"`
+	BuybackSeq        int64          `json:"buyback_seq,omitempty"`
+	EconomyLog        []EconomyEntry `json:"economy_log,omitempty"`
+	UpdatedAt         int64          `json:"updated_at"`
+}
+
+// BuybackEntry is one sold stack remembered by the merchant (M6-4 §J): the
+// last 10 entries are kept, at the unit selling price recorded when sold.
+type BuybackEntry struct {
+	ID        int64  `json:"id"`
+	DefID     string `json:"def_id"`
+	Count     int    `json:"count"`
+	UnitPrice int64  `json:"unit_price"`
+}
+
+// EconomyEntry is the bounded audit trail of merchant operations.
+type EconomyEntry struct {
+	Reason    string `json:"reason"` // vendor_buy / vendor_sell / vendor_buyback
+	DefID     string `json:"def_id"`
+	Count     int    `json:"count"`
+	GoldDelta int64  `json:"gold_delta"`
+	RequestID string `json:"request_id,omitempty"`
 }
 
 // Runtime errors mapped to RPC error payloads.
@@ -209,15 +232,20 @@ var (
 	ErrBadSignature    = errors.New("bad settle signature")
 	// Identity errors (M6-2A): explicit, never a silent overwrite of a
 	// persisted identity.
-	ErrNoRoom        = errors.New("no room in the bag")
-	ErrLocked        = errors.New("item cannot be removed")
-	ErrStaleItem     = errors.New("item stack is stale")
-	ErrBadRequest    = errors.New("invalid inventory request")
-	ErrRealmInvalid  = errors.New("realm is not open for this world")
-	ErrRealmUnset    = errors.New("realm was never chosen for this character")
-	ErrRealmConflict = errors.New("character realm differs from the request")
-	ErrNameConflict  = errors.New("character name differs from the request")
-	ErrNameUnset     = errors.New("character name was never chosen for this character")
+	ErrNoRoom           = errors.New("no room in the bag")
+	ErrLocked           = errors.New("item cannot be removed")
+	ErrStaleItem        = errors.New("item stack is stale")
+	ErrBadRequest       = errors.New("invalid inventory request")
+	ErrInsufficientGold = errors.New("insufficient gold")
+	ErrNotSellable      = errors.New("item cannot be sold")
+	ErrBoundItem        = errors.New("bound item cannot be sold")
+	ErrMerchantItem     = errors.New("item is not sold by this merchant")
+	ErrBuybackNotFound  = errors.New("buyback entry not found")
+	ErrRealmInvalid     = errors.New("realm is not open for this world")
+	ErrRealmUnset       = errors.New("realm was never chosen for this character")
+	ErrRealmConflict    = errors.New("character realm differs from the request")
+	ErrNameConflict     = errors.New("character name differs from the request")
+	ErrNameUnset        = errors.New("character name was never chosen for this character")
 )
 
 // NewCharacterState builds the default profile for a first read (creation

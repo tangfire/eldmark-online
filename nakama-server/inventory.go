@@ -311,10 +311,22 @@ func (s *CharacterState) Unequip(uid int64) (int, error) {
 	return slot, nil
 }
 
-// AddItems adds count units of defID to the bag: first into matching stacks
-// with room (bag slot order), then into new stacks in free bag slots. All or
-// nothing (ErrNoRoom when it does not fit).
+// AddItems adds count units of defID to the bag with the definition's
+// binding rule (ON_PICKUP binds new items). See AddItemsWithBinding.
 func (s *CharacterState) AddItems(defID string, count int) error {
+	def, ok := itemDefs[defID]
+	if !ok {
+		return ErrIllegalItem
+	}
+	return s.AddItemsWithBinding(defID, count, def.BindRule == BindRuleOnPickup)
+}
+
+// AddItemsWithBinding adds count units of defID to the bag with an explicit
+// binding: first into matching stacks with room (bag slot order), then into
+// new stacks in free bag slots. All or nothing (ErrNoRoom when it does not
+// fit). Merchant purchases pass bound=false (bought goods are unbound and
+// can be sold back).
+func (s *CharacterState) AddItemsWithBinding(defID string, count int, bound bool) error {
 	def, ok := itemDefs[defID]
 	if !ok {
 		return ErrIllegalItem
@@ -322,7 +334,6 @@ func (s *CharacterState) AddItems(defID string, count int) error {
 	if count < 1 {
 		return ErrBadRequest
 	}
-	bound := def.BindRule == BindRuleOnPickup
 	type addition struct {
 		idx   int // existing item index or -1
 		slot  int
@@ -488,4 +499,39 @@ func (s *CharacterState) ConsumedEventSeen(id string) bool {
 		s.ConsumedEvents = s.ConsumedEvents[len(s.ConsumedEvents)-consumedEventsCap:]
 	}
 	return true
+}
+
+// RemoveFromBagUID removes count units from the bag stack uid for a merchant
+// sale. Bound items, equipped items and items without value cannot be sold
+// (base_value 0). Returns the removed definition and units.
+func (s *CharacterState) RemoveFromBagUID(uid int64, count int) (Item, error) {
+	var removed Item
+	idx := s.itemIndexByUID(uid)
+	if idx < 0 {
+		return removed, ErrItemNotFound
+	}
+	it := &s.Items[idx]
+	def, ok := itemDefs[it.DefID]
+	if !ok {
+		return removed, ErrIllegalItem
+	}
+	if it.Container != ContainerBag {
+		return removed, ErrLocked
+	}
+	if count < 1 || count > it.Count {
+		return removed, ErrBadRequest
+	}
+	if it.Bound {
+		return removed, ErrBoundItem
+	}
+	if def.BaseValue <= 0 {
+		return removed, ErrNotSellable
+	}
+	removed = *it
+	it.Count -= count
+	if it.Count <= 0 {
+		s.Items = append(s.Items[:idx], s.Items[idx+1:]...)
+	}
+	removed.Count = count
+	return removed, nil
 }
