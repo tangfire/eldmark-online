@@ -187,6 +187,7 @@ type World struct {
 	navSearches    atomic.Uint64
 	navFailures    atomic.Uint64
 	navReplans     atomic.Uint64
+	navStalls      atomic.Uint64
 	navSearchNanos atomic.Uint64
 	navSearchMax   atomic.Uint64
 	navSearchZero  atomic.Uint64
@@ -235,6 +236,11 @@ func (w *World) NavSearches() uint64 { return w.navSearches.Load() }
 func (w *World) NavFailures() uint64 { return w.navFailures.Load() }
 func (w *World) NavReplans() uint64  { return w.navReplans.Load() }
 
+// NavStalls counts navigation progress stalls (M6-3B.2): a moving NPC that
+// did not get NpcNavProgressMin closer to its current waypoint within
+// NpcNavNoProgressTicks had its path dropped for a bounded replan.
+func (w *World) NavStalls() uint64 { return w.navStalls.Load() }
+
 // NavSearchNanos is the accumulated wall time of the path searches
 // (monotonicNanos: QPC on Windows, nanosecond time.Since elsewhere).
 func (w *World) NavSearchNanos() uint64 { return w.navSearchNanos.Load() }
@@ -272,6 +278,7 @@ type NpcDebugSnapshot struct {
 	NavSearches uint64          `json:"nav_searches"`
 	NavFailures uint64          `json:"nav_failures"`
 	NavReplans  uint64          `json:"nav_replans"`
+	NavStalls   uint64          `json:"nav_stalls"`
 }
 
 // NpcDebugSnapshot builds the immutable NPC debug view of this tick.
@@ -282,6 +289,7 @@ func (w *World) NpcDebugSnapshot(tick uint32) *NpcDebugSnapshot {
 		NavSearches: w.navSearches.Load(),
 		NavFailures: w.navFailures.Load(),
 		NavReplans:  w.navReplans.Load(),
+		NavStalls:   w.navStalls.Load(),
 	}
 	for _, id := range w.order {
 		e := w.entities[id]

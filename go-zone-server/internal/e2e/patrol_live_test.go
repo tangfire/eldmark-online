@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -33,6 +34,7 @@ type npcDebugJSON struct {
 	NavSearches uint64 `json:"nav_searches"`
 	NavFailures uint64 `json:"nav_failures"`
 	NavReplans  uint64 `json:"nav_replans"`
+	NavStalls   uint64 `json:"nav_stalls"`
 }
 
 // TestPatrolLiveObserver (M6-3A §C, extended M6-3B): a REAL protocol client
@@ -246,6 +248,7 @@ func TestPatrolLiveObserver(t *testing.T) {
 		dbgCounters["nav_searches"] = snap.NavSearches
 		dbgCounters["nav_failures"] = snap.NavFailures
 		dbgCounters["nav_replans"] = snap.NavReplans
+		dbgCounters["nav_stalls"] = snap.NavStalls
 	}
 
 	// record consumes a new snapshot: guard trajectories + own position.
@@ -398,9 +401,18 @@ func TestPatrolLiveObserver(t *testing.T) {
 	drive(1500*time.Millisecond, false, 0, 0, nil)
 	endPhase(&p3)
 
-	// Phase 4: watch the return to the post and the resumed patrol (45 s).
+	// Phase 4: watch the return to the post and the resumed patrol (45 s;
+	// PATROL_LIVE_WATCH_S extends it, e.g. 90 s for the control group where
+	// the live observer joins last and the record must still cover a full
+	// patrol cycle of both routes).
+	watchS := 45
+	if v := os.Getenv("PATROL_LIVE_WATCH_S"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 300 {
+			watchS = n
+		}
+	}
 	p4 := startPhase("watch_return_and_resume")
-	drive(45*time.Second, false, 0, 0, nil)
+	drive(time.Duration(watchS)*time.Second, false, 0, 0, nil)
 	endPhase(&p4)
 	pollDebug(true)
 
@@ -840,6 +852,7 @@ func TestPatrolLiveObserver(t *testing.T) {
 			"nav_searches":               dbgCounters["nav_searches"],
 			"nav_failures":               dbgCounters["nav_failures"],
 			"nav_replans":                dbgCounters["nav_replans"],
+			"nav_stalls":                 dbgCounters["nav_stalls"],
 		},
 	}
 	if raw, err := json.MarshalIndent(report, "", "  "); err == nil {
@@ -870,6 +883,9 @@ func TestPatrolLiveObserver(t *testing.T) {
 	}
 	if dbgCounters["patrol_stuck"] != 0 {
 		t.Errorf("server patrol stuck events=%d, want 0", dbgCounters["patrol_stuck"])
+	}
+	if dbgCounters["nav_stalls"] != 0 {
+		t.Errorf("server navigation progress stalls=%d, want 0", dbgCounters["nav_stalls"])
 	}
 	if debugURL != "" && dbgCounters["nav_searches"] == 0 {
 		t.Errorf("no navigation search recorded on the server (nav_searches=0)")

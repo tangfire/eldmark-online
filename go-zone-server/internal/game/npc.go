@@ -210,6 +210,14 @@ type NpcBrain struct {
 	stuckTick  uint32
 	stuckCount int
 	wantsMove  bool
+	// Navigation progress detection (M6-3B.2): best distance to the current
+	// path waypoint since it became current, when that best last improved
+	// by NpcNavProgressMin, and the consecutive no-progress stalls for the
+	// current goal (reset by waypoint progress, a new goal or a state
+	// change; kept across replans of the same goal).
+	navBestDist   float64
+	navBestTick   uint32
+	navStallCount int
 }
 
 // newNpcBrain seeds the RNG from identity so the same spawn always replays
@@ -265,6 +273,11 @@ func (b *NpcBrain) think(tick uint32, self *Entity, w *World) {
 		b.planIdle(yaw)
 		return
 	}
+	// The plan produced by this think replaces the previous one: wantsMove
+	// reflects THIS plan (walkTo / chase / circle set it), so standing still
+	// to swing is not mistaken for a blocked mover by checkStuck or the
+	// navigation progress detector.
+	b.wantsMove = false
 	switch b.State {
 	case NpcRest:
 		// _think_rest: stay at the post facing the rest heading, react to
@@ -342,6 +355,7 @@ func (b *NpcBrain) think(tick uint32, self *Entity, w *World) {
 		b.thinkReturn(tick, self, w)
 	}
 	b.checkStuck(tick, pos, w)
+	b.checkNavProgress(tick, pos, w)
 }
 
 // reactToThreat is the threat half of _think_rest / _think_patrol: an
@@ -383,6 +397,8 @@ func (b *NpcBrain) enterState(state NpcState, tick uint32, pos Vec3) {
 	b.stuckRef = pos
 	b.wantsMove = false
 	b.routeVia = -1
+	b.navStallCount = 0
+	b.navBestDist = 0
 	b.clearPath()
 }
 
@@ -451,9 +467,8 @@ func (b *NpcBrain) steer(goal, pos Vec3, tick uint32, self *Entity, w *World) Ve
 	// so re-smoothing from between two waypoints sent a guard that had
 	// just switched waypoints back to an earlier shortcut node (M6-3B.1
 	// stacked-floor oscillation).
-	need := len(b.path) == 0 ||
-		distance3(b.pathGoal, goal) > NpcRepathGoalDistance ||
-		!b.pathHasGate || b.pathGate != gate
+	goalMoved := distance3(b.pathGoal, goal) > NpcRepathGoalDistance
+	need := len(b.path) == 0 || goalMoved || !b.pathHasGate || b.pathGate != gate
 	if !need && b.pathIndex >= len(b.path)-1 &&
 		distance3(b.path[len(b.path)-1], goal) > NpcRepathGoalDistance {
 		need = true
@@ -462,28 +477,127 @@ func (b *NpcBrain) steer(goal, pos Vec3, tick uint32, self *Entity, w *World) Ve
 		if len(b.path) > 0 {
 			w.navReplans.Add(1)
 		}
+		if goalMoved {
+			// A new goal starts a fresh progress streak; a replan for the
+			// same goal keeps the stall count so repeated failing routes
+			// escalate (M6-3B.2).
+			b.navStallCount = 0
+		}
 		path := w.NavPath(pos, goal, realm)
 		b.path = path
 		b.pathTick = tick
 		b.pathGoal = goal
 		b.pathGate = gate
 		b.pathHasGate = true
+		// Follow the path from its snapped start node: the smoothing
+		// validated node-to-node segments from that node, not lines from
+		// the guard's actual position to a later shortcut node.
 		b.pathIndex = 0
-		if len(path) > 1 {
-			b.pathIndex = 1
-		}
+		b.navBestDist = 0
+		b.navBestTick = tick
 	}
 	if len(b.path) == 0 {
 		return goal
 	}
+	// Advance to the next path node only when the straight line from the
+	// CURRENT position to that node is walkable (the same walkCheck the
+	// smoothing uses). A smoothed path validates node-to-node segments, not
+	// segments starting anywhere inside the 0.8 m waypoint radius; switching
+	// early from an offset position cut onto the ramp side and the guard
+	// circled at the ramp foot forever (M6-3B.2). The guard therefore keeps
+	// the ramp-foot / turn nodes until the next segment is really walkable
+	// from where it stands. The node-arrival fallback (half the distance
+	// travelled between two thinks at the fastest walking speed) guarantees
+	// progress for a node whose outgoing grid edge is stricter under
+	// walkCheck than the real floor snap.
+	nodeEps := b.nodeArrivalEps()
 	for b.pathIndex < len(b.path)-1 && horizontalDist(pos, b.path[b.pathIndex]) < NpcWaypointDistance &&
 		math.Abs(pos.Y-b.path[b.pathIndex].Y) <= NpcSameFloorTol {
+		next := b.path[b.pathIndex+1]
+		if !w.navDirectOK(pos, next, realm) && horizontalDist(pos, b.path[b.pathIndex]) > nodeEps {
+			break
+		}
 		b.pathIndex++
+		b.navBestDist = 0
+		b.navBestTick = tick
+		b.navStallCount = 0 // waypoint progress
 	}
 	if b.pathIndex >= len(b.path) {
 		b.pathIndex = len(b.path) - 1
 	}
 	return b.path[b.pathIndex]
+}
+
+// nodeArrivalEps is half the distance an NPC can travel between two think
+// ticks at its fastest walking speed: a guard that walks through a node
+// between two thinks is sampled within this radius of it, so an advance
+// that only needs the node itself triggers reliably.
+func (b *NpcBrain) nodeArrivalEps() float64 {
+	eps := 0.5 * RunSpeed * b.Def.ChaseSpeedScale * float64(NpcThinkIntervalTicks) / 60.0
+	if eps < 0.05 {
+		eps = 0.05
+	}
+	return eps
+}
+
+// checkNavProgress is the lightweight navigation progress detector
+// (M6-3B.2). checkStuck only sees net displacement over 90 ticks, so a
+// guard that keeps moving while never approaching its current path waypoint
+// (circling at a ramp side) was invisible. While a path exists and the plan
+// asks to move, the distance to the current waypoint must improve by at
+// least NpcNavProgressMin within NpcNavNoProgressTicks; otherwise the path
+// is dropped (one bounded replan on the next steer, never an A* per tick)
+// and a stall counted. NpcNavStallMax consecutive stalls without any
+// waypoint advance fall back to the same bounded recovery as MAX_STUCK
+// (COMBAT -> RETURN, PATROL -> skip the point, RETURN -> the existing
+// RETURN teleport). Distances are measured to the current waypoint, so a
+// legitimate detour that temporarily moves away from the goal is not a
+// stall as long as it approaches the waypoint.
+func (b *NpcBrain) checkNavProgress(tick uint32, pos Vec3, w *World) {
+	if len(b.path) == 0 || b.pathIndex < 0 || b.pathIndex >= len(b.path) || !b.wantsMove {
+		b.navBestDist = 0
+		return
+	}
+	wp := b.path[b.pathIndex]
+	d := distance3(pos, wp)
+	// navBestDist is the distance at the last meaningful progress (not the
+	// running minimum: refining it on every small step would chase the
+	// distance and never register progress).
+	if b.navBestDist == 0 || d < b.navBestDist-NpcNavProgressMin {
+		if b.navBestDist != 0 {
+			b.navStallCount = 0 // real progress resets the stall streak
+		}
+		b.navBestDist = d
+		b.navBestTick = tick
+		return
+	}
+	if tick-b.navBestTick < NpcNavNoProgressTicks {
+		return
+	}
+	b.navStallCount++
+	if w != nil {
+		w.navStalls.Add(1)
+	}
+	b.clearPath()
+	b.navBestDist = 0
+	if b.navStallCount >= NpcNavStallMax {
+		b.navStallCount = 0
+		switch b.State {
+		case NpcCombat:
+			b.beginReturn(tick, w)
+		case NpcPatrol:
+			if w != nil {
+				w.patrolStuck.Add(1)
+			}
+			b.advanceRoute()
+			b.restUntil = tick + uint32(b.randRange(NpcPatrolRestMin, NpcPatrolRestMax))
+			b.enterState(NpcRest, tick, pos)
+		case NpcReturn:
+			// The bounded RETURN recovery (teleport after MAX_STUCK) is the
+			// last resort; normal reachable returns never reach it.
+			b.stuckCount = NpcMaxStuck
+		}
+	}
 }
 
 // walkTo plans one tick's walk toward goal at speedScale of run speed
@@ -718,6 +832,8 @@ func (b *NpcBrain) beginReturn(tick uint32, w *World) {
 	b.stuckCount = 0
 	b.wantsMove = false
 	b.planButtons = 0
+	b.navStallCount = 0
+	b.navBestDist = 0
 	b.clearPath()
 }
 
@@ -740,6 +856,8 @@ func (b *NpcBrain) OnRespawn(tick uint32, spawnYaw float64) {
 	b.stuckCount = 0
 	b.stuckTick = tick
 	b.wantsMove = false
+	b.navStallCount = 0
+	b.navBestDist = 0
 	b.clearPath()
 	b.nextThinkTick = tick + uint32(int(b.NetID)%NpcThinkIntervalTicks)
 }

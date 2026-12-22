@@ -428,6 +428,7 @@ func main() {
 			fmt.Fprintf(w, "game_nav_searches %d\n", adapter.World().NavSearches())
 			fmt.Fprintf(w, "game_nav_failures %d\n", adapter.World().NavFailures())
 			fmt.Fprintf(w, "game_nav_replans %d\n", adapter.World().NavReplans())
+			fmt.Fprintf(w, "game_nav_stalls %d\n", adapter.World().NavStalls())
 			fmt.Fprintf(w, "game_nav_teleports %d\n", adapter.World().NpcTeleports())
 			fmt.Fprintf(w, "game_nav_search_us_total %d\n", adapter.World().NavSearchNanos()/1000)
 			fmt.Fprintf(w, "game_nav_search_us_max %d\n", adapter.World().NavSearchMaxNanos()/1000)

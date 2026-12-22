@@ -97,6 +97,16 @@ const (
 	NpcRepathTicks        = 45  // REPATH_TICKS (upstream cadence, see above)
 	NpcRepathGoalDistance = 1.5 // REPATH_GOAL_DISTANCE
 	NpcWaypointDistance   = 0.8 // WAYPOINT_DISTANCE
+
+	// Navigation progress detection (M6-3B.2): while a path exists and the
+	// plan asks to move, the distance to the current waypoint must improve
+	// by at least NpcNavProgressMin within NpcNavNoProgressTicks; otherwise
+	// the path is dropped (one bounded replan on the next steer) and a
+	// stall counted. NpcNavStallMax consecutive stalls without any waypoint
+	// advance fall back to the same bounded recovery as MAX_STUCK.
+	NpcNavProgressMin     = 0.5 // m closer to the current waypoint counts as progress
+	NpcNavNoProgressTicks = 300 // 5 s at 60 Hz without progress -> stall
+	NpcNavStallMax        = 3   // consecutive stalls -> bounded recovery
 )
 
 // --- spatial index ----------------------------------------------------------
