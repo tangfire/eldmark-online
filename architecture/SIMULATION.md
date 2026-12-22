@@ -376,3 +376,57 @@ godot --headless --path ../../godot-client -s res://tools/dump_trajectory.gd
 # 3) 对比（必须两个 fixture 一起提交）：
 go test ./internal/game/ -run TestTrajectoryParity -v
 ```
+
+## M6-3C/3D：NPC 武器、动作机、格挡、队长 Boss、增援与尸体（2026-12-22/23，分支 `m6/npc-combat`）
+
+> 本节取代上方 M5/M6-3A 段中“NPC 按共享轻击出拳、未迁 npc_guard 武器表、尸体保留到重生、
+> 图形端血条按 100 上限量化”等旧简化描述。详细设计/对照/协议边界见
+> `architecture/NPC_COMBAT.md`，验收与复跑见 `architecture/NPC_COMBAT_ACCEPTANCE.md`，
+> 中文精读与 20 题见 `architecture/SOURCE_READING_COMBAT.md`。
+
+- **数据对齐**：`tools/export_npc_combat.go` 从原版 `.tres` 导出
+  `testdata/npc_combat_v1.json`；`npc_combat.go` 的 npc_guard（slash 85/bash 150）、
+  npc_hollow（swipe 70/slam 160）、npc_captain（sweep 110/crush 300 不可格挡）、
+  sword_heavy（180 蓄力 1.7×）与规则/形状/目录 ID 1..10 由 `TestNpcCombatGoldenVectors`
+  逐字段锁定，切片保留差异（血量/感知/拴绳等）由 `TestNpcCombatSliceDeviations` 记录。
+- **动作机**（`combat.go`）：轻击连段、按住 8 tick 转重击蓄力（min/max/静默取消/早松手等待 min）、
+  电平格挡+6 tick 招架窗+30 tick 冷却、力竭（1/tick 回复、>300 退出）、僵直/眩晕/死亡、
+  动作字节 `action|phase<<4|step<<6` 复制到远端记录；`FromProtocol` 保留 `BtnSubstitut`，
+  修复静默客户端被当作真实按住导致满蓄重击的问题。
+- **命中与防御**（`world.go`）：LIGHT/HEAVY 共用回退预算与 `SectorHitsCapsule`，新增近战
+  视线 `meleeLineOfSight`（脚+1.4m→脚+0.9m 静态几何/城门遮挡）；`applyHitAt` 依次
+  免疫→阵营→不可格挡→招架（正面锥、真实边沿）→格挡（物理、正面锥、减伤/体力/破防眩晕）→
+  伤害公式（蓄力、暴击/背刺函数已备但切片未启用实际暴击）→僵直+击退（霸体有效帧豁免）→
+  死亡（DEAD 动作、DeathTick、令牌/路径/计划清理、事件与结算钩子）。HIT 带 `HitFlags`
+  （critical/blocked/parried/guard_break/lethal/...）与目录 `AttackID`；applied 上限与
+  木桩全量口径分离。
+- **NPC 决策**（`npc.go`）：`plannedAttack` 一次决定保留到执行/取消（BLOCK/HEAVY/SPECIAL/LIGHT），
+  `attacksDone` 在 `startAttack` 自增；`trackAttack` 攻击结束释放令牌并按 gap 排下次；
+  令牌表 `try_claim` 已持有即续期；`closeIn`（reach-0.5）/`circle`（环距/死区/横移翻转）；
+  跨层目标走导航追击；`receiveAlert`/`alertNpcGroup`（按 Family 组、Boss 喊话 60m、
+  lose 半径≥60）；`RemoveEntity` 清理令牌表（阶段 I 修复）。
+- **队长 Boss**：两类队长 `special_every=3`、heavy/block 概率 0；每第三次攻击为
+  crush（60 tick 前摇、12 有效、不可格挡、多目标各结算一次、墙/跨层过滤、被打断仍计数、
+  死亡新生命重置）；协议前摇由 `EntityRecord.Action` 的 CHARGE(0x03)/HEAVY(0x02) 承载，
+  真实 UDP 测试记录到两次被格挡 sweep 后的完整 crush（applied 100 LETHAL + DEATH）。
+- **增援与生命周期**：Ford Captain 生命 ≤50% 且组内存活同伴时每条命一次召唤 2 名 Hollow
+  （半径 3.5m、角度 `TAU*i/2+0.5`、种子 `900001+total*7919`、同阵营、立即警报目标、
+  存活上限=count、独立于固定岗）；Realm Captain 无配置；`arriveHome` 回血不重新授权；
+  `retireDefenders` 撤走增援，周期/完整中立重置重建驻军并恢复授权。尸体 `CORPSE_TICKS=300`
+  移除（DESPAWN）并与重生时钟分离：≤300 同体复活、>300 到期由 `pendingSpawns` 生成新实体；
+  贡献账本/令牌/增援登记/记录/迟到名单同步清理。
+- **击杀→奖励→任务**：`World.InstallKillRewardSink` 抽取生产接线（默认单击杀者路径保持原样，
+  `-party-rewards` 仍默认关闭）；显式组队路径走贡献账本→资格→`KillMembers`→
+  `BuildKillIntents` 签名→`Settler` 后台 HTTP（401/5xx 重试、4xx 丢弃、grant 与 quest 独立）；
+  全业务链测试覆盖单人/多人/差异贡献/不资格/离线/未知身份/重复回调/第二生命/奖励表/同名隔离/
+  重试/部分任务失败，Nakama 侧以生产处理器+内存 fakeStore 与 HTTP 契约替身分层验证
+  （真实 Nakama 持久化因 Docker 不可用为 BLOCKED）。
+- **Godot 客户端**：GoZoneTransport 记忆 SPAWN `max_health` 量化 `health_q`；按 NPC 显示名
+  发 `LOADOUT` 使用既有 npc_*_clips；HIT `attack_id` 1..10 按名映射到客户端
+  `CombatCatalog`；远端动作字节继续由 `combat_animation_layer.update_remote` 消费。
+  `OwnState.Action` 仍 0/1；TELEGRAPH 事件 TickFire 未定义，仅动作字节前摇，扩展设计见文档。
+- **验证**：Go 全量（auth/control/e2e 137.2s/game 6.6s/reward 2.0s）、WSL Linux `-race`
+  （game 19.6s、e2e 139.5s）、Godot headless（go_transport 14、go_transport_npc 2、
+  combat_animation 34、combat_feedback 32、npc 162、client_config 30 全过）、真实 UDP 协议
+  5 项、确定性重放 1700 tick、四轮生命周期不变量、性能 7 场景 0 超预算 + 实时负载 8 bot
+  arena 5s p99 1047µs。Docker 两次探测 15s 超时 rc=124 → 图形/Nakama 验收 BLOCKED。
