@@ -257,3 +257,39 @@ func (w *World) projectileFloorFraction(a, b Vec3) (float64, bool) {
 	}
 	return hi, true
 }
+
+// segmentOBBCenterFraction is the entry fraction of the segment a-b against
+// a box given by its center, three orthonormal axes and half extents
+// (0 when a starts inside; -1 when it misses).
+func segmentOBBCenterFraction(a, b, center Vec3, axes [3]Vec3, half Vec3) float64 {
+	la := a.Sub(center)
+	lb := b.Sub(center)
+	tMin, tMax := 0.0, 1.0
+	hs := [3]float64{half.X, half.Y, half.Z}
+	for i := 0; i < 3; i++ {
+		da := la.Dot(axes[i])
+		db := lb.Dot(axes[i])
+		d := db - da
+		if math.Abs(d) < 1e-12 {
+			if da < -hs[i] || da > hs[i] {
+				return -1
+			}
+			continue
+		}
+		t1 := (-hs[i] - da) / d
+		t2 := (hs[i] - da) / d
+		if t1 > t2 {
+			t1, t2 = t2, t1
+		}
+		if t1 > tMin {
+			tMin = t1
+		}
+		if t2 < tMax {
+			tMax = t2
+		}
+		if tMin > tMax {
+			return -1
+		}
+	}
+	return tMin
+}

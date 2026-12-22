@@ -871,6 +871,9 @@ type hitOptions struct {
 	noParry       bool
 	forceCritical bool
 	critical      bool
+	// wallBlock is the shield_wall box stopping an arrow: mitigation 1.0
+	// and the rules' ability block stamina cost (0.6 per damage).
+	wallBlock bool
 }
 
 func (w *World) applyHitAt(attacker, target *Entity, atk *AttackDef, tick uint32,
@@ -902,12 +905,19 @@ func (w *World) applyHitCore(attacker, target *Entity, atk *AttackDef, tick uint
 		charge = attacker.Combat.ChargeTicks
 	}
 	weapon := target.Combat.weapon()
-	blocked := false
-	if weapon != nil && !atk.Unblockable {
-		inFront := InFront(targetPos, targetYaw, attackerPos, weapon.BlockAngleDeg)
+	blocked := opts.wallBlock
+	wideBlock := false
+	if !opts.wallBlock && weapon != nil && !atk.Unblockable {
+		blockingChannel := target.Combat.IsBlockingChannel(tick)
+		cone := weapon.BlockAngleDeg
+		if blockingChannel {
+			cone = CombatAbilityBlockAngleDeg
+		}
+		inFront := InFront(targetPos, targetYaw, attackerPos, cone)
 		// Parry: only the real block edge inside the window, from the front
 		// (never for arrows: original projectile defense has no parry).
-		if !opts.noParry && target.Combat.ParryWindowAt(tick) && inFront {
+		if !opts.noParry && target.Combat.Action == ActionBlock &&
+			target.Combat.ParryWindowAt(tick) && inFront {
 			if !attacker.Dead {
 				attacker.Combat.ImposeStagger(tick, tick+uint32(CombatParryStaggerTicks), Vec3{})
 			}
@@ -919,9 +929,12 @@ func (w *World) applyHitCore(attacker, target *Entity, atk *AttackDef, tick uint
 			})
 			return
 		}
-		// Block: the shield only stops physical damage, within its cone.
-		if target.Combat.Action == ActionBlock && inFront && IsPhysicalDamage(atk.DamageType) {
+		// Block: the shield only stops physical damage, within its cone; the
+		// shield_wall channel uses the wide 180-degree ability cone.
+		if (target.Combat.Action == ActionBlock || blockingChannel) && inFront &&
+			IsPhysicalDamage(atk.DamageType) {
 			blocked = true
+			wideBlock = blockingChannel
 		}
 	}
 	// Backstab critical (DamageFormula.is_backstab): an impact or blocked hit
@@ -934,8 +947,16 @@ func (w *World) applyHitCore(attacker, target *Entity, atk *AttackDef, tick uint
 	}
 	mitigation, staminaPerDamage := 0.0, 0.0
 	if blocked {
-		mitigation = weapon.BlockMitigation
-		staminaPerDamage = weapon.BlockStaminaPerDamage
+		if opts.wallBlock {
+			mitigation = 1.0
+			staminaPerDamage = CombatAbilityBlockStaminaPerDamage
+		} else if weapon != nil {
+			mitigation = weapon.BlockMitigation
+			staminaPerDamage = weapon.BlockStaminaPerDamage
+			if wideBlock {
+				staminaPerDamage = CombatAbilityBlockStaminaPerDamage
+			}
+		}
 	}
 	armor := ArmorClassOf(atk.DamageType, target.Stats.PhysicalArmor, target.Stats.ElementalArmor)
 	armorRef := CombatArmorReference

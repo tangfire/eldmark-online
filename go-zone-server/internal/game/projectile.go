@@ -55,6 +55,7 @@ type ProjectileCounters struct {
 	Evicted        int
 	WorldHits      int
 	GateHits       int
+	WallBlocks     int
 	CharacterHits  int
 	Invulnerable   int
 	Harmless       int
@@ -617,7 +618,7 @@ func (w *World) ClearProjectiles() {
 
 type projectileTouch struct {
 	fraction float64
-	kind     int // 0 world, 2 character
+	kind     int // 0 world, 1 shield wall, 2 character
 	entity   *Entity
 }
 
@@ -683,6 +684,35 @@ func (w *World) flyProjectile(p *Projectile, tick uint32) (uint8, bool) {
 			viewTick = tick - uint32(rewind)
 		}
 		radius := p.Def.RadiusM
+		// Shield wall boxes of hostile holders: only arrows arriving head-on
+		// (against the holder's facing) are stopped; the wall covers the front.
+		for _, tid := range w.order {
+			holder := w.entities[tid]
+			if holder == nil || holder.Dead || holder.Combat == nil || tid == p.OwnerID {
+				continue
+			}
+			if !CanDamage(p.OwnerRealm, holder.Side) || !holder.Combat.IsBlockingChannel(tick) {
+				continue
+			}
+			ab := holder.Combat.Ability
+			if ab == nil || ab.WallHalfExtents == (Vec3{}) {
+				continue
+			}
+			yaw := holder.Char.Yaw
+			forward := Vec3{X: -math.Sin(yaw), Z: -math.Cos(yaw)}
+			if to.Sub(from).Dot(forward) >= 0 {
+				continue
+			}
+			right := Vec3{X: math.Cos(yaw), Z: -math.Sin(yaw)}
+			back := Vec3{X: -forward.X, Z: -forward.Z}
+			center := holder.Char.Pos.Add(forward.Scale(ab.WallForwardM)).Add(Vec3{0, ab.WallHalfExtents.Y, 0})
+			f := segmentOBBCenterFraction(from, to, center,
+				[3]Vec3{right, {Y: 1}, back},
+				ab.WallHalfExtents.Add(Vec3{radius, radius, radius}))
+			if f >= 0 {
+				touches = append(touches, projectileTouch{fraction: f, kind: 1, entity: holder})
+			}
+		}
 		for _, tid := range w.order {
 			target := w.entities[tid]
 			if target == nil || tid == p.OwnerID || target.Dead || p.Ignored[tid] {
@@ -729,6 +759,25 @@ func (w *World) flyProjectile(p *Projectile, tick uint32) (uint8, bool) {
 			if w.projectileGateHit(p, point, tick) {
 				w.projectileCounters.GateHits++
 			}
+			return DespawnImpact, true
+		}
+		if touch.kind == 1 {
+			holder := touch.entity
+			if holder == nil || w.entities[holder.NetID] == nil || holder.Dead {
+				continue
+			}
+			w.projectileCounters.WallBlocks++
+			holderPos, holderYaw := w.stateAt(holder.NetID, viewTick)
+			impactVel := p.VelocityAt(float64(flown) + touch.fraction)
+			horiz := Vec3{X: impactVel.X, Z: impactVel.Z}
+			sourcePos := holderPos
+			if hl := math.Hypot(horiz.X, horiz.Z); hl > 1e-6 {
+				sourcePos = holderPos.Sub(Vec3{X: horiz.X / hl, Z: horiz.Z / hl})
+			}
+			w.applyHitCore(w.projectileOwnerEntity(p), holder, p.Attack, tick, sourcePos, holderPos, holderYaw, hitOptions{
+				projectile: true, charge: p.ChargeTicks, damageScale: p.DamageScale,
+				noParry: true, forceCritical: true, critical: false, wallBlock: true,
+			})
 			return DespawnImpact, true
 		}
 		target := touch.entity

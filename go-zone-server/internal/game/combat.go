@@ -490,10 +490,16 @@ func (c *CombatState) ActiveAbilityHitAt(tick uint32) *AttackDef {
 }
 
 // HyperArmorAt is Combatant.frozen.hyper_armor: the character is in the
-// active window of an attack with hyper armor (it ignores stagger/knockback).
+// active window of an attack or ability hit with hyper armor (it ignores
+// stagger/knockback).
 func (c *CombatState) HyperArmorAt(tick uint32) bool {
-	atk := c.ActiveAttackAt(tick)
-	return atk != nil && atk.HyperArmor
+	if atk := c.ActiveAttackAt(tick); atk != nil && atk.HyperArmor {
+		return true
+	}
+	if atk := c.ActiveAbilityHitAt(tick); atk != nil && atk.HyperArmor {
+		return true
+	}
+	return false
 }
 
 // ActionByteAt is the wire action byte of docs/abilities.md section 5.5:
