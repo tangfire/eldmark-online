@@ -1,6 +1,7 @@
 package game
 
 import (
+	"math"
 	"testing"
 
 	"github.com/tangfire/tickfire/protocol"
@@ -46,7 +47,8 @@ func TestSectorHeightWindow(t *testing.T) {
 
 func spawnPair(w *World) (attacker, target *Entity) {
 	attacker = w.SpawnPlayer("attacker", 1, Vec3{0, 0, 0}, 0, 1)
-	target = w.SpawnPlayer("target", 2, Vec3{0, 0, -2}, 0, 1)
+	// Target faces the attacker (+Z): a frontal hit, not a backstab crit.
+	target = w.SpawnPlayer("target", 2, Vec3{0, 0, -2}, math.Pi, 1)
 	w.DrainEvents()
 	return
 }
@@ -224,7 +226,8 @@ func TestRewindUsesHistoricalPosition(t *testing.T) {
 	attacker.TypicalLead = 0
 	attacker.RTTTicks = 30 // allows the full 24-tick rewind budget
 
-	run := Input{MoveY: 127}
+	// Backpedal while facing the attacker: moves away, stays frontal.
+	run := Input{MoveY: -127, Yaw: quantizeYaw(math.Pi)}
 	for tick := uint32(1); tick <= 100; tick++ {
 		if tick >= 80 {
 			run.Tick = tick
@@ -311,7 +314,7 @@ func TestRewindBeyondSlackRejects(t *testing.T) {
 func TestDummyIsImmortalAndHeals(t *testing.T) {
 	w := NewWorld(DefaultArena())
 	attacker := w.SpawnPlayer("p", 1, Vec3{}, 0, 1)
-	dummy := w.SpawnDummy(Vec3{0, 0, -2}, 0, 1)
+	dummy := w.SpawnDummy(Vec3{0, 0, -2}, math.Pi, 1)
 	w.DrainEvents()
 
 	// Three light-1 hits (90 each) leave the dummy at 300-270=30, alive.

@@ -5,6 +5,7 @@
 package e2e
 
 import (
+	"math"
 	"net"
 	"sync"
 	"testing"
@@ -101,7 +102,7 @@ func startZoneWorldSetup(t *testing.T, zoneID string, cfg *netsim.Config, maxSes
 	} else {
 		world = game.NewWorld(game.VadoCourtyard())
 	}
-	world.SpawnDummy(game.VadoDummyPos(), 0, 0)
+	world.SpawnDummy(game.VadoDummyPos(), math.Pi /* faces the -Z spawn side */, 0)
 	if setup != nil {
 		setup(world)
 	}

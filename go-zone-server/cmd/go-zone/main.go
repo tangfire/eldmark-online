@@ -120,7 +120,7 @@ func main() {
 	world.InstanceID = fmt.Sprintf("%s#%d", *zoneID, time.Now().UnixMilli())
 	world.InputDebug = *debugInputs
 	if *dummy {
-		world.SpawnDummy(game.VadoDummyPos(), 0, 0)
+		world.SpawnDummy(game.VadoDummyPos(), math.Pi /* faces the -Z spawn side */, 0)
 	}
 	if *npc {
 		def := game.BanditSwordsman()

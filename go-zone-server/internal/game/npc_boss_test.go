@@ -50,7 +50,7 @@ func TestCaptainAttackSequenceEveryThirdCrush(t *testing.T) {
 	w := NewWorld(DefaultArena())
 	def := bossDef(FordCaptain(), 30)
 	npc := w.SpawnNpc("Ford Captain", def, Vec3{0, 0, 0}, 0, 0)
-	p := w.SpawnPlayer("P", SideVardheim, Vec3{0, 0, -2.5}, 0, 0)
+	p := w.SpawnPlayer("P", SideVardheim, Vec3{0, 0, -2.5}, yawToward(Vec3{0, 0, -2.5}, Vec3{}), 0)
 	p.MaxHealth, p.Health = 1_000_000, 1_000_000
 	w.DrainEvents()
 
@@ -150,12 +150,12 @@ func TestCaptainSweepAndCrushMultiTarget(t *testing.T) {
 			npc.Npc.attacksDone = int(tc.attacksIn)
 			var in []*Entity
 			for i, pos := range tc.targets {
-				e := w.SpawnPlayer("in"+string(rune('A'+i)), SideVardheim, pos, 0, 0)
+				e := w.SpawnPlayer("in"+string(rune('A'+i)), SideVardheim, pos, yawToward(pos, Vec3{}), 0)
 				e.MaxHealth, e.Health = 10_000, 10_000
 				in = append(in, e)
 			}
-			behind := w.SpawnPlayer("Behind", SideVardheim, Vec3{0, 0, 3.0}, 0, 0)
-			far := w.SpawnPlayer("Far", SideVardheim, Vec3{4.2, 0, 0}, 0, 0)
+			behind := w.SpawnPlayer("Behind", SideVardheim, Vec3{0, 0, 3.0}, yawToward(Vec3{0, 0, 3.0}, Vec3{}), 0)
+			far := w.SpawnPlayer("Far", SideVardheim, Vec3{4.2, 0, 0}, yawToward(Vec3{4.2, 0, 0}, Vec3{}), 0)
 			behind.MaxHealth, behind.Health = 10_000, 10_000
 			far.MaxHealth, far.Health = 10_000, 10_000
 			w.DrainEvents()
@@ -194,7 +194,7 @@ func TestCaptainFiltersWallAndCrossFloor(t *testing.T) {
 			start := func(w *World) (*Entity, *Entity) {
 				npc := w.SpawnNpc("Ford Captain", FordCaptain(), Vec3{0, 0, 0}, 0, 0)
 				npc.Side = SideVardheim
-				target := w.SpawnPlayer("T", SideSolmarch, Vec3{0, 0, -2}, 0, 0)
+				target := w.SpawnPlayer("T", SideSolmarch, Vec3{0, 0, -2}, yawToward(Vec3{0, 0, -2}, Vec3{}), 0)
 				target.MaxHealth, target.Health = 10_000, 10_000
 				return npc, target
 			}
@@ -253,7 +253,7 @@ func TestCaptainAttackInterruptedStillCountsAndLeavesArea(t *testing.T) {
 		w := NewWorld(DefaultArena())
 		def := bossDef(FordCaptain(), 400)
 		npc := w.SpawnNpc("Ford Captain", def, Vec3{0, 0, 0}, 0, 0)
-		p := w.SpawnPlayer("P", SideVardheim, Vec3{0, 0, -2.5}, 0, 0)
+		p := w.SpawnPlayer("P", SideVardheim, Vec3{0, 0, -2.5}, yawToward(Vec3{0, 0, -2.5}, Vec3{}), 0)
 		p.MaxHealth, p.Health = 1_000_000, 1_000_000
 		w.DrainEvents()
 		var hits []hitRec
@@ -314,7 +314,7 @@ func TestCaptainAttackInterruptedStillCountsAndLeavesArea(t *testing.T) {
 		def := bossDef(FordCaptain(), 400)
 		npc := w.SpawnNpc("Ford Captain", def, Vec3{0, 0, 0}, 0, 0)
 		npc.Npc.attacksDone = 2 // the first attack is the crush
-		p := w.SpawnPlayer("P", SideVardheim, Vec3{0, 0, -2.5}, 0, 0)
+		p := w.SpawnPlayer("P", SideVardheim, Vec3{0, 0, -2.5}, yawToward(Vec3{0, 0, -2.5}, Vec3{}), 0)
 		p.MaxHealth, p.Health = 1_000_000, 1_000_000
 		w.DrainEvents()
 		var heavyAt uint32
@@ -350,7 +350,7 @@ func TestCaptainAttackInterruptedStillCountsAndLeavesArea(t *testing.T) {
 		def := bossDef(FordCaptain(), 400)
 		npc := w.SpawnNpc("Ford Captain", def, Vec3{0, 0, 0}, 0, 0)
 		npc.Npc.attacksDone = 2
-		p := w.SpawnPlayer("P", SideVardheim, Vec3{0, 0, -2.5}, 0, 0)
+		p := w.SpawnPlayer("P", SideVardheim, Vec3{0, 0, -2.5}, yawToward(Vec3{0, 0, -2.5}, Vec3{}), 0)
 		p.MaxHealth, p.Health = 1_000_000, 1_000_000
 		killer := w.SpawnPlayer("K", SideSolmarch, Vec3{40, 0, 0}, 0, 0)
 		w.DrainEvents()
@@ -456,7 +456,7 @@ func TestCaptainUnblockableCrushVsBlockAndFaction(t *testing.T) {
 		w2 := NewWorld(DefaultArena())
 		cap2 := w2.SpawnNpc("Garrison Captain", bossDef(GarrisonCaptain(), 30), Vec3{0, 0, 0}, 0, 0)
 		cap2.Side = SideVardheim
-		enemy := w2.SpawnPlayer("Enemy", SideSolmarch, Vec3{0, 0, -2.5}, 0, 0)
+		enemy := w2.SpawnPlayer("Enemy", SideSolmarch, Vec3{0, 0, -2.5}, yawToward(Vec3{0, 0, -2.5}, Vec3{}), 0)
 		enemy.MaxHealth, enemy.Health = 10_000, 10_000
 		w2.DrainEvents()
 		hits := stepUntilHits(t, w2, cap2, 400, 1, nil)
@@ -470,7 +470,7 @@ func TestCaptainUnblockableCrushVsBlockAndFaction(t *testing.T) {
 		def.RespawnTicks = 60
 		cap := w.SpawnNpc("Garrison Captain", def, Vec3{0, 0, 0}, 0, 0)
 		cap.Side = SideVardheim
-		p := w.SpawnPlayer("P", SideSolmarch, Vec3{0, 0, -2.5}, 0, 0)
+		p := w.SpawnPlayer("P", SideSolmarch, Vec3{0, 0, -2.5}, yawToward(Vec3{0, 0, -2.5}, Vec3{}), 0)
 		p.MaxHealth, p.Health = 1_000_000, 1_000_000
 		killer := w.SpawnPlayer("K", SideSolmarch, Vec3{40, 0, 0}, 0, 0)
 		w.DrainEvents()

@@ -124,6 +124,32 @@ type Entity struct {
 	// DamageFrom is the upstream Combatant ledger (damage received per
 	// attacker); NPC target scoring reads it.
 	DamageFrom map[uint16]uint32
+	// Stats is the authoritative combat snapshot (M6-4 §D/E): armor by class,
+	// per-type resistances (permille), outgoing damage scale and level.
+	Stats CombatStats
+}
+
+// CombatStats is a body's combat attributes. Defaults are the rules
+// reference armor (393 physical / 347 elemental) and scale 1.0, which keep
+// the pre-M6-4 damage numbers unchanged until real equipment arrives.
+type CombatStats struct {
+	PhysicalArmor  int
+	ElementalArmor int
+	Resistances    [6]int // permille by damage type (0..5)
+	DamageScale    float64
+	Level          int
+	Version        int64
+}
+
+// DefaultCombatStats returns the neutral reference stats.
+func DefaultCombatStats() CombatStats {
+	return CombatStats{
+		PhysicalArmor:  CombatArmorReference,
+		ElementalArmor: CombatArmorReferenceElemental,
+		Resistances:    [6]int{},
+		DamageScale:    1.0,
+		Level:          1,
+	}
 }
 
 type histEntry struct {
@@ -378,6 +404,7 @@ func (w *World) SpawnPlayer(name string, side int, pos Vec3, yaw float64, spawnT
 		Side:   side,
 		Char:   CharState{Pos: pos, Yaw: yaw, Grounded: pos.Y <= 0},
 		Combat: NewCombatState(),
+		Stats:  DefaultCombatStats(),
 		Health: 100, MaxHealth: 100,
 		SpawnPos: pos, SpawnYaw: yaw,
 		LastRealInputTick: int64(spawnTick),
@@ -406,6 +433,7 @@ func (w *World) spawnNpcInternal(name string, def NpcDefinition, pos Vec3, yaw f
 		Side:   side,
 		Char:   CharState{Pos: pos, Yaw: yaw, Grounded: true},
 		Combat: NewCombatState(),
+		Stats:  DefaultCombatStats(),
 		Health: def.MaxHealth, MaxHealth: def.MaxHealth,
 		SpawnPos: pos, SpawnYaw: yaw,
 	}
@@ -501,6 +529,7 @@ func (w *World) SpawnDummy(pos Vec3, yaw float64, spawnTick uint32) *Entity {
 		NetID: id, Type: EntityDummy, Name: "training_dummy", SpawnTick: spawnTick,
 		Char:   CharState{Pos: pos, Yaw: yaw, Grounded: true},
 		Combat: NewCombatState(),
+		Stats:  DefaultCombatStats(),
 		Health: 300, MaxHealth: 300,
 		SpawnPos: pos, SpawnYaw: yaw,
 	}
@@ -828,18 +857,35 @@ func (w *World) applyHitAt(attacker, target *Entity, atk *AttackDef, tick uint32
 			blocked = true
 		}
 	}
-	// slice: the backstab critical (DamageFormula.is_backstab) is ported in
-	// IsBackstab/ComputeDamageFormula and covered by tests, but the slice
-	// does not apply it to live hits yet: M6-3C §B keeps the existing player
-	// weapon balance (light hit 90 unchanged).
-	critical := false
+	// Backstab critical (DamageFormula.is_backstab): an impact or blocked hit
+	// from behind the victim's facing (more than backstab_angle_deg from its
+	// body yaw) multiplies by crit_multiplier (M6-4 §D).
+	critical := IsBackstab(attackerPos, targetPos, targetYaw, CombatBackstabAngleDeg)
 	mitigation, staminaPerDamage := 0.0, 0.0
 	if blocked {
 		mitigation = weapon.BlockMitigation
 		staminaPerDamage = weapon.BlockStaminaPerDamage
 	}
-	result := ComputeDamageFormula(atk.BaseDamage, charge, atk.ChargeMinTicks, atk.ChargeMaxTicks,
-		atk.ChargeDamageScale, critical, blocked, mitigation, staminaPerDamage, target.Combat.Stamina)
+	armor := ArmorClassOf(atk.DamageType, target.Stats.PhysicalArmor, target.Stats.ElementalArmor)
+	armorRef := CombatArmorReference
+	if IsElementalDamage(atk.DamageType) {
+		armorRef = CombatArmorReferenceElemental
+	}
+	resistance := 0
+	if int(atk.DamageType) < len(target.Stats.Resistances) {
+		resistance = target.Stats.Resistances[atk.DamageType]
+	}
+	damageScale := attacker.Stats.DamageScale
+	if damageScale <= 0 {
+		damageScale = 1.0
+	}
+	result := ComputeDamageFull(DamageInput{
+		BaseDamage: atk.BaseDamage, ChargeTicks: charge, ChargeMinTicks: atk.ChargeMinTicks,
+		ChargeMaxTicks: atk.ChargeMaxTicks, ChargeDamageScale: atk.ChargeDamageScale,
+		Critical: critical, Blocked: blocked, BlockMitigation: mitigation,
+		BlockStaminaPerDamage: staminaPerDamage, DefenderStamina: target.Combat.Stamina,
+		Armor: armor, ArmorRef: armorRef, Resistance: resistance, DamageScale: damageScale,
+	})
 	w.hitsResolved.Add(1)
 	target.LastDamagedTick = tick
 

@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -28,7 +29,7 @@ func startFortressZone(t *testing.T) *zoneFixture {
 	}
 	metrics := zone.NewMetrics()
 	world := game.NewWorld(game.VadoCourtyard())
-	world.SpawnDummy(game.VadoDummyPos(), 0, 0)
+	world.SpawnDummy(game.VadoDummyPos(), math.Pi /* faces the -Z spawn side */, 0)
 	def := game.VadoFortDefinition()
 	def.GateHealth = 100   // ~3 sword hits through the structure multiplier
 	def.CaptureSeconds = 3 // P = 2160: one attacker finishes in 3 s

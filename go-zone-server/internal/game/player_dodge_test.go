@@ -234,7 +234,7 @@ func TestDodgeIFramesAgainstHitsAndAttackStaysAlive(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			w := NewWorld(DefaultArena())
 			atk := w.SpawnPlayer("A", SideVardheim, Vec3{0, 0, 0}, 0, 0)
-			def := w.SpawnPlayer("D", SideSolmarch, Vec3{0, 0, -2}, 0, 0)
+			def := w.SpawnPlayer("D", SideSolmarch, Vec3{0, 0, -2}, math.Pi, 0)
 			def.MaxHealth, def.Health = 10_000, 10_000
 			const tick = uint32(100)
 			swingingEntity(atk, light, tick)
@@ -270,7 +270,7 @@ func TestDodgeIFramesAgainstHitsAndAttackStaysAlive(t *testing.T) {
 	// ticks 8..22). Tick 22 is invulnerable; tick 23 is vulnerable.
 	w := NewWorld(DefaultArena())
 	atk := w.SpawnPlayer("A", SideVardheim, Vec3{0, 0, 0}, 0, 0)
-	def := w.SpawnPlayer("D", SideSolmarch, Vec3{0, 0, -2}, 0, 0)
+	def := w.SpawnPlayer("D", SideSolmarch, Vec3{0, 0, -2}, math.Pi, 0)
 	def.MaxHealth, def.Health = 10_000, 10_000
 	w.DrainEvents()
 	var hitTick uint32

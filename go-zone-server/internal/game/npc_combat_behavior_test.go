@@ -63,7 +63,7 @@ func TestNpcLightAttackThroughStep(t *testing.T) {
 	w := NewWorld(DefaultArena())
 	def := forcedNpcDef(HollowGuard(), "light", 600)
 	npc := w.SpawnNpc("Hollow Guard", def, Vec3{0, 0, 0}, 0, 0)
-	player := w.SpawnPlayer("P1", SideVardheim, Vec3{0, 0, -2}, 0, 0)
+	player := w.SpawnPlayer("P1", SideVardheim, Vec3{0, 0, -2}, math.Pi, 0)
 	w.DrainEvents()
 
 	var hits []hitRec
@@ -168,7 +168,7 @@ func TestNpcHeavyChargeReleaseDamageAndStamina(t *testing.T) {
 	w := NewWorld(DefaultArena())
 	def := forcedNpcDef(BanditSwordsman(), "heavy", 600)
 	npc := w.SpawnNpc("Bandit", def, Vec3{0, 0, 0}, 0, 0)
-	player := w.SpawnPlayer("P1", SideVardheim, Vec3{0, 0, -2}, 0, 0)
+	player := w.SpawnPlayer("P1", SideVardheim, Vec3{0, 0, -2}, math.Pi, 0)
 	w.DrainEvents()
 
 	heavy := attackNpcGuardBash
@@ -250,7 +250,7 @@ func TestPlayerHeavyChargeScalingAndEarlyRelease(t *testing.T) {
 	// with ChargeTicks = charge_max and the 1.7 scale of sword_heavy.
 	w := NewWorld(DefaultArena())
 	attacker := w.SpawnPlayer("A", SideVardheim, Vec3{0, 0, 0}, 0, 0)
-	dummy := w.SpawnDummy(Vec3{0, 0, -2}, 0, 0)
+	dummy := w.SpawnDummy(Vec3{0, 0, -2}, math.Pi, 0)
 	w.DrainEvents()
 	heavy := attackSwordHeavy
 	var hits []hitRec
@@ -292,7 +292,7 @@ func TestPlayerHeavyChargeScalingAndEarlyRelease(t *testing.T) {
 	// minimum charge (factor 1.0 -> 180).
 	w2 := NewWorld(DefaultArena())
 	a2 := w2.SpawnPlayer("A", SideVardheim, Vec3{0, 0, 0}, 0, 0)
-	d2 := w2.SpawnDummy(Vec3{0, 0, -2}, 0, 0)
+	d2 := w2.SpawnDummy(Vec3{0, 0, -2}, math.Pi, 0)
 	w2.DrainEvents()
 	var hits2 []hitRec
 	var launched uint32
@@ -371,16 +371,26 @@ func TestBlockDirectionMitigationAndGuardBreak(t *testing.T) {
 		}
 	})
 	t.Run("behind and side are not blocked", func(t *testing.T) {
-		for _, off := range []Vec3{{0, 0, -1.5}, {1.5, 0, 0}, {-1.5, 0, 0}} {
+		// The defender faces +Z (toward the origin): the -Z offset puts the
+		// attacker behind it, which is both unblocked and a backstab crit.
+		for _, tc := range []struct {
+			off   Vec3
+			dmg   int
+			flags uint8
+		}{
+			{Vec3{0, 0, -1.5}, 135, HitFlagCritical},
+			{Vec3{1.5, 0, 0}, 90, 0},
+			{Vec3{-1.5, 0, 0}, 90, 0},
+		} {
 			w, atk, npc := setup(HollowGuard(), nil, tick)
-			attPos := npc.Char.Pos.Add(off)
+			attPos := npc.Char.Pos.Add(tc.off)
 			w.applyHitAt(atk, npc, light, tick, attPos, npc.Char.Pos, npc.Char.Yaw)
 			evs := w.DrainEvents()
-			if npc.Health != 300-90 || npc.Combat.Stamina != 1000 {
-				t.Fatalf("off %v: health=%d stamina=%d, want 210 / 1000", off, npc.Health, npc.Combat.Stamina)
+			if npc.Health != 300-tc.dmg || npc.Combat.Stamina != 1000 {
+				t.Fatalf("off %v: health=%d stamina=%d, want %d / 1000", tc.off, npc.Health, npc.Combat.Stamina, 300-tc.dmg)
 			}
-			if len(evs) != 1 || evs[0].Amount != 90 || evs[0].HitFlags&HitFlagBlocked != 0 {
-				t.Fatalf("off %v: hit event = %+v, want unblocked 90", off, evs)
+			if len(evs) != 1 || evs[0].Amount != uint16(tc.dmg) || evs[0].HitFlags != tc.flags {
+				t.Fatalf("off %v: hit event = %+v, want unblocked %d flags=%d", tc.off, evs, tc.dmg, tc.flags)
 			}
 		}
 	})
@@ -534,15 +544,17 @@ func TestPlayerBlockParryAndGuardBreakAgainstNpcAttack(t *testing.T) {
 			t.Fatalf("player control: action=%v until=%d", player.Combat.Action, player.Combat.CCUntilTick)
 		}
 	})
-	t.Run("hit from behind is not blocked", func(t *testing.T) {
+	t.Run("hit from behind is not blocked and backstabs", func(t *testing.T) {
 		w, player, atk := newPair()
+		player.MaxHealth, player.Health = 10_000, 10_000
 		const t0 = uint32(50)
 		player.Combat.Step(Input{Tick: t0, Buttons: btnBlock}, true, t0, 0)
 		behind := Vec3{0, 0, 1.5}
 		w.applyHitAt(atk, player, slash, t0+20, behind, player.Char.Pos, player.Char.Yaw)
 		evs := w.DrainEvents()
-		if player.Health != 15 || player.Combat.Stamina != 1000 || len(evs) != 1 || evs[0].HitFlags != 0 {
-			t.Fatalf("back hit: health=%d stamina=%d event=%+v", player.Health, player.Combat.Stamina, evs)
+		// 85 slash * 1.5 backstab crit = 127.5 -> 128, outside the block cone.
+		if player.Health != 10_000-128 || player.Combat.Stamina != 1000 || len(evs) != 1 || evs[0].HitFlags != HitFlagCritical {
+			t.Fatalf("back hit: health=%d stamina=%d event=%+v, want -128 CRITICAL", player.Health, player.Combat.Stamina, evs)
 		}
 	})
 }
@@ -555,8 +567,8 @@ func TestHitWindowBoundariesAndMultiTarget(t *testing.T) {
 	}
 	w := NewWorld(DefaultArena())
 	attacker := w.SpawnPlayer("A", SideVardheim, Vec3{0, 0, 0}, 0, 0)
-	b := w.SpawnDummy(Vec3{0, 0, -2}, 0, 0)
-	c := w.SpawnDummy(Vec3{5, 0, 0}, 0, 0) // out of range, moved in later
+	b := w.SpawnDummy(Vec3{0, 0, -2}, math.Pi, 0)
+	c := w.SpawnDummy(Vec3{5, 0, 0}, math.Pi, 0) // out of range, moved in later
 	w.DrainEvents()
 
 	const start = uint32(1)
@@ -606,7 +618,7 @@ func TestHitWindowBoundariesAndMultiTarget(t *testing.T) {
 	}
 	// One tick after the active window: a fresh target moved into the sector
 	// on that tick is not hit (the window is over).
-	d := w.SpawnDummy(Vec3{0, 0, -2}, 0, lastActive)
+	d := w.SpawnDummy(Vec3{0, 0, -2}, math.Pi, lastActive)
 	w.DrainEvents()
 	step(lastActive+1, false)
 	for _, h := range hits {
@@ -622,7 +634,7 @@ func TestHitWindowBoundariesAndMultiTarget(t *testing.T) {
 	// there (inclusive end of the active window).
 	w2 := NewWorld(DefaultArena())
 	a2 := w2.SpawnPlayer("A", SideVardheim, Vec3{0, 0, 0}, 0, 0)
-	late := w2.SpawnDummy(Vec3{5, 0, 0}, 0, 0)
+	late := w2.SpawnDummy(Vec3{5, 0, 0}, math.Pi, 0)
 	w2.DrainEvents()
 	var lateHit uint32
 	for tick := uint32(1); tick <= 40; tick++ {
@@ -682,7 +694,7 @@ func TestMeleeOcclusionWallAndCrossFloor(t *testing.T) {
 	t.Run("wall blocks the hit", func(t *testing.T) {
 		w := NewWorld(Arena{FloorY: 0, Geometry: wallGeometry(Vec3{0, 2, -1}, Vec3{2, 2, 0.2})})
 		atk := w.SpawnPlayer("A", SideVardheim, Vec3{0, 0, 0}, 0, 0)
-		target := w.SpawnPlayer("T", SideSolmarch, Vec3{0, 0, -2}, 0, 0)
+		target := w.SpawnPlayer("T", SideSolmarch, Vec3{0, 0, -2}, math.Pi, 0)
 		swingingEntity(atk, light, tick)
 		w.DrainEvents()
 		w.resolveHits(tick)
@@ -696,7 +708,7 @@ func TestMeleeOcclusionWallAndCrossFloor(t *testing.T) {
 	t.Run("no wall lands the same hit", func(t *testing.T) {
 		w := NewWorld(DefaultArena())
 		atk := w.SpawnPlayer("A", SideVardheim, Vec3{0, 0, 0}, 0, 0)
-		target := w.SpawnPlayer("T", SideSolmarch, Vec3{0, 0, -2}, 0, 0)
+		target := w.SpawnPlayer("T", SideSolmarch, Vec3{0, 0, -2}, math.Pi, 0)
 		swingingEntity(atk, light, tick)
 		w.DrainEvents()
 		w.resolveHits(tick)
@@ -707,7 +719,7 @@ func TestMeleeOcclusionWallAndCrossFloor(t *testing.T) {
 	t.Run("cross-floor target is out of the height window", func(t *testing.T) {
 		w := NewWorld(DefaultArena())
 		atk := w.SpawnPlayer("A", SideVardheim, Vec3{0, 0, 0}, 0, 0)
-		target := w.SpawnPlayer("T", SideSolmarch, Vec3{0, 3.35, -2}, 0, 0)
+		target := w.SpawnPlayer("T", SideSolmarch, Vec3{0, 3.35, -2}, math.Pi, 0)
 		swingingEntity(atk, light, tick)
 		w.DrainEvents()
 		w.resolveHits(tick)
@@ -722,7 +734,7 @@ func TestMeleeOcclusionWallAndCrossFloor(t *testing.T) {
 		}{{2.95, true}, {3.1, false}} {
 			w := NewWorld(DefaultArena())
 			atk := w.SpawnPlayer("A", SideVardheim, Vec3{0, 0, 0}, 0, 0)
-			target := w.SpawnPlayer("T", SideSolmarch, Vec3{0, 0, -tc.dist}, 0, 0)
+			target := w.SpawnPlayer("T", SideSolmarch, Vec3{0, 0, -tc.dist}, math.Pi, 0)
 			swingingEntity(atk, light, tick)
 			w.DrainEvents()
 			w.resolveHits(tick)
@@ -968,7 +980,7 @@ func TestNpcDeathAndLeashCancelAttack(t *testing.T) {
 		w := NewWorld(DefaultArena())
 		def := forcedNpcDef(HollowGuard(), "light", 30)
 		npc := w.SpawnNpc("Hollow Guard", def, Vec3{0, 0, 0}, 0, 0)
-		player := w.SpawnPlayer("P", SideVardheim, Vec3{0, 0, -2}, 0, 0)
+		player := w.SpawnPlayer("P", SideVardheim, Vec3{0, 0, -2}, math.Pi, 0)
 		w.DrainEvents()
 		// Step until the first attack lands.
 		var firstHit uint32

@@ -59,6 +59,7 @@ const (
 	CombatGuardBreakStunTicks    = 60 // guard_break_stun_s 1.0 s
 	CombatBackstabAngleDeg       = 120.0
 	CombatCritMultiplier         = 1.5
+	CombatArmorBase              = 1000
 )
 
 // AttackDef is one AttackDefinition (data/combat/*/*.tres), converted to
@@ -1544,21 +1545,87 @@ func ChargeFactor(chargeTicks, chargeMin, chargeMax int, chargeDamageScale float
 	return 1.0 + (chargeDamageScale-1.0)*progress
 }
 
-// ComputeDamageFormula ports DamageFormula.compute for the slice's stat
-// defaults (no armor, no resistance, no status modifiers): charge factor,
-// critical multiplier, block mitigation and block stamina/guard break.
-func ComputeDamageFormula(baseDamage, chargeTicks, chargeMin, chargeMax int,
-	chargeDamageScale float64, critical, blocked bool, blockMitigation, blockStaminaPerDamage float64,
-	defenderStamina int) DamageResult {
-	var res DamageResult
-	res.Critical = critical
-	gross := float64(baseDamage) * ChargeFactor(chargeTicks, chargeMin, chargeMax, chargeDamageScale)
-	if critical {
-		gross *= CombatCritMultiplier
+// DamageInput is the full DamageFormula.compute argument set (M6-4 §D):
+// charge, critical (backstab), block mitigation/stamina, armor class/ref,
+// resistance permille and status modifiers (damage_scale, mitigation_penalty).
+type DamageInput struct {
+	BaseDamage            int
+	ChargeTicks           int
+	ChargeMinTicks        int
+	ChargeMaxTicks        int
+	ChargeDamageScale     float64
+	Critical              bool
+	Blocked               bool
+	BlockMitigation       float64
+	BlockStaminaPerDamage float64
+	DefenderStamina       int
+	Armor                 int
+	CritMultiplier        float64 // 0 = CombatCritMultiplier
+	DamageScale           float64 // 0 = 1.0
+	MitigationPenalty     float64
+	ArmorRef              int
+	Resistance            int // permille
+}
+
+// ArmorScale mirrors DamageFormula.armor_scale: (1000+ref)/(1000+armor).
+func ArmorScale(armor, armorRef int) float64 {
+	if armor < 0 {
+		armor = 0
 	}
+	if armorRef < 0 {
+		armorRef = 0
+	}
+	return float64(CombatArmorBase+armorRef) / float64(CombatArmorBase+armor)
+}
+
+// ResistanceFactor mirrors DamageFormula.resistance_factor: 1 - clamp(r,0,1000)/1000.
+func ResistanceFactor(resistance int) float64 {
+	if resistance < 0 {
+		resistance = 0
+	}
+	if resistance > 1000 {
+		resistance = 1000
+	}
+	return 1.0 - float64(resistance)/1000.0
+}
+
+// IsElementalDamage reports whether the elemental armor mitigates the type
+// (fire 3, frost 4, light 5).
+func IsElementalDamage(damageType uint8) bool { return damageType >= 3 && damageType <= 5 }
+
+// ArmorClassOf mirrors DamageFormula.armor_class_of.
+func ArmorClassOf(damageType uint8, physicalArmor, elementalArmor int) int {
+	if IsElementalDamage(damageType) {
+		return elementalArmor
+	}
+	return physicalArmor
+}
+
+// ComputeDamageFull ports DamageFormula.compute exactly (golden vectors in
+// testdata/damage_formula_vectors.json).
+func ComputeDamageFull(in DamageInput) DamageResult {
+	var res DamageResult
+	res.Critical = in.Critical
+	critMul := in.CritMultiplier
+	if critMul == 0 {
+		critMul = CombatCritMultiplier
+	}
+	damageScale := in.DamageScale
+	if damageScale < 0 {
+		damageScale = 0
+	}
+	gross := float64(in.BaseDamage) * ChargeFactor(in.ChargeTicks, in.ChargeMinTicks, in.ChargeMaxTicks, in.ChargeDamageScale)
+	if in.Critical {
+		gross *= critMul
+	}
+	gross *= damageScale
 	absorbed := 0.0
-	if blocked {
-		mitigation := blockMitigation
+	if in.Blocked {
+		penalty := in.MitigationPenalty
+		if penalty < 0 {
+			penalty = 0
+		}
+		mitigation := in.BlockMitigation - penalty
 		if mitigation < 0 {
 			mitigation = 0
 		}
@@ -1566,8 +1633,8 @@ func ComputeDamageFormula(baseDamage, chargeTicks, chargeMin, chargeMax int,
 			mitigation = 1
 		}
 		mitigated := gross * mitigation
-		needed := int(math.Round(mitigated * blockStaminaPerDamage))
-		available := defenderStamina
+		needed := int(math.Round(mitigated * in.BlockStaminaPerDamage))
+		available := in.DefenderStamina
 		if available < 0 {
 			available = 0
 		}
@@ -1575,8 +1642,6 @@ func ComputeDamageFormula(baseDamage, chargeTicks, chargeMin, chargeMax int,
 			absorbed = mitigated
 			res.StaminaCost = needed
 		} else {
-			// needed > available >= 0: the guard holds the proportional part
-			// and breaks.
 			if needed > 0 {
 				absorbed = mitigated * float64(available) / float64(needed)
 			}
@@ -1587,12 +1652,30 @@ func ComputeDamageFormula(baseDamage, chargeTicks, chargeMin, chargeMax int,
 	}
 	remaining := gross - absorbed
 	if remaining > 0.001 {
-		res.Damage = int(math.Round(remaining))
+		scaled := remaining * ArmorScale(in.Armor, in.ArmorRef)
+		if in.Resistance != 0 {
+			scaled *= ResistanceFactor(in.Resistance)
+		}
+		res.Damage = int(math.Round(scaled))
 		if res.Damage < 1 {
 			res.Damage = 1
 		}
 	}
 	return res
+}
+
+// ComputeDamageFormula ports DamageFormula.compute with the default
+// multiplier/scale/armor-free arguments (existing call sites).
+func ComputeDamageFormula(baseDamage, chargeTicks, chargeMin, chargeMax int,
+	chargeDamageScale float64, critical, blocked bool, blockMitigation, blockStaminaPerDamage float64,
+	defenderStamina int) DamageResult {
+	return ComputeDamageFull(DamageInput{
+		BaseDamage: baseDamage, ChargeTicks: chargeTicks, ChargeMinTicks: chargeMin,
+		ChargeMaxTicks: chargeMax, ChargeDamageScale: chargeDamageScale,
+		Critical: critical, Blocked: blocked, BlockMitigation: blockMitigation,
+		BlockStaminaPerDamage: blockStaminaPerDamage, DefenderStamina: defenderStamina,
+		DamageScale: 1.0,
+	})
 }
 
 // IsBackstab ports DamageFormula.is_backstab: the attacker is behind the
