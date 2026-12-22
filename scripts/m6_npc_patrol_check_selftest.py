@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Self-test for m6_npc_patrol_check.py (M6-3B §3).
+"""Self-test for m6_npc_patrol_check.py (M6-3B §3, extended M6-3B.1 §B).
 
 Runs the checker against:
   * the M6-3A original evidence (negative case: the north guard teleports
@@ -7,20 +7,17 @@ Runs the checker against:
     report and nine times in each graphical report — the checker must fail
     and name the jumps, even though both clients saw the same wrong
     trajectory);
-  * a synthetic good run (must PASS);
-  * synthetic counterexamples, each of which must FAIL:
-      - pass_by_without_chase (guard walks past the hold point, no COMBAT);
-      - only_two_route_points (route never reaches the third point);
-      - sudden_reset (jump in all three sources, same wrong trajectory);
-      - fixed_posts_only (patrol guards missing);
-      - missing_route_map (no route_of in the live report);
-      - wrong_walkway_heights (route points on the yard height);
-      - missing_observer_b (one graphical report missing).
+  * a synthetic good run (must PASS): run_meta, live report, two distinct
+    graphical reports with their device/character identities, final
+    metrics scrape with the same instance and counters, exit codes, ready
+    markers, complete tail;
+  * synthetic counterexamples, each of which must FAIL with a specific
+    message (chase, route, continuity, identity, metrics, tail, exit).
 
 Usage: python scripts/m6_npc_patrol_check.py --selftest <m6-3a-run-dir>
 """
+import copy
 import json
-import math
 import os
 import shutil
 import sys
@@ -36,6 +33,17 @@ POST_N = (12.0, 10.25, -12.0)
 PNG_1X1 = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
            b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01"
            b"\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82")
+
+FIX_RUN_ID = "fixture-run-1"
+FIX_ZONE = "vado_gris"
+FIX_BUILD = "fixture-build"
+FIX_INSTANCE = "vado_gris#fixture-1"
+
+OBSERVERS = {
+    "live": {"role": "npc_observe_live", "device_id": "protocol-live-observer", "display_name": "PatrolWatcher"},
+    "observer_a": {"role": "npc_observe", "device_id": "m63a-ana-1", "display_name": "PatrolAna"},
+    "observer_b": {"role": "npc_observe", "device_id": "m63a-bruno-1", "display_name": "PatrolBruno"},
+}
 
 
 def _lerp(a, b, f):
@@ -55,7 +63,6 @@ def _walk(legs, step=2):
             f = 0.0 if t1 == t0 else (t - t0) / float(t1 - t0)
             p = _lerp(a, b, f)
             out.append((int(t), round(p[0], 3), round(p[1], 3), round(p[2], 3)))
-    # dedupe by tick
     seen, ded = set(), []
     for s in out:
         if s[0] in seen:
@@ -67,9 +74,6 @@ def _walk(legs, step=2):
 
 
 def _south_legs():
-    # post → P0 (600t) → rest → P0→P1 (700t) → rest → P1→P2 (800t) → rest →
-    # P2→P1 (700t) → rest → P1→P0 (600t) → rest → hold at P0 (chase) →
-    # RETURN to post (100t) → rest at post → PATROL to P0 (300t) → ...
     return [
         (0, 600, POST_S, SOUTH[0]),
         (600, 700, SOUTH[0], SOUTH[0]),
@@ -81,7 +85,7 @@ def _south_legs():
         (3100, 3200, SOUTH[1], SOUTH[1]),
         (3200, 3800, SOUTH[1], SOUTH[0]),
         (3800, 4200, SOUTH[0], SOUTH[0]),   # hold at P0 (chase window)
-        (4200, 4300, SOUTH[0], POST_S),     # RETURN home (7.07 m in 100 t = 4.2 m/s)
+        (4200, 4300, SOUTH[0], POST_S),     # RETURN home
         (4300, 4600, POST_S, POST_S),       # rest at post
         (4600, 5200, POST_S, SOUTH[0]),     # resumed patrol
         (5200, 5300, SOUTH[0], SOUTH[0]),
@@ -143,9 +147,34 @@ def _guard_arr(samples):
     return [[s[0], s[1], s[2], s[3]] for s in samples]
 
 
+def _metrics_text(overrides=None, meta_overrides=None, drop=()):
+    meta = {"zone_id": FIX_ZONE, "run_id": FIX_RUN_ID, "instance_id": FIX_INSTANCE, "version": FIX_BUILD}
+    if meta_overrides:
+        meta.update(meta_overrides)
+    vals = {
+        "game_zone_info": 1,
+        "game_nav_searches": 50, "game_nav_failures": 0, "game_nav_replans": 9,
+        "game_nav_teleports": 0, "game_patrol_stuck": 0,
+        "game_nav_search_us_total": 12345, "game_nav_search_us_max": 900,
+        "game_nav_search_zero_samples": 0,
+        "game_nav_tiles_built": 11, "game_nav_cells_built": 651, "game_nav_edge_checks": 2680,
+        "game_tick_samples": 4600, "game_tick_zero_samples": 0, "game_tick_mean_us": 42.5,
+        "game_tick_p50_us": 40.0, "game_tick_p95_us": 66.0, "game_tick_p99_us": 90.0,
+        "game_tick_max_us": 250.0,
+    }
+    if overrides:
+        vals.update(overrides)
+    out = ["# %s %s" % (k, v) for k, v in meta.items()]
+    for k, v in vals.items():
+        if k in drop:
+            continue
+        out.append("%s %s" % (k, v))
+    return "\n".join(out) + "\n"
+
+
 def build_fixture(root, mutate=None):
     """Writes a synthetic run directory. mutate(fx) may edit the in-memory
-    fixture dict {live, a, b, states, findings, ...} before writing."""
+    fixture dict before writing."""
     fx = {
         "own_net": 100,
         "states": [
@@ -169,12 +198,27 @@ def build_fixture(root, mutate=None):
         "no_route_map": False,
         "live_range": (0, 5000),
         "ab_range": (2000, 7600),
+        "snap_a": (0, 7600),
+        "snap_b": (2000, 7600),
+        "live_identity": {"run_id": FIX_RUN_ID, "zone": FIX_ZONE, "instance_id": FIX_INSTANCE,
+                          "build_version": FIX_BUILD},
+        "report_a_override": {},
+        "report_b_override": {},
+        "ready_a": True,
+        "ready_b": True,
+        "exit_codes": {"live_observer": "0", "observer_a": "0", "observer_b": "0"},
+        "metrics": {},
+        "metrics_meta": {},
+        "metrics_drop": (),
+        "metrics_missing": False,
+        "run_meta_missing": False,
     }
     if mutate is not None:
         mutate(fx)
 
     live_guards, a_guards, b_guards = {}, [], []
     live_s, ab_s = fx["live_range"], fx["ab_range"]
+    sa, sb = fx["snap_a"], fx["snap_b"]
     specs = [
         (3, "Hollow Guard", [(0, 7600, (-14.0, 10.2, -14.0), (-14.0, 10.2, -14.0))]),
         (4, "Hollow Guard", [(0, 7600, (-14.0, 10.2, 14.0), (-14.0, 10.2, 14.0))]),
@@ -186,8 +230,8 @@ def build_fixture(root, mutate=None):
         if gid in fx["drop_guards"]:
             continue
         ls = _samples_for(legs, live_s[0], live_s[1], step=2, offset=0)
-        as_ = _samples_for(legs, ab_s[0], ab_s[1], step=2, offset=1)  # odd ticks: neighbour vs live
-        bs = _samples_for(legs, ab_s[0], ab_s[1], step=2, offset=0)   # even ticks: exact vs live
+        as_ = _samples_for(legs, max(ab_s[0], sa[0]), min(ab_s[1], sa[1]), step=2, offset=1)
+        bs = _samples_for(legs, max(ab_s[0], sb[0]), min(ab_s[1], sb[1]), step=2, offset=0)
         live_guards[str(gid)] = {"net_id": gid, "name": name, "samples": _guard_dict(ls)}
         a_guards.append({"net_id": gid, "name": name, "samples": _guard_arr(as_)})
         b_guards.append({"net_id": gid, "name": name, "samples": _guard_arr(bs)})
@@ -210,7 +254,13 @@ def build_fixture(root, mutate=None):
     }
     findings.update(fx["findings_extra"])
     live = {
-        "observer": "PatrolWatcher", "zone": "vado_gris", "own_net": fx["own_net"],
+        "observer": "PatrolWatcher", "role": "npc_observe_live",
+        "device_id": "protocol-live-observer", "display_name": "PatrolWatcher",
+        "character": "PatrolWatcher",
+        "run_id": fx["live_identity"]["run_id"], "zone": fx["live_identity"]["zone"],
+        "instance_id": fx["live_identity"]["instance_id"],
+        "build_version": fx["live_identity"]["build_version"],
+        "own_net": fx["own_net"],
         "guards": live_guards,
         "own_samples": _guard_dict(own),
         "phases": [{"name": "patrol_inside_keep", "start_tick": 0, "end_tick": 3700},
@@ -230,19 +280,50 @@ def build_fixture(root, mutate=None):
         live["route_of"] = fx["route_of"]
     os.makedirs(os.path.join(root, "observer_a"), exist_ok=True)
     os.makedirs(os.path.join(root, "observer_b"), exist_ok=True)
+    os.makedirs(os.path.join(root, "exit"), exist_ok=True)
     with open(os.path.join(root, "live-observer.json"), "w", encoding="utf-8") as fh:
         json.dump(live, fh)
-    for tag, guards in (("observer_a", a_guards), ("observer_b", b_guards)):
+    for tag, guards, override, ready in (
+            ("observer_a", a_guards, fx["report_a_override"], fx["ready_a"]),
+            ("observer_b", b_guards, fx["report_b_override"], fx["ready_b"])):
         if tag in fx.get("drop_observers", []):
             continue
-        rep = {"probe": "npc_observe", "ok": True, "spot_ok": True, "errors": [],
-               "guards": guards, "fps_avg": 29.7, "fps_min": 25.0}
+        ident = OBSERVERS[tag]
+        rep = {
+            "probe": "npc_observe", "role": ident["role"], "ok": True,
+            "errors": [],
+            "device_id": ident["device_id"], "display_name": ident["display_name"],
+            "character": ident["display_name"],
+            "run_id": FIX_RUN_ID, "build_version": FIX_BUILD, "zone": FIX_ZONE,
+            "spot": [2.0, 1.0] if tag == "observer_a" else [-6.0, -12.0],
+            "spot_ok": True,
+            "snap_samples": 2800, "fps_avg": 29.7, "fps_min": 25.0,
+            "guards": guards,
+        }
+        rep.update(override)
         with open(os.path.join(root, tag, "report.json"), "w", encoding="utf-8") as fh:
             json.dump(rep, fh)
         for i in range(3):
             with open(os.path.join(root, tag, "%02d_guard.png" % (i + 1)), "wb") as fh:
                 fh.write(PNG_1X1)
+        if ready:
+            with open(os.path.join(root, tag, "ready"), "w", encoding="utf-8") as fh:
+                fh.write("ready")
+    if not fx["run_meta_missing"]:
+        with open(os.path.join(root, "run_meta.json"), "w", encoding="utf-8") as fh:
+            json.dump({"run_id": FIX_RUN_ID, "zone": FIX_ZONE, "build_version": FIX_BUILD,
+                       "observers": OBSERVERS}, fh)
+    if not fx["metrics_missing"]:
+        with open(os.path.join(root, "metrics.txt"), "w", encoding="utf-8") as fh:
+            fh.write(_metrics_text(fx["metrics"] or None, fx["metrics_meta"] or None, fx["metrics_drop"]))
+    for name, val in fx["exit_codes"].items():
+        if val is None:
+            continue
+        with open(os.path.join(root, "exit", name + ".txt"), "w", encoding="utf-8") as fh:
+            fh.write(str(val))
 
+
+# --- counterexample mutations ---------------------------------------------------
 
 def _mut_no_chase(fx):
     fx["states"] = [s for s in fx["states"] if not (s["net_id"] == 6 and s["state"] in (2, 3, 4))]
@@ -251,7 +332,6 @@ def _mut_no_chase(fx):
 
 
 def _mut_two_points(fx):
-    # the south guard never reaches P2: clamp the legs to P1 and back
     fx["south"] = [
         (0, 600, POST_S, SOUTH[0]), (600, 700, SOUTH[0], SOUTH[0]),
         (700, 1400, SOUTH[0], SOUTH[1]), (1400, 1500, SOUTH[1], SOUTH[1]),
@@ -264,8 +344,6 @@ def _mut_two_points(fx):
         (6100, 6900, SOUTH[1], SOUTH[1]), (6900, 7000, SOUTH[1], SOUTH[1]),
         (7000, 7600, SOUTH[1], SOUTH[1]),
     ]
-
-
 
 
 def _mut_fixed_only(fx):
@@ -284,6 +362,94 @@ def _mut_missing_b(fx):
     fx["drop_observers"] = ["observer_b"]
 
 
+def _mut_missing_metrics(fx):
+    fx["metrics_missing"] = True
+
+
+def _mut_metrics_teleports(fx):
+    fx["metrics"] = {"game_nav_teleports": 1}
+
+
+def _mut_metrics_missing_counter(fx):
+    fx["metrics_drop"] = ("game_nav_teleports",)
+
+
+def _mut_metrics_wrong_instance(fx):
+    fx["metrics_meta"] = {"instance_id": "vado_gris#other-process"}
+
+
+def _mut_metrics_wrong_run(fx):
+    fx["metrics_meta"] = {"run_id": "old-run-99"}
+
+
+def _mut_metrics_zero_search_time(fx):
+    fx["metrics"] = {"game_nav_search_us_total": 0}
+
+
+def _mut_metrics_below_mid(fx):
+    fx["metrics"] = {"game_nav_searches": 10}
+
+
+def _mut_duplicate_observer(fx):
+    # observer_b's report is replaced by observer_a's report in the writer
+    fx["report_b_override"] = {
+        "device_id": OBSERVERS["observer_a"]["device_id"],
+        "display_name": OBSERVERS["observer_a"]["display_name"],
+        "character": OBSERVERS["observer_a"]["display_name"],
+        "spot": [2.0, 1.0],
+    }
+
+
+def _mut_wrong_run_observer(fx):
+    fx["report_b_override"] = {"run_id": "old-run-99"}
+
+
+def _mut_abnormal_exit(fx):
+    fx["exit_codes"]["observer_a"] = "1"
+
+
+def _mut_missing_exit(fx):
+    fx["exit_codes"]["observer_b"] = None
+
+
+def _mut_missing_ready(fx):
+    fx["ready_b"] = False
+
+
+def _mut_tail_jump(fx):
+    # a 6 m teleport of guard 6 in observer_a AFTER the live observer ended
+    base = _south_legs()
+    shifted = []
+    for (tick, x, y, z) in _samples_for(base, fx["snap_a"][0], fx["snap_a"][1], step=2, offset=1):
+        if tick >= 6200:
+            x += 6.0
+        shifted.append((tick, x, y, z))
+    fx["_a_guard_override"] = {"6": _guard_arr(shifted)}
+
+
+def _mut_late_observer(fx):
+    fx["snap_b"] = (3900, 7600)
+
+
+def _mut_wrong_spot(fx):
+    fx["report_a_override"] = {"spot": [0.0, 0.0]}
+
+
+def _mut_wrong_live_run(fx):
+    fx["live_identity"]["run_id"] = "old-run-99"
+
+
+def _mut_missing_meta(fx):
+    fx["run_meta_missing"] = True
+
+
+def _mut_wrong_device(fx):
+    fx["report_a_override"] = {"device_id": "m63a-bruno-1", "display_name": "PatrolBruno"}
+
+
+def _mut_live_abnormal_exit(fx):
+    fx["exit_codes"]["live_observer"] = "2"
+
 
 def run(m6a_run_dir):
     results = []
@@ -297,7 +463,7 @@ def run(m6a_run_dir):
         print("%s %-28s expected=%s got=%s%s" % (
             "PASS" if good else "FAIL", name, "PASS" if expect_ok else "FAIL",
             "PASS" if ok else "FAIL",
-            "" if not fails else " | first failure: " + fails[0][:140]))
+            "" if not fails else " | first failure: " + fails[0][:150]))
 
     # 1. M6-3A original evidence as the negative case (never modified)
     if m6a_run_dir and os.path.isdir(m6a_run_dir):
@@ -332,15 +498,34 @@ def run(m6a_run_dir):
         ("fixed_posts_only", _mut_fixed_only, "no guard bound to it"),
         ("missing_route_map", _mut_no_route_map, "no route_of map"),
         ("wrong_walkway_heights", _mut_wrong_heights, "is not covered by any bound guard"),
-        ("missing_observer_b", _mut_missing_b, "missing report.json"),
+        ("missing_observer_b", _mut_missing_b, "observer_b: missing report.json"),
+        ("missing_final_metrics", _mut_missing_metrics, "missing metrics.txt"),
+        ("final_metrics_teleports", _mut_metrics_teleports, "final metrics game_nav_teleports = 1"),
+        ("metrics_missing_counter", _mut_metrics_missing_counter, "missing required counters"),
+        ("metrics_wrong_instance", _mut_metrics_wrong_instance, "not the same process"),
+        ("metrics_wrong_run", _mut_metrics_wrong_run, "scrape from another run"),
+        ("metrics_zero_search_time", _mut_metrics_zero_search_time, "zero search time is not zero cost"),
+        ("metrics_below_midrun", _mut_metrics_below_mid, "below the mid-run value"),
+        ("duplicate_observer_report", _mut_duplicate_observer, "observer_b: device_id"),
+        ("stale_observer_run_id", _mut_wrong_run_observer, "observer_b: report run_id"),
+        ("observer_wrong_device", _mut_wrong_device, "observer_a: device_id"),
+        ("abnormal_observer_exit", _mut_abnormal_exit, "observer_a: process exit code 1"),
+        ("abnormal_live_exit", _mut_live_abnormal_exit, "live observer process exit code 2"),
+        ("missing_exit_code", _mut_missing_exit, "missing exit code file exit/observer_b.txt"),
+        ("missing_ready_marker", _mut_missing_ready, "observer_b: missing ready marker"),
+        ("tail_teleport_after_live", _mut_tail_jump, "observer_a guard 6: 1 movement anomalies"),
+        ("observer_joins_after_chase", _mut_late_observer, "after the chase hold tick"),
+        ("observer_wrong_spot", _mut_wrong_spot, "not one of the safe spots"),
+        ("live_report_other_run", _mut_wrong_live_run, "live report run_id"),
+        ("missing_run_meta", _mut_missing_meta, "missing run_meta.json"),
     ]
     for name, mut, needle in cases:
         d = tempfile.mkdtemp(prefix="m6b_" + name + "_")
         try:
             if name == "sudden_reset_all_sources":
-                # rebuild with the jump applied to every source
-                fx = {"jump": True}
                 build_fixture_jump(d)
+            elif name == "tail_teleport_after_live":
+                _build_fixture_tail_jump(d)
             else:
                 build_fixture(d, mut)
             ok, lines, fails = chk.check(d)
@@ -354,30 +539,50 @@ def run(m6a_run_dir):
     return 0 if passed == total else 1
 
 
+def _rewrite_guards(root, tag, updater):
+    rel = "live-observer.json" if tag == "live" else os.path.join(tag, "report.json")
+    path = os.path.join(root, rel)
+    with open(path, encoding="utf-8") as fh:
+        rep = json.load(fh)
+    updater(rep)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(rep, fh)
+
+
 def build_fixture_jump(root):
     """Good fixture with guard 5 jumping from the ramp side (5.6,10.25,-12) to
     its post (12,10.25,-12) at tick 4200 in ALL sources (same wrong
     trajectory in the live protocol report and both graphical clients)."""
     build_fixture(root, None)
-    for name, path in (("live", os.path.join(root, "live-observer.json")),
-                       ("a", os.path.join(root, "observer_a", "report.json")),
-                       ("b", os.path.join(root, "observer_b", "report.json"))):
-        with open(path, encoding="utf-8") as fh:
-            rep = json.load(fh)
-        guards = rep["guards"]
-        items = guards.items() if isinstance(guards, dict) else [(g["net_id"], g) for g in guards]
-        for k, g in items:
-            if int(k) != 5:
-                continue
-            for s in g["samples"]:
-                t = s["tick"] if isinstance(s, dict) else s[0]
-                if t >= 4200:
-                    if isinstance(s, dict):
-                        s["x"], s["y"], s["z"] = 12.0, 10.25, -12.0
-                    else:
-                        s[1], s[2], s[3] = 12.0, 10.25, -12.0
-        with open(path, "w", encoding="utf-8") as fh:
-            json.dump(rep, fh)
+    for tag in ("live", "observer_a", "observer_b"):
+        def upd(rep):
+            guards = rep["guards"]
+            items = guards.items() if isinstance(guards, dict) else [(str(g["net_id"]), g) for g in guards]
+            for k, g in items:
+                if int(k) != 5:
+                    continue
+                for s in g["samples"]:
+                    t = s["tick"] if isinstance(s, dict) else s[0]
+                    if t >= 4200:
+                        if isinstance(s, dict):
+                            s["x"], s["y"], s["z"] = 12.0, 10.25, -12.0
+                        else:
+                            s[1], s[2], s[3] = 12.0, 10.25, -12.0
+        _rewrite_guards(root, tag, upd)
+
+
+def _build_fixture_tail_jump(root):
+    """Good fixture whose observer_a guard 6 teleports 6 m at tick 6200,
+    after the protocol observer exited (live range ends at 5000)."""
+    build_fixture(root, None)
+
+    def upd(rep):
+        for g in rep["guards"]:
+            if int(g["net_id"]) == 6:
+                for s in g["samples"]:
+                    if int(s[0]) >= 6200:
+                        s[1] = float(s[1]) + 6.0
+    _rewrite_guards(root, "observer_a", upd)
 
 
 if __name__ == "__main__":

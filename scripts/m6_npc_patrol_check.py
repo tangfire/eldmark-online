@@ -1,37 +1,57 @@
 #!/usr/bin/env python3
-"""M6-3B cross-check of the NPC patrol live run (also runs on M6-3A data as
+"""M6-3B.1 cross-check of the NPC patrol live run (also runs on M6-3A data as
 a negative case).
 
-Validates, for a run directory with live-observer.json (real protocol
-client) and observer_a/report.json + observer_b/report.json (two normal
-graphical clients):
+Validates, for a run directory produced by scripts/m6_npc_patrol_e2e.sh:
+  run_meta.json      the run identity: run_id, zone, build_version and the
+                     expected live / observer_a / observer_b identities;
+  live-observer.json real protocol client report (trajectories, server NPC
+                     state log, server counters, zone instance identity);
+  metrics.txt        the FINAL /metrics scrape after every observer exited;
+  exit/*.txt         each process's own exit code and the ready markers;
+  observer_a/report.json, observer_b/report.json  two NORMAL graphical
+                     clients (their own device id / character / run).
 
+Checks:
+  0. identity: run_meta present; the live report, both observer reports and
+     the final metrics carry this run_id, zone, build and the SAME zone
+     process instance id; both observers are distinct real clients at the
+     expected device/character; each process exited 0 and wrote its ready
+     marker;
   1. per-entity movement continuity over the FULL record of every source:
-     adjacent samples (tick gap <= 6) may not move further than the
-     maximum walk/run speed allows; jumps explained by a guard lifecycle
-     event (death/respawn/spawn/despawn within +/-3 ticks) are classified
+     adjacent samples (tick gap <= 6) may not move further than the maximum
+     walk/run speed allows; jumps explained by a guard lifecycle event
+     (death/respawn/spawn/despawn within +/-3 ticks) are classified
      separately, everything else is an anomaly (teleports are never
-     excused);
-  2. route coverage per patrolling guard: bound to its scene route, all
-     three route points on the expected surface heights, the bounce order
-     (0,1,2,1 or 2,1,0,1), at least one reversal, then back to the post and
-     resumed; fixed posts stay within 1.5 m of their post;
+     excused), including the second half and the tail after the protocol
+     observer exited;
+  2. route coverage per bound guard: all three route points on the expected
+     surface heights, the bounce order (0,1,2,1 or 2,1,0,1), at least one
+     reversal, ramp-band samples (the guard actually walked the ramp between
+     the yard and the walkway), then back to the post and resumed; fixed
+     posts stay within 1.5 m of their post;
   3. chase from the server's NPC state machine (/debug/npcs): the SAME
      guard entered COMBAT with target_id == the observer's net id, then
      RETURN, then REST at its post, then PATROL; the trajectory agrees
      (approached the observer within 4 m while chasing, walked back within
      3 m of its post, left again > 4 m);
-  4. cross-client agreement: same guard net ids, exact-tick matches,
-     +/-2 neighbour matches and linear interpolation over continuous short
-     intervals (<= 2 ticks, never across a jump) reported separately;
-  5. the observers' tail after the protocol observer exited: continuity
-     and continued patrol activity;
-  6. server counters: zero forced resets, zero patrol stuck; navigation
-     searches > 0 and no failures.
+  4. server counters: the live report's mid-run counters AND the final
+     metrics scrape (same process, monotonic): zero forced resets, zero
+     patrol stuck, zero navigation failures, real searches with non-zero
+     measured search time, valid high-resolution tick samples;
+  5. cross-client agreement: exact-tick matches, +/-2 neighbour matches and
+     linear interpolation over continuous short intervals (<= 2 ticks,
+     never across a jump) reported separately;
+  6. the observers' complete tail after the protocol observer exited:
+     they were in the zone before the chase, their records cover the whole
+     tail without gaps, continuity holds in the tail and the patrolling
+     guards keep moving.
 
 A client or the whole harness seeing the same wrong trajectory (e.g. the
-M6-3A north-guard teleport) fails: continuity is checked per entity per
-source before any cross-client agreement is considered.
+M6-3A north-guard teleport), a copied observer report, a stale report, a
+non-zero exit, a missing final scrape or a final counter showing a reset
+fails: continuity is checked per entity per source before any cross-client
+agreement is considered.
 """
 import bisect
 import json
@@ -57,16 +77,67 @@ ROUTES = {
 ROUTE_HEIGHTS = [10.2, 13.55, 13.55]
 ROUTE_ARRIVE = 1.6
 ROUTE_HEIGHT_TOL = 0.6
+# Ramp band (between the yard ~10.2 and the walkway 13.55): a guard walking
+# between the two floors crosses it; a teleport does not.
+RAMP_BAND = (10.8, 13.3)
 POST_ARRIVE = 3.0
 FIXED_POST_DRIFT = 1.5
 STATE_REST, STATE_PATROL, STATE_ALERT, STATE_COMBAT, STATE_RETURN = 0, 1, 2, 3, 4
 # protocol.Event* values (tickfire/protocol): SPAWN, DEATH, RESPAWN, DESPAWN
 KIND_SPAWN, KIND_DEATH, KIND_RESPAWN, KIND_DESPAWN = 1, 2, 3, 4
 
+# Safe observation spots of the graphical probe (npc_observe_probe.gd):
+# inside the keep room, or outside the north guard's leash.
+SAFE_SPOTS = [(2.0, 1.0), (-6.0, -12.0)]
+SAFE_SPOT_TOL = 0.6
+
+# Final /metrics counters required by the strict cross-check.
+REQUIRED_METRICS = [
+    "game_zone_info",
+    "game_nav_searches", "game_nav_failures", "game_nav_replans",
+    "game_nav_teleports", "game_patrol_stuck",
+    "game_nav_search_us_total", "game_nav_search_us_max",
+    "game_nav_search_zero_samples",
+    "game_nav_tiles_built", "game_nav_cells_built", "game_nav_edge_checks",
+    "game_tick_samples", "game_tick_zero_samples", "game_tick_mean_us",
+    "game_tick_p50_us", "game_tick_p95_us", "game_tick_p99_us", "game_tick_max_us",
+]
+METRICS_META = ["zone_id", "run_id", "instance_id", "version"]
+
+TAIL_MIN_TICKS = 600
+TAIL_MAX_GAP = 30
+TAIL_MAX_START_DELAY = 30
+
 
 def _read_json(path):
     with open(path, encoding="utf-8-sig") as fh:
         return json.load(fh)
+
+
+def _read_metrics(path):
+    """Parses the Prometheus text scrape: '# key value' meta lines and
+    'name value' counters (floats kept as float, integers as int)."""
+    meta, metrics = {}, {}
+    with open(path, encoding="utf-8-sig") as fh:
+        for raw in fh:
+            line = raw.strip()
+            if not line:
+                continue
+            if line.startswith("#"):
+                parts = line[1:].strip().split(None, 1)
+                if len(parts) == 2:
+                    meta[parts[0]] = parts[1].strip()
+                continue
+            parts = line.split()
+            if len(parts) < 2:
+                continue
+            name, val = parts[0], parts[1]
+            try:
+                f = float(val)
+            except ValueError:
+                continue
+            metrics[name] = int(f) if f.is_integer() else f
+    return meta, metrics
 
 
 def _samples_of(rep):
@@ -230,6 +301,24 @@ def check(res_dir):
     def fail(msg):
         fails.append(msg)
 
+    # --- 0. run identity and final metrics ---------------------------------------
+    meta_path = os.path.join(res_dir, "run_meta.json")
+    meta = {}
+    if not os.path.isfile(meta_path):
+        fail("missing run_meta.json (run identity: run_id, zone, build, observers)")
+    else:
+        try:
+            meta = _read_json(meta_path)
+        except Exception as exc:  # noqa: BLE001
+            fail("run_meta.json unreadable: %s" % exc)
+        for key in ("run_id", "zone", "build_version", "observers"):
+            if not meta.get(key):
+                fail("run_meta.json missing %r" % key)
+    run_id = str(meta.get("run_id", ""))
+    meta_zone = str(meta.get("zone", ""))
+    build_version = str(meta.get("build_version", ""))
+    exp_obs = meta.get("observers") or {}
+
     live_path = os.path.join(res_dir, "live-observer.json")
     if not os.path.isfile(live_path):
         fail("missing live-observer.json")
@@ -240,6 +329,83 @@ def check(res_dir):
     live_ids = sorted(live_s.keys())
     say("live observer: guards=%d ids=%s" % (len(live_ids), live_ids))
     say("live findings: %s" % f)
+
+    live_inst = str(live.get("instance_id", ""))
+    if not run_id:
+        pass  # already reported via run_meta
+    elif str(live.get("run_id", "")) != run_id:
+        fail("live report run_id = %r, want %r (stale/other batch)" % (live.get("run_id"), run_id))
+    if meta_zone and str(live.get("zone", "")) != meta_zone:
+        fail("live report zone = %r, want %r" % (live.get("zone"), meta_zone))
+    if build_version and str(live.get("build_version", "")) != build_version:
+        fail("live report build_version = %r, want %r" % (live.get("build_version"), build_version))
+    if not live_inst:
+        fail("live report has no zone instance_id (cannot bind the run to the zone process)")
+    live_ident = exp_obs.get("live") or {}
+    for key in ("role", "device_id", "display_name"):
+        if live_ident.get(key) and str(live.get(key, "")) != str(live_ident[key]):
+            fail("live report %s = %r, want %r" % (key, live.get(key), live_ident[key]))
+
+    metrics_path = os.path.join(res_dir, "metrics.txt")
+    mm, mv = {}, {}
+    if not os.path.isfile(metrics_path):
+        fail("missing metrics.txt (final /metrics scrape after the observers exited)")
+    else:
+        try:
+            mm, mv = _read_metrics(metrics_path)
+        except Exception as exc:  # noqa: BLE001
+            fail("metrics.txt unreadable: %s" % exc)
+        missing = [k for k in REQUIRED_METRICS if k not in mv]
+        if missing:
+            fail("metrics.txt missing required counters: %s" % ", ".join(missing))
+        for k in METRICS_META:
+            if not mm.get(k):
+                fail("metrics.txt missing identity meta %r" % k)
+        if meta_zone and mm.get("zone_id") and mm["zone_id"] != meta_zone:
+            fail("metrics zone_id = %r, want %r" % (mm.get("zone_id"), meta_zone))
+        if run_id and mm.get("run_id") and mm["run_id"] != run_id:
+            fail("metrics run_id = %r, want %r (scrape from another run)" % (mm.get("run_id"), run_id))
+        if build_version and mm.get("version") and mm["version"] != build_version:
+            fail("metrics version = %r, want %r" % (mm.get("version"), build_version))
+        if live_inst and mm.get("instance_id") != live_inst:
+            fail("metrics instance_id = %r != live zone instance_id %r (not the same process)" % (
+                mm.get("instance_id"), live_inst))
+        if not missing:
+            if int(mv["game_nav_teleports"]) != 0:
+                fail("final metrics game_nav_teleports = %d, want 0" % int(mv["game_nav_teleports"]))
+            if int(mv["game_patrol_stuck"]) != 0:
+                fail("final metrics game_patrol_stuck = %d, want 0" % int(mv["game_patrol_stuck"]))
+            if int(mv["game_nav_failures"]) != 0:
+                fail("final metrics game_nav_failures = %d, want 0" % int(mv["game_nav_failures"]))
+            if int(mv["game_nav_searches"]) <= 0:
+                fail("final metrics game_nav_searches = %d, want > 0 (real searches)" % int(mv["game_nav_searches"]))
+            if int(mv["game_nav_search_us_total"]) <= 0:
+                fail("final metrics game_nav_search_us_total = %d with searches=%d (timer/export bug: "
+                     "zero search time is not zero cost)" % (
+                         int(mv["game_nav_search_us_total"]), int(mv["game_nav_searches"])))
+            if int(mv["game_nav_search_zero_samples"]) != 0:
+                fail("final metrics game_nav_search_zero_samples = %d, want 0 (high-resolution timer)" % (
+                    int(mv["game_nav_search_zero_samples"])))
+            if int(mv["game_tick_samples"]) <= 0:
+                fail("final metrics game_tick_samples = %d, want > 0 (valid high-resolution tick samples)" % (
+                    int(mv["game_tick_samples"])))
+            if int(mv["game_tick_zero_samples"]) != 0:
+                fail("final metrics game_tick_zero_samples = %d, want 0 (high-resolution clock)" % (
+                    int(mv["game_tick_zero_samples"])))
+            if float(mv["game_tick_mean_us"]) <= 0:
+                fail("final metrics game_tick_mean_us = %s, want > 0" % mv["game_tick_mean_us"])
+            say("final metrics: searches=%s failures=%s replans=%s teleports=%s patrol_stuck=%s "
+                "search_us_total=%s search_us_max=%s search_zero=%s tiles_built=%s tick_samples=%s "
+                "tick_zero=%s tick_mean_us=%s tick_p95_us=%s tick_p99_us=%s tick_max_us=%s" % (
+                    mv.get("game_nav_searches"), mv.get("game_nav_failures"), mv.get("game_nav_replans"),
+                    mv.get("game_nav_teleports"), mv.get("game_patrol_stuck"),
+                    mv.get("game_nav_search_us_total"), mv.get("game_nav_search_us_max"),
+                    mv.get("game_nav_search_zero_samples"), mv.get("game_nav_tiles_built"),
+                    mv.get("game_tick_samples"), mv.get("game_tick_zero_samples"),
+                    mv.get("game_tick_mean_us"), mv.get("game_tick_p95_us"),
+                    mv.get("game_tick_p99_us"), mv.get("game_tick_max_us")))
+        say("metrics identity: zone=%s run=%s instance=%s version=%s" % (
+            mm.get("zone_id"), mm.get("run_id"), mm.get("instance_id"), mm.get("version")))
 
     # --- 1. continuity over the full record of every source --------------------
     life = {gid: _lifecycle_ticks(live, gid) for gid in live_ids}
@@ -269,34 +435,40 @@ def check(res_dir):
         if not owners:
             fail("route %s has no guard bound to it (route_of=%s)" % (rname, route_of))
             continue
-        ok_any = False
+        ok_all = True
         for gid in owners:
             visits = route_visits(live_s[gid][1], route)
             ok, at = pattern_covered(visits)
             seq = [v["point"] for v in visits]
             say("route %s guard %d: visits=%s" % (rname, gid, seq))
-            if ok:
-                ok_any = True
-                end_tick = visits[at + 3]["tick"]
-                say("route %s guard %d: bounce pattern %s complete at tick %d" % (
-                    rname, gid, [v["point"] for v in visits[at:at + 4]], end_tick))
-                # If the guard goes back to its post after the pattern it must
-                # resume patrol (leave the post again). The chased guard's
-                # return + resume is required separately in the chase section.
-                hp = home.get(gid)
-                if hp is not None:
-                    back_tick = next((t for t, x, y, z in live_s[gid][1] if t > end_tick and
-                                      math.hypot(x - hp[0], z - hp[1]) <= POST_ARRIVE), None)
-                    if back_tick is not None:
-                        left = any(t > back_tick and math.hypot(x - hp[0], z - hp[1]) > 4.0
-                                   for t, x, y, z in live_s[gid][1])
-                        if not left:
-                            fail("route %s guard %d: returned to its post at tick %d but did not resume patrol" % (
-                                rname, gid, back_tick))
-                        else:
-                            say("route %s guard %d: back at post tick %d and resumed patrol" % (rname, gid, back_tick))
-                break
-        if not ok_any:
+            if not ok:
+                ok_all = False
+                continue
+            end_tick = visits[at + 3]["tick"]
+            say("route %s guard %d: bounce pattern %s complete at tick %d" % (
+                rname, gid, [v["point"] for v in visits[at:at + 4]], end_tick))
+            ramp = sum(1 for _, _, y, _ in live_s[gid][1] if RAMP_BAND[0] < y < RAMP_BAND[1])
+            if ramp == 0:
+                fail("route %s guard %d: no ramp-band samples (10.8 < y < 13.3): "
+                     "the guard did not walk between the yard and the walkway" % (rname, gid))
+            else:
+                say("route %s guard %d: %d ramp-band samples (walked the ramp)" % (rname, gid, ramp))
+            # If the guard goes back to its post after the pattern it must
+            # resume patrol (leave the post again). The chased guard's
+            # return + resume is required separately in the chase section.
+            hp = home.get(gid)
+            if hp is not None:
+                back_tick = next((t for t, x, y, z in live_s[gid][1] if t > end_tick and
+                                  math.hypot(x - hp[0], z - hp[1]) <= POST_ARRIVE), None)
+                if back_tick is not None:
+                    left = any(t > back_tick and math.hypot(x - hp[0], z - hp[1]) > 4.0
+                               for t, x, y, z in live_s[gid][1])
+                    if not left:
+                        fail("route %s guard %d: returned to its post at tick %d but did not resume patrol" % (
+                            rname, gid, back_tick))
+                    else:
+                        say("route %s guard %d: back at post tick %d and resumed patrol" % (rname, gid, back_tick))
+        if not ok_all:
             fail("route %s is not covered by any bound guard (needs points 0,1,2,1 or 2,1,0,1 on the expected heights)"
                  % rname)
     fixed = f.get("fixed_post_drift") or {}
@@ -397,7 +569,7 @@ def check(res_dir):
                 else:
                     say("chase return: guard %d back at post tick %d and left again" % (gid, back))
 
-    # --- 4. server counters ------------------------------------------------------
+    # --- 4. server counters: mid-run (live report) and final metrics -------------
     sc = live.get("server_counters") or {}
     if sc:
         if int(sc.get("teleports", 0)) != 0:
@@ -408,9 +580,20 @@ def check(res_dir):
             fail("server navigation failures = %d, want 0" % int(sc.get("nav_failures", 0)))
         if int(sc.get("nav_searches", 0)) <= 0:
             fail("server navigation searches = %d, want > 0" % int(sc.get("nav_searches", 0)))
-        say("server counters: teleports=%s patrol_stuck=%s nav_searches=%s nav_failures=%s nav_replans=%s" % (
+        say("server counters (mid-run): teleports=%s patrol_stuck=%s nav_searches=%s nav_failures=%s nav_replans=%s" % (
             sc.get("teleports"), sc.get("patrol_stuck"), sc.get("nav_searches"),
             sc.get("nav_failures"), sc.get("nav_replans")))
+        if mv and not [k for k in REQUIRED_METRICS if k not in mv]:
+            for key, metric in (("teleports", "game_nav_teleports"),
+                                ("patrol_stuck", "game_patrol_stuck"),
+                                ("nav_failures", "game_nav_failures"),
+                                ("nav_searches", "game_nav_searches"),
+                                ("nav_replans", "game_nav_replans")):
+                if key in sc and int(sc[key]) > int(mv[metric]):
+                    fail("final metrics %s = %d is below the mid-run value %d (different process or "
+                         "counter reset)" % (metric, int(mv[metric]), int(sc[key])))
+    else:
+        fail("live report has no server_counters (mid-run /debug/npcs counters)")
     for key in ("server_teleports", "server_patrol_stuck", "nav_failures", "jumps"):
         if key in f and int(f.get(key, 0)) != 0:
             fail("live finding %s = %s, want 0" % (key, f.get(key)))
@@ -421,18 +604,64 @@ def check(res_dir):
         if key in f and f.get(key) is not True:
             fail("live finding %s = %r, want true" % (key, f.get(key)))
 
-    # --- 5. graphical observers: continuity, agreement, tail ---------------------
+    # --- 5. graphical observers: identity, exit codes, continuity, tail ----------
     sources = {"live": live_s}
+    hold_tick = int(f.get("hold_tick", 0) or 0)
+    identities = {}
     for tag in ("observer_a", "observer_b"):
         path = os.path.join(res_dir, tag, "report.json")
         if not os.path.isfile(path):
             fail("%s: missing report.json" % tag)
             continue
-        rep = _read_json(path)
+        try:
+            rep = _read_json(path)
+        except Exception as exc:  # noqa: BLE001
+            fail("%s: report.json unreadable: %s" % (tag, exc))
+            continue
         if rep.get("probe") != "npc_observe" or rep.get("ok") is not True:
             fail("%s: probe/ok = %r/%r" % (tag, rep.get("probe"), rep.get("ok")))
+        if rep.get("errors"):
+            fail("%s: probe reported errors: %s" % (tag, rep.get("errors")))
+        exp = exp_obs.get(tag) or {}
+        for key in ("role", "device_id", "display_name"):
+            want = str(exp.get(key, ""))
+            got = str(rep.get(key, ""))
+            if not want:
+                if not got:
+                    fail("%s: report has no %s" % (tag, key))
+            elif got != want:
+                fail("%s: %s = %r, want %r (wrong client / duplicated report)" % (tag, key, got, want))
+        if rep.get("character") is not None and exp.get("display_name"):
+            if str(rep.get("character")) != str(exp["display_name"]):
+                fail("%s: character = %r, want %r" % (tag, rep.get("character"), exp["display_name"]))
+        if run_id and str(rep.get("run_id", "")) != run_id:
+            fail("%s: report run_id = %r, want %r (stale/other batch)" % (tag, rep.get("run_id"), run_id))
+        if meta_zone and str(rep.get("zone", "")) != meta_zone:
+            fail("%s: report zone = %r, want %r" % (tag, rep.get("zone"), meta_zone))
+        if build_version and str(rep.get("build_version", "")) != build_version:
+            fail("%s: report build_version = %r, want %r" % (tag, rep.get("build_version"), build_version))
+        identities[tag] = (str(rep.get("device_id", "")), str(rep.get("display_name", "")))
         if rep.get("spot_ok") is not True:
             fail("%s: did not reach its safe observation spot (%r %r)" % (tag, rep.get("spot"), rep.get("spot_ok")))
+        spot = rep.get("spot")
+        if not (isinstance(spot, (list, tuple)) and len(spot) == 2 and
+                any(math.hypot(float(spot[0]) - sx, float(spot[1]) - sz) <= SAFE_SPOT_TOL for sx, sz in SAFE_SPOTS)):
+            fail("%s: observation spot %r is not one of the safe spots %s" % (tag, spot, SAFE_SPOTS))
+        # process exit code and ready marker
+        rc_path = os.path.join(res_dir, "exit", tag + ".txt")
+        if not os.path.isfile(rc_path):
+            fail("%s: missing exit code file exit/%s.txt" % (tag, tag))
+        else:
+            try:
+                rc = int(open(rc_path, encoding="utf-8-sig").read().strip())
+            except ValueError:
+                fail("%s: exit code file unreadable: %r" % (tag, open(rc_path, encoding="utf-8-sig").read()))
+                rc = None
+            if rc is not None and rc != 0:
+                fail("%s: process exit code %d (abnormal exit)" % (tag, rc))
+        ready_path = os.path.join(res_dir, tag, "ready")
+        if not os.path.isfile(ready_path) or os.path.getsize(ready_path) == 0:
+            fail("%s: missing ready marker %s/ready" % (tag, tag))
         gs = _samples_of(rep)
         sources[tag] = gs
         ids = sorted(gs.keys())
@@ -445,15 +674,29 @@ def check(res_dir):
                     tag, gid, len(an), max(a["step"] for a in an), an[:3]))
             if lc:
                 say("%s guard %d: %d jumps explained by lifecycle events" % (tag, gid, len(lc)))
-        first_t = min(s[0] for _, sm in gs.values() for s in sm) if gs else 0
-        last_t = max(s[0] for _, sm in gs.values() for s in sm) if gs else 0
+        all_t = sorted({s[0] for _, sm in gs.values() for s in sm})
+        first_t = all_t[0] if all_t else 0
+        last_t = all_t[-1] if all_t else 0
         tail = last_t - live_end
         say("%s: tick range %d..%d (live ended at %d, tail %d ticks)" % (tag, first_t, last_t, live_end, tail))
         if last_t < live_end:
             fail("%s: record %d..%d ends before the live record (%d)" % (tag, first_t, last_t, live_end))
-        if tail < 600:
-            fail("%s: tail after the protocol observer exited is only %d ticks (want >= 600)" % (tag, tail))
+        if hold_tick > 0 and first_t > hold_tick:
+            fail("%s: joined at tick %d after the chase hold tick %d (not present for the chase)" % (
+                tag, first_t, hold_tick))
+        # complete tail after the protocol observer exited: starts promptly,
+        # no gap, continuity (checked above) and continued patrol movement.
+        if tail < TAIL_MIN_TICKS:
+            fail("%s: tail after the protocol observer exited is only %d ticks (want >= %d)" % (
+                tag, tail, TAIL_MIN_TICKS))
         else:
+            tail_ticks = [t for t in all_t if t > live_end]
+            if not tail_ticks or tail_ticks[0] - live_end > TAIL_MAX_START_DELAY:
+                fail("%s: tail coverage starts %s ticks after the live observer exited (want <= %d)" % (
+                    tag, (tail_ticks[0] - live_end) if tail_ticks else "?", TAIL_MAX_START_DELAY))
+            gaps = [tail_ticks[i] - tail_ticks[i - 1] for i in range(1, len(tail_ticks))]
+            if gaps and max(gaps) > TAIL_MAX_GAP:
+                fail("%s: tail record has a gap of %d ticks (> %d)" % (tag, max(gaps), TAIL_MAX_GAP))
             for gid in live_ids:
                 if route_of.get(gid) not in ROUTES:
                     continue
@@ -464,6 +707,9 @@ def check(res_dir):
                         tag, gid, span))
                 else:
                     say("%s guard %d: tail path %.1f m over %d samples (still patrolling)" % (tag, gid, span, len(ta)))
+            say("%s: tail %d..%d complete (%d ticks, max gap %s)" % (
+                tag, tail_ticks[0] if tail_ticks else 0, last_t, tail,
+                max(gaps) if gaps else 0))
         shots = [n for n in os.listdir(os.path.join(res_dir, tag)) if n.endswith(".png")]
         valid = 0
         for n in shots:
@@ -477,6 +723,27 @@ def check(res_dir):
             float(rep.get("fps_avg", 0.0)), float(rep.get("fps_min", 0.0))))
         if valid < 3:
             fail("%s: valid PNG screenshots = %d, want >= 3" % (tag, valid))
+        if float(rep.get("snap_samples", 0)) <= 0:
+            fail("%s: snap_samples = %r, want > 0" % (tag, rep.get("snap_samples")))
+        if float(rep.get("fps_avg", 0.0)) <= 0:
+            fail("%s: fps_avg = %r, want > 0" % (tag, rep.get("fps_avg")))
+    if len(identities) == 2:
+        if identities["observer_a"][0] == identities["observer_b"][0] or \
+                identities["observer_a"][1] == identities["observer_b"][1]:
+            fail("observer_a and observer_b are not independent clients: a=%r b=%r" % (
+                identities["observer_a"], identities["observer_b"]))
+    # live observer process exit code
+    live_rc_path = os.path.join(res_dir, "exit", "live_observer.txt")
+    if not os.path.isfile(live_rc_path):
+        fail("missing exit code file exit/live_observer.txt")
+    else:
+        try:
+            live_rc = int(open(live_rc_path, encoding="utf-8-sig").read().strip())
+        except ValueError:
+            fail("exit/live_observer.txt unreadable")
+            live_rc = None
+        if live_rc is not None and live_rc != 0:
+            fail("live observer process exit code %d (abnormal exit)" % live_rc)
 
     # --- 6. cross-source agreement (exact / neighbour / interpolation) -----------
     for a, b in (("live", "observer_a"), ("live", "observer_b"), ("observer_a", "observer_b")):

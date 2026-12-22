@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -70,6 +71,39 @@ func TestPatrolLiveObserver(t *testing.T) {
 	}
 	goPath := os.Getenv("PATROL_LIVE_GO")
 	debugURL := os.Getenv("PATROL_LIVE_DEBUG_URL")
+	runID := os.Getenv("PATROL_LIVE_RUN_ID")
+	statusURL := os.Getenv("PATROL_LIVE_STATUS_URL")
+	if statusURL == "" && debugURL != "" {
+		statusURL = strings.TrimSuffix(debugURL, "/debug/npcs") + "/status"
+	}
+	// zoneStatus is the /status identity record: run id, process instance id
+	// (boot-unique), build version and zone. The cross-check script matches
+	// the final metrics scrape and both graphical observers against it.
+	type zoneStatus struct {
+		ZoneID     string `json:"zone_id"`
+		RunID      string `json:"run_id"`
+		InstanceID string `json:"instance_id"`
+		Version    string `json:"version"`
+		Tick       uint32 `json:"tick"`
+	}
+	statusClient := &http.Client{Timeout: 500 * time.Millisecond}
+	fetchStatus := func() zoneStatus {
+		var st zoneStatus
+		if statusURL == "" {
+			return st
+		}
+		resp, err := statusClient.Get(statusURL)
+		if err != nil {
+			return st
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != 200 {
+			return st
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&st)
+		return st
+	}
+	stStart := fetchStatus()
 	raddr, err := net.ResolveUDPAddr("udp", addr)
 	if err != nil {
 		t.Fatalf("resolve %s: %v", addr, err)
@@ -730,9 +764,36 @@ func TestPatrolLiveObserver(t *testing.T) {
 			chooseCombatAt(i)
 		}
 	}
+	stEnd := fetchStatus()
+	if statusURL != "" {
+		if stStart.InstanceID == "" {
+			t.Errorf("/status %s returned no instance_id (cannot bind the run to the zone process)", statusURL)
+		}
+		if stStart.InstanceID != "" && stEnd.InstanceID != stStart.InstanceID {
+			t.Errorf("zone instance changed during the run: %q -> %q", stStart.InstanceID, stEnd.InstanceID)
+		}
+		if runID != "" && stStart.RunID != runID {
+			t.Errorf("zone run_id = %q, want %q", stStart.RunID, runID)
+		}
+		if stStart.ZoneID != "vado_gris" {
+			t.Errorf("zone status zone_id = %q, want vado_gris", stStart.ZoneID)
+		}
+	}
 	report := map[string]any{
-		"observer":        "PatrolWatcher",
-		"zone":            "vado_gris",
+		"observer":      "PatrolWatcher",
+		"role":          "npc_observe_live",
+		"device_id":     "protocol-live-observer",
+		"display_name":  "PatrolWatcher",
+		"character":     "PatrolWatcher",
+		"run_id":        runID,
+		"zone":          "vado_gris",
+		"instance_id":   stStart.InstanceID,
+		"build_version": stStart.Version,
+		"zone_status": map[string]any{
+			"zone_id": stStart.ZoneID, "run_id": stStart.RunID,
+			"instance_id": stStart.InstanceID, "version": stStart.Version,
+			"tick_start": stStart.Tick, "tick_end": stEnd.Tick,
+		},
 		"own_net":         ownNet,
 		"guards":          traj,
 		"own_samples":     ownSamples,

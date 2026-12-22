@@ -42,9 +42,31 @@ ZONE_PID=""
 OBS_PIDS=()
 STARTED_COMPOSE=0
 STATUS="FAIL"; STATUS_CODE=1
-mkdir -p "$RES/observer_a" "$RES/observer_b" "$RES/bin"
-rm -f "$RES/go-signal" "$RES/observer_a/ready" "$RES/observer_b/ready"
+mkdir -p "$RES/observer_a" "$RES/observer_b" "$RES/bin" "$RES/exit"
+rm -f "$RES/go-signal" "$RES/observer_a/ready" "$RES/observer_b/ready" "$RES/exit/"*.txt
 REPORT="$RES/report.txt"
+BUILD="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
+if [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ]; then BUILD="$BUILD-dirty"; fi
+export M6_RUN_ID="$RUN_ID" M6_BUILD="$BUILD"
+# run_meta.json binds the evidence directory to this run: the cross-check
+# script requires the live report, both graphical reports and the final
+# metrics scrape to carry this run_id, zone, build and zone instance.
+python - "$RES/run_meta.json" "$RUN_ID" "$BUILD" <<'PY'
+import json, sys
+path, run_id, build = sys.argv[1], sys.argv[2], sys.argv[3]
+meta = {
+    "run_id": run_id,
+    "zone": "vado_gris",
+    "build_version": build,
+    "observers": {
+        "live": {"role": "npc_observe_live", "device_id": "protocol-live-observer", "display_name": "PatrolWatcher"},
+        "observer_a": {"role": "npc_observe", "device_id": "m63a-ana-1", "display_name": "PatrolAna"},
+        "observer_b": {"role": "npc_observe", "device_id": "m63a-bruno-1", "display_name": "PatrolBruno"},
+    },
+}
+with open(path, "w", encoding="utf-8") as fh:
+    json.dump(meta, fh, indent=2)
+PY
 note() { echo "$*" | tee -a "$REPORT"; }
 port_busy() { netstat -ano 2>/dev/null | grep -E "TCP[[:space:]].*:$1[[:space:]].*LISTENING|UDP[[:space:]].*:$1[[:space:]]" | grep -q .; }
 winpid_of() { ps -p "$1" 2>/dev/null | awk 'NR==2{print $4}'; }
@@ -97,10 +119,11 @@ PLUGIN_SHA=$(docker exec "${PROJ}-nakama-1" sh -c 'sha256sum /nakama/data/module
 note "OK   nakama healthy (${PROJ}-nakama-1) plugin sha256=${PLUGIN_SHA:-unknown}"
 
 echo "== build + start zone (vado_gris, -fortress active garrison) ==" | tee -a "$REPORT"
-(cd "$ROOT/go-zone-server" && go build -o "$RES/bin/go-zone.exe" ./cmd/go-zone) || { note "FAIL zone build"; exit 1; }
+(cd "$ROOT/go-zone-server" && go build -ldflags "-X main.buildVersion=$BUILD" -o "$RES/bin/go-zone.exe" ./cmd/go-zone) || { note "FAIL zone build"; exit 1; }
 "$RES/bin/go-zone.exe" -addr "127.0.0.1:$Z_PORT" -metrics ":$Z_METRICS" \
   -presence-addr "host.docker.internal:$Z_METRICS" -zone vado_gris \
   -ticket-key "$HARNESS_KEY" -fortress -npc-debug -nakama-addr="$NAKAMA" \
+  -run-id "$RUN_ID" \
   > "$RES/zone.log" 2>&1 &
 ZONE_PID=$!
 zs=""
@@ -118,9 +141,12 @@ echo "== observers: live protocol client + two graphical clients ==" | tee -a "$
     PATROL_LIVE_OUT="$(cygpath -m "$RES/live-observer.json")" \
     PATROL_LIVE_GO="$(cygpath -m "$RES/go-signal")" \
     PATROL_LIVE_DEBUG_URL="http://127.0.0.1:$Z_METRICS/debug/npcs" \
+    PATROL_LIVE_STATUS_URL="http://127.0.0.1:$Z_METRICS/status" \
+    PATROL_LIVE_RUN_ID="$RUN_ID" \
     timeout 420 go test -count=1 -timeout 400s -run TestPatrolLiveObserver -v ./internal/e2e/ ) \
     > "$RES/live-observer.log" 2>&1 &
-OBS_PIDS+=($!)
+LIVE_PID=$!
+OBS_PIDS+=($LIVE_PID)
 # The live protocol observer joins FIRST (sessions=1 -> keep spawn (0,-4)),
 # then the two graphical clients take the next spawns.
 for _i in $(seq 1 60); do
@@ -139,6 +165,7 @@ sleep "$OBSERVER_DELAY_S"
 # (e.g. a Vulkan device-lost crash) it is relaunched once.
 OBS_A_PID=0; OBS_B_PID=0
 start_obs_a() {
+  echo "attempt=$1 start=$(date -Is)" >> "$RES/exit/observer_a_attempts.txt"
   timeout 280 "$GODOT" --path "$CLIENT" --max-fps 30 -- --nakama="$NAKAMA" --device-id=m63a-ana-1 \
     --name=PatrolAna --realm=vardheim --zone=vado_gris --npc-observe \
     --e2e-ready="$(cygpath -m "$RES/observer_a/ready")" \
@@ -148,6 +175,7 @@ start_obs_a() {
   OBS_PIDS+=($OBS_A_PID)
 }
 start_obs_b() {
+  echo "attempt=$1 start=$(date -Is)" >> "$RES/exit/observer_b_attempts.txt"
   timeout 280 "$GODOT" --path "$CLIENT" --max-fps 30 -- --nakama="$NAKAMA" --device-id=m63a-bruno-1 \
     --name=PatrolBruno --realm=vardheim --zone=vado_gris --npc-observe \
     --e2e-ready="$(cygpath -m "$RES/observer_b/ready")" \
@@ -156,28 +184,32 @@ start_obs_b() {
   OBS_B_PID=$!
   OBS_PIDS+=($OBS_B_PID)
 }
-start_obs_a
-start_obs_b
+start_obs_a 1
+start_obs_b 1
 ready_a=0; ready_b=0; tries_a=0; tries_b=0
 for _i in $(seq 1 180); do
   [ -f "$RES/observer_a/ready" ] && ready_a=1
   [ -f "$RES/observer_b/ready" ] && ready_b=1
   if [ "$ready_a" = 0 ] && ! kill -0 "$OBS_A_PID" 2>/dev/null; then
+    wait "$OBS_A_PID" 2>/dev/null; _rc=$?
+    echo "attempt=$((tries_a+1)) exit=$_rc before_ready=1" >> "$RES/exit/observer_a_attempts.txt"
     if [ "$tries_a" -lt 1 ]; then
       tries_a=$((tries_a+1))
-      note "WARN observer_a exited before its ready marker; relaunch attempt $tries_a"
+      note "WARN observer_a exited before its ready marker (rc=$_rc); relaunch attempt $tries_a"
       rm -f "$RES/observer_a/ready"
-      start_obs_a
+      start_obs_a $((tries_a+1))
     else
       ready_a=2
     fi
   fi
   if [ "$ready_b" = 0 ] && ! kill -0 "$OBS_B_PID" 2>/dev/null; then
+    wait "$OBS_B_PID" 2>/dev/null; _rc=$?
+    echo "attempt=$((tries_b+1)) exit=$_rc before_ready=1" >> "$RES/exit/observer_b_attempts.txt"
     if [ "$tries_b" -lt 1 ]; then
       tries_b=$((tries_b+1))
-      note "WARN observer_b exited before its ready marker; relaunch attempt $tries_b"
+      note "WARN observer_b exited before its ready marker (rc=$_rc); relaunch attempt $tries_b"
       rm -f "$RES/observer_b/ready"
-      start_obs_b
+      start_obs_b $((tries_b+1))
     else
       ready_b=2
     fi
@@ -191,10 +223,22 @@ else
   note "WARN observers not both ready (a=$ready_a b=$ready_b); releasing the protocol observer anyway"
 fi
 : > "$RES/go-signal"
-for _p in "${OBS_PIDS[@]}"; do wait "$_p" || true; done
+# Each process's own exit code is kept: the cross-check script requires the
+# final live observer, observer_a and observer_b exit codes to be 0.
+wait "$LIVE_PID" 2>/dev/null; LIVE_RC=$?
+echo "$LIVE_RC" > "$RES/exit/live_observer.txt"
+echo "live_observer exit=$LIVE_RC" >> "$RES/exit/exitcodes.txt"
+wait "$OBS_A_PID" 2>/dev/null; A_RC=$?
+echo "$A_RC" > "$RES/exit/observer_a.txt"
+echo "observer_a exit=$A_RC" >> "$RES/exit/exitcodes.txt"
+wait "$OBS_B_PID" 2>/dev/null; B_RC=$?
+echo "$B_RC" > "$RES/exit/observer_b.txt"
+echo "observer_b exit=$B_RC" >> "$RES/exit/exitcodes.txt"
+note "exit codes: live=$LIVE_RC observer_a=$A_RC observer_b=$B_RC (retries a=$tries_a b=$tries_b)"
 note "observers done"
 
 curl -sf "http://127.0.0.1:$Z_METRICS/metrics" > "$RES/metrics.txt" 2>/dev/null || true
+curl -sf "http://127.0.0.1:$Z_METRICS/status" > "$RES/zone-status.json" 2>/dev/null || true
 echo "== cross-check ==" | tee -a "$REPORT"
 CHECK_RC=0
 python "$ROOT/scripts/m6_npc_patrol_check.py" "$RES" >> "$REPORT" 2>&1 || CHECK_RC=1
