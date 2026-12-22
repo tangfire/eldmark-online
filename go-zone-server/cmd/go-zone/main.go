@@ -34,6 +34,10 @@ import (
 // /chat_peers uses it.
 const chatReach = 30.0
 
+// buildVersion is stamped at build time with
+// -ldflags "-X main.buildVersion=<git sha>" (the acceptance script does).
+var buildVersion = "dev"
+
 func main() {
 	var (
 		addr         = flag.String("addr", "127.0.0.1:24700", "UDP listen address")
@@ -73,6 +77,8 @@ func main() {
 			"host advertised to clients in heartbeats (default: host part of -addr)")
 		npcDebug = flag.Bool("npc-debug", false,
 			"publish NPC brain states every tick at /debug/npcs (acceptance harness, M6-3B)")
+		runID = flag.String("run-id", os.Getenv("ZONE_RUN_ID"),
+			"acceptance run id exported by /status and /metrics (default env ZONE_RUN_ID)")
 	)
 	flag.Parse()
 
@@ -374,6 +380,13 @@ func main() {
 		})
 		mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
 			rep := metricsSet.Snapshot(time.Second / time.Duration(*tickRate))
+			// Identity meta lines (Prometheus comment syntax): the final
+			// scrape can be matched to the run, zone, build and process.
+			fmt.Fprintf(w, "# zone_id %s\n", *zoneID)
+			fmt.Fprintf(w, "# run_id %s\n", *runID)
+			fmt.Fprintf(w, "# instance_id %s\n", world.InstanceID)
+			fmt.Fprintf(w, "# version %s\n", buildVersion)
+			fmt.Fprintf(w, "game_zone_info 1\n")
 			fmt.Fprintf(w, "tickfire_zone_ticks %d\n", rep.Ticks)
 			fmt.Fprintf(w, "tickfire_zone_tick_p50_us %d\n", rep.TickP50.Microseconds())
 			fmt.Fprintf(w, "tickfire_zone_tick_p95_us %d\n", rep.TickP95.Microseconds())
@@ -417,6 +430,24 @@ func main() {
 			fmt.Fprintf(w, "game_nav_replans %d\n", adapter.World().NavReplans())
 			fmt.Fprintf(w, "game_nav_teleports %d\n", adapter.World().NpcTeleports())
 			fmt.Fprintf(w, "game_nav_search_us_total %d\n", adapter.World().NavSearchNanos()/1000)
+			fmt.Fprintf(w, "game_nav_search_us_max %d\n", adapter.World().NavSearchMaxNanos()/1000)
+			fmt.Fprintf(w, "game_nav_search_zero_samples %d\n", adapter.World().NavSearchZeroSamples())
+			tiles, cells, edges := arena.Geometry.NavStats()
+			fmt.Fprintf(w, "game_nav_tiles_built %d\n", tiles)
+			fmt.Fprintf(w, "game_nav_cells_built %d\n", cells)
+			fmt.Fprintf(w, "game_nav_edge_checks %d\n", edges)
+			// Adapter Step timing from the high-resolution clock: the
+			// tickfire tick metric (time.Now) reports sub-millisecond
+			// ticks as zero samples on Windows hosts with a ~0.5 ms
+			// time.Now granularity (M6-3B.1).
+			tt := adapter.TickTiming()
+			fmt.Fprintf(w, "game_tick_samples %d\n", tt.Samples)
+			fmt.Fprintf(w, "game_tick_zero_samples %d\n", tt.ZeroSamples)
+			fmt.Fprintf(w, "game_tick_mean_us %.2f\n", tt.MeanUs)
+			fmt.Fprintf(w, "game_tick_p50_us %.2f\n", tt.P50Us)
+			fmt.Fprintf(w, "game_tick_p95_us %.2f\n", tt.P95Us)
+			fmt.Fprintf(w, "game_tick_p99_us %.2f\n", tt.P99Us)
+			fmt.Fprintf(w, "game_tick_max_us %.2f\n", tt.MaxUs)
 		})
 		// M6-1: JSON capacity/tick snapshot for scripts and tests
 		// (requirement8: record every zone's tick, sessions and capacity).
@@ -446,6 +477,9 @@ func main() {
 				"max_sessions": *maxPlayers,
 				"draining":     actor.Draining(),
 				"uptime_sec":   rep.Uptime.Seconds(),
+				"run_id":       *runID,
+				"instance_id":  world.InstanceID,
+				"version":      buildVersion,
 			})
 		})
 		srv := &http.Server{Addr: *metrics, Handler: mux}

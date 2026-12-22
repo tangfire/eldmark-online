@@ -41,6 +41,11 @@ type Adapter struct {
 	// acceptance harness (/debug/npcs, opt-in; M6-3B).
 	npcDebug     atomic.Bool
 	npcDebugSnap atomic.Pointer[NpcDebugSnapshot]
+	// tickTiming measures Step() with the high-resolution monotonic clock
+	// (M6-3B.1): tickfire's time.Now tick metric reports most sub-
+	// millisecond ticks as zero samples on Windows hosts whose time.Now
+	// has ~0.5 ms granularity.
+	tickTiming tickTiming
 }
 
 // ChatPlayer is one in-world player in the published snapshot.
@@ -169,6 +174,7 @@ func (a *Adapter) Leave(entity zone.EntityID, reason uint8) {
 // Step converts wire inputs into simulation inputs, refreshes the rewind
 // parameters the combat resolver reads and advances the world one tick.
 func (a *Adapter) Step(tick uint32, inputs map[zone.EntityID]protocol.Input, rewind map[zone.EntityID]zone.RewindParams) {
+	start := monotonicNanos()
 	converted := make(map[uint16]Input, len(inputs))
 	for id, in := range inputs {
 		converted[uint16(id)] = FromProtocol(in)
@@ -185,7 +191,12 @@ func (a *Adapter) Step(tick uint32, inputs map[zone.EntityID]protocol.Input, rew
 	if a.npcDebug.Load() {
 		a.npcDebugSnap.Store(a.world.NpcDebugSnapshot(tick))
 	}
+	a.tickTiming.observe(monotonicNanos() - start)
 }
+
+// TickTiming returns the adapter Step wall-time statistics (high-resolution
+// clock): valid sample count, zero-clock samples, mean, p50/p95/p99, max.
+func (a *Adapter) TickTiming() TickTiming { return a.tickTiming.snapshot() }
 
 // SetNpcDebug enables publishing the NPC debug snapshot every tick.
 func (a *Adapter) SetNpcDebug(on bool) { a.npcDebug.Store(on) }
