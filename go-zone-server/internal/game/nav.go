@@ -47,6 +47,13 @@ const (
 	// cells (m): ramp cells rise ~0.49 m per metre, the ramp foot is a
 	// ~0.2-0.3 m lip, the walkway edge drops 3.35 m (never an edge).
 	NpcNavMaxStep = 0.62
+	// NpcNavMinClearance is the minimum vertical room (m) a lower surface
+	// layer needs below the next higher surface of the same cell to be a
+	// walkable layer (the capsule is 1.8 m tall). It drops the yard
+	// "layer" under the low half of a ramp slab (clearance 0.2-1.7 m):
+	// the capsule does not fit there and the floor probe snaps it onto the
+	// ramp edge, which made a patrolling guard clip the ramp side.
+	NpcNavMinClearance = CapsuleHeight
 	// NpcNavMaxExpansions bounds one A* search (cells popped).
 	NpcNavMaxExpansions = 4096
 	// NpcNavMaxTiles bounds the tile cache (FIFO eviction, rebuilt
@@ -260,12 +267,27 @@ func (x *navIndex) floorLayers(x0, z0 float64) []float64 {
 		ys = append(ys, py)
 	})
 	sort.Float64s(ys)
-	out := ys[:0]
+	ded := ys[:0]
 	for _, y := range ys {
-		if len(out) > 0 && math.Abs(y-out[len(out)-1]) < 0.08 {
+		if len(ded) > 0 && math.Abs(y-ded[len(ded)-1]) < 0.08 {
 			continue
 		}
-		out = append(out, y)
+		ded = append(ded, y)
+	}
+	// Keep a layer only if there is capsule-height clearance below the next
+	// higher surface (walk from the top down): the yard under the low part
+	// of a ramp is not a walkable layer (the capsule does not fit and the
+	// floor probe snaps it onto the ramp edge).
+	out := make([]float64, 0, len(ded))
+	for i := len(ded) - 1; i >= 0; i-- {
+		if len(out) > 0 && out[len(out)-1]-ded[i] < NpcNavMinClearance {
+			continue
+		}
+		out = append(out, ded[i])
+	}
+	// out is descending; return ascending
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
 	}
 	return out
 }

@@ -317,65 +317,85 @@ def check(res_dir):
             say("fixed post guard %d: max drift %.2f m" % (gid, drift))
 
     # --- 3. chase from the server state machine + trajectory --------------------
+    # A guard noticing the observer from beyond its leash and immediately
+    # leashing back is not a chase. Each COMBAT episode (state COMBAT with
+    # target == own net id) is evaluated: the one that counts must bring
+    # the guard within 4 m of the observer while in COMBAT; that same guard
+    # must then enter RETURN, reach REST at its post and resume PATROL, and
+    # its trajectory must agree (approach, back within 3 m of the post,
+    # leave again > 4 m).
     own_net = int(live.get("own_net") or f.get("chase_target_net") or 0)
     states = live.get("npc_states") or []
     if not states:
         fail("live report has no server NPC state log (npc_states); cannot verify the chase state machine")
     if own_net == 0:
         fail("live report has no own_net / chase target identity")
-    combat_guard, t_combat = None, None
+    own_map = {t: (x, z) for t, x, y, z in live_own}
+    by_net = {}
     for rec in states:
-        if int(rec.get("state", -1)) == STATE_COMBAT and int(rec.get("target_id", 0)) == own_net:
-            t = int(rec.get("tick", 0))
-            if combat_guard is None or t < t_combat:
-                combat_guard, t_combat = int(rec.get("net_id", 0)), t
-    if combat_guard is None:
-        fail("server never reported COMBAT against the observer (target_id=%d); a pass-by is not a chase" % own_net)
-    elif own_net != 0:
-        seq = [r for r in states if int(r.get("net_id", 0)) == combat_guard]
-        t_ret = next((int(r["tick"]) for r in seq if int(r["state"]) == STATE_RETURN and int(r["tick"]) > t_combat), None)
-        t_home = next((int(r["tick"]) for r in seq if int(r["state"]) == STATE_REST and t_ret is not None and int(r["tick"]) > t_ret), None)
-        t_res = next((int(r["tick"]) for r in seq if int(r["state"]) == STATE_PATROL and t_home is not None and int(r["tick"]) > t_home), None)
-        say("server chase: guard=%d target=%d combat_tick=%d return_tick=%s home_tick=%s resume_tick=%s" % (
-            combat_guard, own_net, t_combat, t_ret, t_home, t_res))
+        by_net.setdefault(int(rec.get("net_id", 0)), []).append(rec)
+    best_ep = None
+    ep_notes = []
+    for gid in sorted(by_net):
+        recs = sorted(by_net[gid], key=lambda r: int(r.get("tick", 0)))
+        guard_s = live_s.get(gid, ("", []))[1]
+        for i, rec in enumerate(recs):
+            if int(rec.get("state", -1)) != STATE_COMBAT or int(rec.get("target_id", 0)) != own_net:
+                continue
+            t_combat = int(rec.get("tick", 0))
+            t_ret = next((int(r["tick"]) for r in recs[i + 1:] if int(r["state"]) == STATE_RETURN), None)
+            t_rest = next((int(r["tick"]) for r in recs[i + 1:] if int(r["state"]) == STATE_REST and
+                           t_ret is not None and int(r["tick"]) > t_ret), None)
+            t_pat = next((int(r["tick"]) for r in recs[i + 1:] if int(r["state"]) == STATE_PATROL and
+                          t_rest is not None and int(r["tick"]) > t_rest), None)
+            end = t_ret if t_ret is not None else t_combat + 600
+            min_d = None
+            for t, x, y, z in guard_s:
+                if t < t_combat - 120 or t > end + 60:
+                    continue
+                o = own_map.get(t)
+                if o is None:
+                    continue
+                d = math.hypot(x - o[0], z - o[1])
+                if min_d is None or d < min_d:
+                    min_d = d
+            ep = (gid, t_combat, t_ret, t_rest, t_pat, min_d)
+            ep_notes.append((gid, t_combat, t_ret, t_rest, t_pat, None if min_d is None else round(min_d, 2)))
+            if best_ep is None and min_d is not None and min_d <= 4.0:
+                best_ep = ep
+    if states and own_net:
+        say("server COMBAT episodes (guard, combat, return, rest, patrol, min_dist): %s" % ep_notes)
+        if not any(int(r.get("state", -1)) == STATE_COMBAT and int(r.get("target_id", 0)) == own_net for r in states):
+            fail("server never reported COMBAT against the observer (target_id=%d); a pass-by is not a chase" % own_net)
+        elif best_ep is None:
+            fail("no server COMBAT episode brought a guard within 4 m of the observer (not a chase)")
+    if best_ep is not None:
+        gid, t_combat, t_ret, t_rest, t_pat, min_d = best_ep
+        say("server chase: guard=%d target=%d combat_tick=%d return_tick=%s rest_tick=%s patrol_tick=%s min_dist=%s" % (
+            gid, own_net, t_combat, t_ret, t_rest, t_pat, round(min_d, 2)))
         if t_ret is None:
-            fail("guard %d never entered RETURN after COMBAT with target %d" % (combat_guard, own_net))
-        elif t_home is None:
-            fail("guard %d never reached REST at its post after RETURN" % combat_guard)
-        elif t_res is None:
-            fail("guard %d never resumed PATROL after resting at its post" % combat_guard)
-        if "chase_guard" in f and int(f.get("chase_guard", 0)) != combat_guard:
-            fail("trajectory chase_guard %s != server chase guard %d" % (f.get("chase_guard"), combat_guard))
-        own_map = {t: (x, z) for t, x, y, z in live_own}
-        guard_s = live_s.get(combat_guard, ("", []))[1]
-        min_d = None
-        for t, x, y, z in guard_s:
-            if t < t_combat - 120 or t > (t_ret if t_ret is not None else t_combat + 600) + 60:
-                continue
-            o = own_map.get(t)
-            if o is None:
-                continue
-            d = math.hypot(x - o[0], z - o[1])
-            if min_d is None or d < min_d:
-                min_d = d
-        say("chase trajectory: guard %d min distance to observer while chasing = %s" % (
-            combat_guard, None if min_d is None else round(min_d, 2)))
-        if min_d is None or min_d > 4.0:
-            fail("guard %d did not approach the observer within 4 m while in COMBAT (min=%s)" % (combat_guard, min_d))
-        hp = home.get(combat_guard)
+            fail("guard %d never entered RETURN after the COMBAT episode at tick %d" % (gid, t_combat))
+        elif t_rest is None:
+            fail("guard %d never reached REST at its post after RETURN" % gid)
+        elif t_pat is None:
+            fail("guard %d never resumed PATROL after resting at its post" % gid)
+        if "chase_guard" in f and int(f.get("chase_guard", 0)) != gid:
+            fail("trajectory chase_guard %s != server chase guard %d" % (f.get("chase_guard"), gid))
+        hp = home.get(gid)
         if hp is None:
-            fail("no home post for chase guard %d" % combat_guard)
+            fail("no home post for chase guard %d" % gid)
         else:
+            guard_s = live_s.get(gid, ("", []))[1]
             back = next((t for t, x, y, z in guard_s if t_ret is not None and t > t_ret and
                          math.hypot(x - hp[0], z - hp[1]) <= POST_ARRIVE), None)
             if back is None:
-                fail("guard %d did not walk back within 3 m of its post after RETURN" % combat_guard)
+                fail("guard %d did not walk back within 3 m of its post after RETURN" % gid)
             else:
                 left = any(t > back and math.hypot(x - hp[0], z - hp[1]) > 4.0 for t, x, y, z in guard_s)
                 if not left:
-                    fail("guard %d did not leave its post again after returning (patrol not resumed)" % combat_guard)
+                    fail("guard %d did not leave its post again after returning (patrol not resumed)" % gid)
                 else:
-                    say("chase return: guard %d back at post tick %d and left again" % (combat_guard, back))
+                    say("chase return: guard %d back at post tick %d and left again" % (gid, back))
 
     # --- 4. server counters ------------------------------------------------------
     sc = live.get("server_counters") or {}

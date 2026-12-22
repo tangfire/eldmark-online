@@ -62,10 +62,16 @@ func TestNavLayersAndRampSide(t *testing.T) {
 	if len(yard) != 1 || math.Abs(yard[0]-10.2) > 0.15 {
 		t.Fatalf("yard cell (5.5,-11.5) layers = %v, want [~10.2]", yard)
 	}
-	// ramp cell (6.5,-11.5): ground + ramp top (~10.5)
+	// ramp cell (6.5,-11.5): the ramp surface only (~10.5); the yard under
+	// the low ramp slab has no capsule-height clearance and is not a layer
 	ramp := layersAt(6.5, -11.5)
-	if len(ramp) != 2 || ramp[1] < 10.3 || ramp[1] > 10.7 {
-		t.Fatalf("ramp cell (6.5,-11.5) layers = %v, want [ground, ~10.5]", ramp)
+	if len(ramp) != 1 || ramp[0] < 10.3 || ramp[0] > 10.7 {
+		t.Fatalf("ramp cell (6.5,-11.5) layers = %v, want [~10.5] (no yard layer under the low slab)", ramp)
+	}
+	// under the high part of the ramp the yard has clearance: two layers
+	underHigh := layersAt(6.5, -16.5)
+	if len(underHigh) != 2 || underHigh[0] > 10.5 || underHigh[1] < 12.8 {
+		t.Fatalf("under high ramp (6.5,-16.5) layers = %v, want [~10.2, ~13.1]", underHigh)
 	}
 	// walkway cell under/over the north walkway (7.5,-18.5): ground + walkway top
 	walk := layersAt(7.5, -18.5)

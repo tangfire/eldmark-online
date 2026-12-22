@@ -167,6 +167,12 @@ func TestPatrolLiveObserver(t *testing.T) {
 		route         int
 	}
 	lastSeen := map[uint16]lastState{}
+	// latest server-side (state, target) per guard, from the debug poll:
+	// the hold trigger only fires for a guard the server has engaged with
+	// THIS observer (ALERT/COMBAT, target == own net id), so a guard that
+	// merely walks past the hold point cannot trigger the choreography.
+	type dbgNow struct{ state, target uint8 }
+	liveState := map[uint16]dbgNow{}
 	var dbgCounters = map[string]uint64{}
 	dbgClient := &http.Client{Timeout: 400 * time.Millisecond}
 	lastPoll := time.Time{}
@@ -191,6 +197,7 @@ func TestPatrolLiveObserver(t *testing.T) {
 			return
 		}
 		for _, n := range snap.NPCs {
+			liveState[n.NetID] = dbgNow{state: n.State, target: uint8(n.TargetID & 0xFF)}
 			ls, ok := lastSeen[n.NetID]
 			if !ok || ls.state != n.State || ls.target != uint8(n.TargetID&0xFF) || ls.route != n.RouteIndex {
 				npcStates = append(npcStates, npcStateRec{Tick: snap.Tick, NetID: n.NetID, State: n.State,
@@ -276,7 +283,9 @@ func TestPatrolLiveObserver(t *testing.T) {
 		return err == nil
 	}
 	// same-floor trigger: a guard on the ramp/walkway above the hold point
-	// is within 4 m HORIZONTALLY but on another level.
+	// is within 4 m HORIZONTALLY but on another level. With the debug
+	// endpoint the guard must also be engaged with THIS observer on the
+	// server (ALERT/COMBAT, target == own net id).
 	nearGuard := func(r float64) uint16 {
 		for id, gt := range traj {
 			if len(gt.Samples) == 0 {
@@ -286,10 +295,17 @@ func TestPatrolLiveObserver(t *testing.T) {
 			if s.Tick != lastTick {
 				continue
 			}
-			if horiz(game.Vec3{X: botX, Z: botZ}, game.Vec3{X: s.X, Z: s.Z}) < r &&
-				math.Abs(s.Y-lastOwnY) < 1.5 {
-				return id
+			if horiz(game.Vec3{X: botX, Z: botZ}, game.Vec3{X: s.X, Z: s.Z}) >= r ||
+				math.Abs(s.Y-lastOwnY) >= 1.5 {
+				continue
 			}
+			if debugURL != "" {
+				st, ok := liveState[id]
+				if !ok || (st.state != 2 && st.state != 3) || uint16(st.target) != ownNet {
+					continue
+				}
+			}
+			return id
 		}
 		return 0
 	}
@@ -312,10 +328,16 @@ func TestPatrolLiveObserver(t *testing.T) {
 	endPhase(&p1)
 
 	// Phase 2: walk out to the south route's yard point (7, 7) and hold
-	// until a guard comes within 4 m on the same floor.
+	// until a guard comes within 4 m on the same floor. The trigger only
+	// fires once the observer stands AT the hold point: a guard brushing
+	// past the approach path is not the choreography.
 	p2 := startPhase("approach_and_hold")
 	var chaseGuard uint16
 	got := drive(150*time.Second, true, 7, 7, func() bool {
+		dx, dz := botX-7, botZ-7
+		if dx*dx+dz*dz > 0.6*0.6 {
+			return false
+		}
 		if id := nearGuard(4.0); id != 0 {
 			chaseGuard = id
 			return true
@@ -633,35 +655,79 @@ func TestPatrolLiveObserver(t *testing.T) {
 	var tCombat, tReturn, tHome, tResume uint32
 	var chaseSeq []npcStateRec
 	for _, rec := range npcStates {
-		if rec.NetID != chaseGuard {
+		if rec.NetID == chaseGuard {
+			chaseSeq = append(chaseSeq, rec)
+		}
+	}
+	guardByTick := map[uint32][2]float64{}
+	for _, sm := range gtChase.Samples {
+		guardByTick[sm.Tick] = [2]float64{sm.X, sm.Z}
+	}
+	// episode distance: minimum horizontal distance between the guard and
+	// the observer's own trajectory over [t_combat, t_return + 60 ticks]
+	episodeMinDist := func(tCombatRec uint32, retTick uint32) float64 {
+		md := 1e9
+		for t, g := range guardByTick {
+			if t < tCombatRec-6 || t > retTick+60 {
+				continue
+			}
+			if o, ok := ownByTick[t]; ok {
+				if d := horiz(game.Vec3{X: g[0], Z: g[1]}, game.Vec3{X: o[0], Z: o[1]}); d < md {
+					md = d
+				}
+			}
+		}
+		return md
+	}
+	// The COMBAT episode that counts is one where the guard actually got
+	// close to the observer while chasing (an aggro from beyond the leash
+	// that immediately leashes is a different episode).
+	chooseCombatAt := func(idx int) {
+		rec := chaseSeq[idx]
+		serverCombat = true
+		tCombat = rec.Tick
+		for _, r := range chaseSeq {
+			if r.Tick <= tCombat {
+				continue
+			}
+			switch r.State {
+			case stateReturn:
+				if !serverReturn {
+					serverReturn = true
+					tReturn = r.Tick
+				}
+			case stateRest:
+				if serverReturn && !serverHome {
+					serverHome = true
+					tHome = r.Tick
+				}
+			case statePatrol:
+				if serverHome && !serverResume {
+					serverResume = true
+					tResume = r.Tick
+				}
+			}
+		}
+	}
+	for i, rec := range chaseSeq {
+		if rec.State == stateAlert && rec.Target == ownNet && !serverCombat {
+			serverAlert = true
+		}
+		if rec.State != stateCombat || rec.Target != ownNet || serverCombat {
 			continue
 		}
-		chaseSeq = append(chaseSeq, rec)
-		switch rec.State {
-		case stateAlert:
-			if rec.Target == ownNet && !serverCombat {
-				serverAlert = true
+		retTick := uint32(0)
+		for _, r := range chaseSeq[i+1:] {
+			if r.State == stateReturn {
+				retTick = r.Tick
+				break
 			}
-		case stateCombat:
-			if rec.Target == ownNet && !serverCombat {
-				serverCombat = true
-				tCombat = rec.Tick
-			}
-		case stateReturn:
-			if serverCombat && !serverReturn {
-				serverReturn = true
-				tReturn = rec.Tick
-			}
-		case stateRest:
-			if serverReturn && !serverHome {
-				serverHome = true
-				tHome = rec.Tick
-			}
-		case statePatrol:
-			if serverHome && !serverResume {
-				serverResume = true
-				tResume = rec.Tick
-			}
+		}
+		if retTick == 0 {
+			retTick = rec.Tick + 600
+		}
+		if episodeMinDist(rec.Tick, retTick) <= 4.0 {
+			chooseCombatAt(i)
 		}
 	}
 	report := map[string]any{
