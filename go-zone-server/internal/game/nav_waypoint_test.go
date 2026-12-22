@@ -2,6 +2,7 @@ package game
 
 import (
 	"math"
+	"strconv"
 	"testing"
 )
 
@@ -336,10 +337,7 @@ func TestNavWaypointMirrorAndDirections(t *testing.T) {
 }
 
 func formatFloat(v float64) string {
-	if v == math.Trunc(v) {
-		return string(rune('0'+int(v)%10)) + ".0"
-	}
-	return "?"
+	return strconv.FormatFloat(v, 'f', -1, 64)
 }
 
 // TestNavWaypointChaseTurn: chase speed (0.85 x run speed) from the review's
@@ -455,14 +453,7 @@ func TestNavWaypointPatrolSpeeds(t *testing.T) {
 }
 
 func formatSpeed(v float64) string {
-	switch {
-	case v < 0.3:
-		return "0.25"
-	case v < 0.6:
-		return "0.45"
-	default:
-		return "0.85"
-	}
+	return strconv.FormatFloat(v, 'f', 2, 64)
 }
 
 // TestNavProgressDetector exercises the lightweight progress detector
