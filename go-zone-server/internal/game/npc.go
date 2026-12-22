@@ -117,6 +117,33 @@ type NpcDefinition struct {
 	// multipliers). Zero value = RankMinion, whose10 % threshold equals
 	// normal and strong — safe for definitions that do not set it.
 	Rank NpcRank
+	// --- M6-3C §B combat data (original npc_definition.gd + data/combat/npc) ---
+	// WeaponID is the original weapon_id (npc_guard / npc_hollow /
+	// npc_captain); Weapon is the resolved table (npc_combat.go).
+	WeaponID string
+	Weapon   *WeaponDef
+	// HeavyChance / BlockChance are the AI's roll probabilities between
+	// attacks (heavy_chance 0.2, block_chance 0.12 defaults).
+	HeavyChance float64
+	BlockChance float64
+	// BlockTicksMin/Max is block_s (0.6..1.1 s = 36..66 ticks).
+	BlockTicksMin int
+	BlockTicksMax int
+	// SpecialEvery: every Nth attack is the weapon's heavy special
+	// (captains: 3; 0 = never).
+	SpecialEvery int
+	// Shouts: on entering combat the boss shouts and alerts its group.
+	Shouts bool
+	// ReinforcementID/Count/Fraction: the boss calls this many
+	// reinforcements once per life when health drops to the fraction
+	// (neutral Ford Captain: hollow x2 at 0.5; realm captain: none).
+	ReinforcementID             string
+	ReinforcementCount          int
+	ReinforcementHealthFraction float64
+	// GarrisonID is the definition that replaces it when the fort is owned.
+	GarrisonID string
+	IsBoss     bool
+	Family     string
 }
 
 // BanditSwordsman is data/npcs/bandits/bandit_swordsman.tres with the shared
@@ -146,6 +173,18 @@ func BanditSwordsman() NpcDefinition {
 		PostRadius:          10,
 		Level:               4, // bandit_swordsman.tres level_min (no camp scaling in the slice)
 		Rank:                RankNormal,
+		// M6-3C §B: bandit_swordsman.tres weapon npc_guard, block_chance
+		// 0.15, heavy_chance 0.2 (default), attack_gap 0.5..1.2 s.
+		WeaponID:                    "npc_guard",
+		Weapon:                      weaponNpcGuard,
+		HeavyChance:                 0.2,
+		BlockChance:                 0.15,
+		BlockTicksMin:               ticksOf(0.6),
+		BlockTicksMax:               ticksOf(1.1),
+		SpecialEvery:                0,
+		Shouts:                      false,
+		ReinforcementHealthFraction: 0.5,
+		Family:                      "bandits",
 	}
 }
 
@@ -1120,6 +1159,21 @@ func HollowGuard() NpcDefinition {
 	def.LeashRadius = 12 // leash to the plateau
 	def.PostRadius = 8
 	def.RespawnTicks = math.MaxInt32
+	// M6-3C §B: hollow.tres: weapon npc_hollow (swipe 70 / slam 160, block
+	// mitigation 0.9), block_chance 0.12, attack_gap 0.7..1.4 s, family
+	// hollow. Slice deviation: max_health 300 (original 2500).
+	def.WeaponID = "npc_hollow"
+	def.Weapon = weaponNpcHollow
+	def.BlockChance = 0.12
+	def.HeavyChance = 0.2
+	def.BlockTicksMin = ticksOf(0.6)
+	def.BlockTicksMax = ticksOf(1.1)
+	def.AttackGapMinTicks = ticksOf(0.7)
+	def.AttackGapMaxTicks = ticksOf(1.4)
+	def.SpecialEvery = 0
+	def.Shouts = false
+	def.GarrisonID = "realm_guard"
+	def.Family = "hollow"
 	return def
 }
 
@@ -1134,12 +1188,33 @@ func FordCaptain() NpcDefinition {
 	def.AlertRadius = 25
 	def.LoseRadius = 26
 	def.LeashRadius = 14
-	def.AttackGapMinTicks = 48 // 0.8 s: a wider, readable sweep
-	def.AttackGapMaxTicks = 90
 	def.CircleDistance = 4
 	def.PostRadius = 6
 	def.PatrolSpeedScale = 0.4 // ford_captain.tres patrol_speed_scale
 	def.RespawnTicks = math.MaxInt32
+	// M6-3C §D/§E: ford_captain.tres: weapon npc_captain (sweep 110 /
+	// unblockable crush 300), heavy_chance 0, block_chance 0,
+	// special_every 3 (every third attack is the crush), shouts, calls two
+	// hollow reinforcements at <= 50% health once per life.
+	// Slice deviations: max_health 500 (original 30000), perception 18
+	// (original 22), awareness 4 (original 6), lose 26 (34), leash 14 (36).
+	def.WeaponID = "npc_captain"
+	def.Weapon = weaponNpcCaptain
+	def.HeavyChance = 0
+	def.BlockChance = 0
+	def.BlockTicksMin = ticksOf(0.6)
+	def.BlockTicksMax = ticksOf(1.1)
+	def.AttackGapMinTicks = ticksOf(0.5)
+	def.AttackGapMaxTicks = ticksOf(1.0)
+	def.SpecialEvery = 3
+	def.Shouts = true
+	def.ReinforcementID = "hollow"
+	def.ReinforcementCount = 2
+	def.ReinforcementHealthFraction = 0.5
+	def.GarrisonID = "realm_captain"
+	def.IsBoss = true
+	def.Family = "hollow"
+	def.ChaseSpeedScale = 0.9
 	return def
 }
 
@@ -1148,6 +1223,30 @@ func FordCaptain() NpcDefinition {
 func GarrisonGuard() NpcDefinition {
 	def := HollowGuard()
 	def.ID = "garrison_guard"
+	// M6-3C §B: realm_guard.tres: weapon npc_guard (slash 85 / bash 150,
+	// block mitigation 1.0), chase 1.0, perception 20 / cone 150 /
+	// awareness 5, lose 30, leash 30, block_chance 0.2, attack_gap 0.6..1.2 s,
+	// family realm. Slice deviation: max_health 300 (original 2500).
+	def.WeaponID = "npc_guard"
+	def.Weapon = weaponNpcGuard
+	def.ChaseSpeedScale = 1.0
+	def.PerceptionRadius = 20
+	def.PerceptionConeDeg = 150
+	def.AwarenessRadius = 5
+	def.LoseRadius = 30
+	def.LeashRadius = 30
+	def.BlockChance = 0.2
+	def.HeavyChance = 0.2
+	def.BlockTicksMin = ticksOf(0.6)
+	def.BlockTicksMax = ticksOf(1.1)
+	def.AttackGapMinTicks = ticksOf(0.6)
+	def.AttackGapMaxTicks = ticksOf(1.2)
+	def.SpecialEvery = 0
+	def.Shouts = false
+	def.ReinforcementID = ""
+	def.ReinforcementCount = 0
+	def.GarrisonID = ""
+	def.Family = "realm"
 	return def
 }
 
@@ -1156,5 +1255,11 @@ func GarrisonGuard() NpcDefinition {
 func GarrisonCaptain() NpcDefinition {
 	def := FordCaptain()
 	def.ID = "garrison_captain"
+	// M6-3C §D/§E: realm_captain.tres: same npc_captain weapon and
+	// special_every 3, no reinforcement configuration, family realm.
+	def.Family = "realm"
+	def.ReinforcementID = ""
+	def.ReinforcementCount = 0
+	def.GarrisonID = ""
 	return def
 }

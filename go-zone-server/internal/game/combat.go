@@ -25,19 +25,56 @@ const (
 	CapsuleHeight = 1.8
 )
 
-// AttackDef is one AttackDefinition (data/combat/sword_shield/*.tres).
+// Combat rules (data/combat/combat_rules.tres) — the subset the Go slice
+// simulates (M6-3C §B/§C). The full rules also carry armor, status effects
+// and abilities, which are out of this slice's scope.
+const (
+	CombatStaminaMax             = 1000
+	CombatStaminaRegenPerTick    = 3
+	CombatStaminaRegenDelayTicks = 36 // stamina_regen_delay_s 0.6 s
+	CombatExhaustedRegenPerTick  = 1
+	CombatExhaustedExitThreshold = 300
+	CombatHoldToHeavyTicks       = 8
+	CombatInputBufferTicks       = 8
+	CombatParryWindowTicks       = 6
+	CombatParryCooldownTicks     = 30
+	CombatParryStaggerTicks      = 36 // parry_stagger_s 0.6 s
+	CombatGuardBreakStunTicks    = 60 // guard_break_stun_s 1.0 s
+	CombatBackstabAngleDeg       = 120.0
+	CombatCritMultiplier         = 1.5
+)
+
+// AttackDef is one AttackDefinition (data/combat/*/*.tres), converted to
+// ticks like the original AttackTicks catalog (M6-3C §B). The player's
+// sword_shield attacks and the NPC weapons (npc_guard, npc_hollow,
+// npc_captain) share this table.
 type AttackDef struct {
-	Name             string
-	WindupTicks      int
-	ActiveTicks      int
-	RecoveryTicks    int
-	ComboWindowTicks int
-	LungeSpeed       float64
-	TurnRate         float64
-	MoveSpeedScale   float64
-	BaseDamage       int
-	DamageType       uint8
-	Shape            HitShape
+	// ID is the catalog u16 of the original CombatCatalog (alphabetical
+	// order of the attack ids; 0 = none) carried by HIT events.
+	ID                     uint16
+	Name                   string
+	Heavy                  bool
+	WindupTicks            int
+	ActiveTicks            int
+	RecoveryTicks          int
+	ComboWindowTicks       int
+	CancelToDodgeFromTicks int
+	StaminaCost            int
+	LungeSpeed             float64
+	TurnRate               float64
+	MoveSpeedScale         float64
+	BaseDamage             int
+	DamageType             uint8
+	HyperArmor             bool
+	Unblockable            bool
+	StaggerTicks           int
+	KnockbackSpeed         float64
+	ChargeMinTicks         int
+	ChargeMaxTicks         int
+	ChargeDamageScale      float64
+	ChargeMoveScale        float64
+	ChargeTurnRate         float64
+	Shape                  HitShape
 }
 
 // TotalTicks is windup + active + recovery.
@@ -62,34 +99,59 @@ var swordLightShape = HitShape{
 // LightCombo is the sword_shield light combo (data/combat/sword_shield/*.tres).
 var LightCombo = []*AttackDef{
 	{
-		Name: "sword_light_1", WindupTicks: ticksOf(0.2), ActiveTicks: ticksOf(0.1),
+		ID: 8, Name: "sword_light_1", WindupTicks: ticksOf(0.2), ActiveTicks: ticksOf(0.1),
 		RecoveryTicks: ticksOf(0.3), ComboWindowTicks: ticksOf(0.15),
-		LungeSpeed: 1.5, TurnRate: 6.0, MoveSpeedScale: 0.3, BaseDamage: 90,
-		DamageType: 0, Shape: swordLightShape,
+		CancelToDodgeFromTicks: ticksOf(0.4),
+		LungeSpeed:             1.5, TurnRate: 6.0, MoveSpeedScale: 0.3, BaseDamage: 90,
+		DamageType: 0, ChargeDamageScale: 1.0, ChargeMoveScale: 0.4, ChargeTurnRate: 4.0,
+		Shape: swordLightShape,
 	},
 	{
-		Name: "sword_light_2", WindupTicks: ticksOf(0.18), ActiveTicks: ticksOf(0.1),
+		ID: 9, Name: "sword_light_2", WindupTicks: ticksOf(0.18), ActiveTicks: ticksOf(0.1),
 		RecoveryTicks: ticksOf(0.3), ComboWindowTicks: ticksOf(0.15),
-		LungeSpeed: 1.5, TurnRate: 6.0, MoveSpeedScale: 0.3, BaseDamage: 90,
-		DamageType: 0, Shape: swordLightShape,
+		CancelToDodgeFromTicks: ticksOf(0.38),
+		LungeSpeed:             1.5, TurnRate: 6.0, MoveSpeedScale: 0.3, BaseDamage: 90,
+		DamageType: 0, ChargeDamageScale: 1.0, ChargeMoveScale: 0.4, ChargeTurnRate: 4.0,
+		Shape: swordLightShape,
 	},
 	{
-		Name: "sword_light_3", WindupTicks: ticksOf(0.25), ActiveTicks: ticksOf(0.1),
+		ID: 10, Name: "sword_light_3", WindupTicks: ticksOf(0.25), ActiveTicks: ticksOf(0.1),
 		RecoveryTicks: ticksOf(0.45), ComboWindowTicks: 0,
-		LungeSpeed: 2.0, TurnRate: 6.0, MoveSpeedScale: 0.2, BaseDamage: 130,
-		DamageType: 0, Shape: swordLightShape,
+		CancelToDodgeFromTicks: ticksOf(0.5),
+		LungeSpeed:             2.0, TurnRate: 6.0, MoveSpeedScale: 0.2, BaseDamage: 130,
+		DamageType: 0, StaggerTicks: ticksOf(0.3),
+		ChargeDamageScale: 1.0, ChargeMoveScale: 0.4, ChargeTurnRate: 4.0,
+		Shape: swordLightShape,
 	},
 }
 
-// CombatAction mirrors ActionMachine's action slots (subset: none, light).
+// CombatAction mirrors CombatState.Action of the original (subset the Go
+// slice simulates; the numeric values are the wire action byte's low nibble).
 type CombatAction uint8
 
 const (
-	ActionNone  CombatAction = 0
-	ActionLight CombatAction = 1
+	ActionNone    CombatAction = 0
+	ActionLight   CombatAction = 1
+	ActionHeavy   CombatAction = 2
+	ActionCharge  CombatAction = 3
+	ActionBlock   CombatAction = 4
+	ActionDodge   CombatAction = 5 // not simulated by the Go slice
+	ActionStagger CombatAction = 6
+	ActionStun    CombatAction = 7
+	ActionDead    CombatAction = 8
 )
 
-// CombatState is the per-character action machine state used by the Go slice.
+// Action phases of ActionMachine.phase (bits 4-5 of the wire action byte).
+const (
+	PhaseWindup   = 0
+	PhaseActive   = 1
+	PhaseRecovery = 2
+	PhaseNone     = 3
+)
+
+// CombatState is the per-character action machine state (M6-3C §C): the
+// original ActionMachine subset for light/heavy/charge/block/stagger/stun,
+// stamina and the parry window. Players and NPCs share it.
 type CombatState struct {
 	Action     CombatAction
 	Attack     *AttackDef
@@ -97,28 +159,86 @@ type CombatState struct {
 	ComboStep  int
 	// PendingLink is a PRIMARY press stored during the combo window.
 	PendingLink bool
-	// AttackID uniquely identifies the current (and last) attack for hit dedupe.
+	// AttackID is the catalog u16 of the current (and last) attack (HIT
+	// events carry it; 0 = none).
 	AttackID uint32
 	// HitTargets records which entities were already hit by the current attack.
 	HitTargets map[uint16]bool
-	// NextAttackID hands out unique attack ids.
-	nextAttackID uint32
+
+	// Weapon is the resolved weapon definition (nil = sword_shield).
+	Weapon *WeaponDef
+	// Stamina is the 0..1000 stamina pool (heavy attacks and blocking spend it).
+	Stamina          int
+	StaminaRegenTick uint32
+	Exhausted        bool
+	// ChargeTicks is the charge length (ticks since the press) of a launched
+	// heavy attack; the charge factor uses it.
+	ChargeTicks int
+	// PrimaryHeld counts consecutive real ticks with PRIMARY down (hold to
+	// heavy); LightOfPress marks a light attack started by that press.
+	PrimaryHeld  int
+	LightOfPress bool
+	// ParryReadyTick / BlockParryAt implement the block parry window: a real
+	// BLOCK edge opens a CombatParryWindowTicks window when the cooldown has
+	// passed (BlockParryAt = the tick it opened, 0 = none).
+	ParryReadyTick uint32
+	BlockParryAt   uint32
+	// CCUntilTick is the end (exclusive) of STAGGER/STUN.
+	CCUntilTick uint32
+	// NoStamina marks the last action attempt failed for lack of stamina.
+	NoStamina bool
+	// KnockbackX/Z is the horizontal knockback (m/s) of a STAGGER, decaying
+	// linearly until CCUntilTick.
+	KnockbackX, KnockbackZ float64
 }
 
-// NewCombatState returns a character at rest.
+// NewCombatState returns a character at rest with full stamina and the
+// default (sword_shield) weapon.
 func NewCombatState() *CombatState {
-	return &CombatState{HitTargets: map[uint16]bool{}}
+	return &CombatState{
+		Stamina: CombatStaminaMax, Weapon: SwordShieldWeapon(),
+		HitTargets: map[uint16]bool{},
+	}
 }
 
-// Reset returns the state to rest (respawn).
+// Reset returns the state to rest (respawn): full stamina, no action, no
+// control, combo restart, weapon kept.
 func (c *CombatState) Reset() {
 	c.Action = ActionNone
 	c.Attack = nil
+	c.ActionTick = 0
+	c.ComboStep = 0
 	c.PendingLink = false
+	c.AttackID = 0
 	c.HitTargets = map[uint16]bool{}
+	c.Stamina = CombatStaminaMax
+	c.StaminaRegenTick = 0
+	c.Exhausted = false
+	c.ChargeTicks = 0
+	c.PrimaryHeld = 0
+	c.LightOfPress = false
+	c.ParryReadyTick = 0
+	c.BlockParryAt = 0
+	c.CCUntilTick = 0
+	c.NoStamina = false
+	c.KnockbackX, c.KnockbackZ = 0, 0
 }
 
-// Relative is the tick offset since the current action started (0 when at rest).
+// WeaponOf returns the resolved weapon (sword_shield when unset).
+func (c *CombatState) weapon() *WeaponDef {
+	if c.Weapon != nil {
+		return c.Weapon
+	}
+	return SwordShieldWeapon()
+}
+
+// SetWeapon assigns the weapon and resets the action state to rest.
+func (c *CombatState) SetWeapon(w *WeaponDef) {
+	c.Weapon = w
+	c.Reset()
+}
+
+// Relative is the tick offset since the current action started (-1 at rest).
 func (c *CombatState) Relative(tick uint32) int {
 	if c.Action == ActionNone {
 		return -1
@@ -126,76 +246,411 @@ func (c *CombatState) Relative(tick uint32) int {
 	return int(tick - c.ActionTick)
 }
 
-// Step advances the action machine one tick and returns the movement output
-// (ActionMachine.step + _fill_output subset). prevButtons is the character's
-// button mask of the previous tick (before this input was applied).
-func (c *CombatState) Step(in Input, grounded bool, tick uint32, prevButtons uint16) ActionOutput {
-	justPressed := in.Buttons &^ prevButtons
+// IsAttackAction mirrors hfsm _is_attack_action: LIGHT, HEAVY or CHARGE.
+func (c *CombatState) IsAttackAction() bool {
+	return c.Action == ActionLight || c.Action == ActionHeavy || c.Action == ActionCharge
+}
 
-	if c.Action != ActionNone {
-		rel := int(tick - c.ActionTick)
-		atk := c.Attack
-		if rel >= atk.TotalTicks() {
-			// Action over: link the stored press or return to rest.
-			if c.PendingLink && grounded {
-				c.startLight(in, tick)
-			} else {
-				c.Action = ActionNone
-				c.Attack = nil
-				c.PendingLink = false
+// PhaseAt mirrors ActionMachine.phase: windup [0, windup), active
+// [windup, active_to), recovery, none.
+func (c *CombatState) PhaseAt(tick uint32) int {
+	if c.Action == ActionCharge {
+		return PhaseWindup
+	}
+	if (c.Action != ActionLight && c.Action != ActionHeavy) || c.Attack == nil {
+		return PhaseNone
+	}
+	rel := int(tick - c.ActionTick)
+	if rel < c.Attack.WindupTicks {
+		return PhaseWindup
+	}
+	if rel < c.Attack.ActiveTo() {
+		return PhaseActive
+	}
+	return PhaseRecovery
+}
+
+// ActiveAttackAt returns the attack in its active window at tick (nil if none).
+func (c *CombatState) ActiveAttackAt(tick uint32) *AttackDef {
+	if c.Action != ActionLight && c.Action != ActionHeavy {
+		return nil
+	}
+	atk := c.Attack
+	if atk == nil {
+		return nil
+	}
+	rel := int(tick - c.ActionTick)
+	if rel >= atk.ActiveFrom() && rel < atk.ActiveTo() {
+		return atk
+	}
+	return nil
+}
+
+// ActionByteAt is the wire action byte of docs/abilities.md section 5.5:
+// bits 0-3 the action, 4-5 the phase, 6-7 the light combo step (0..2).
+func (c *CombatState) ActionByteAt(tick uint32) uint8 {
+	step := 0
+	if c.Action == ActionLight {
+		// ComboStep is the NEXT combo index; the current one is step-1 mod n.
+		n := len(c.weapon().LightCombo)
+		if n > 0 {
+			step = (c.ComboStep + n - 1) % n
+		}
+	}
+	return uint8(c.Action&15) | uint8(c.PhaseAt(tick)&3)<<4 | uint8(step&3)<<6
+}
+
+// Step advances the action machine one tick (ActionMachine.step subset) and
+// returns how the character must move this tick. prevButtons is the button
+// mask of the previous tick (edges are derived from it).
+func (c *CombatState) Step(in Input, grounded bool, tick uint32, prevButtons uint16) ActionOutput {
+	w := c.weapon()
+	down := in.Buttons &^ btnSubstituted
+	justPressed := down &^ prevButtons
+
+	// 1. actions that end.
+	c.finishExpired(tick, w, grounded)
+	blockDown := down&btnBlock != 0
+	if c.Action == ActionBlock {
+		if !blockDown || !grounded || !w.CanBlock {
+			c.toNone()
+		}
+	}
+	if c.Action == ActionCharge {
+		c.runCharge(tick, w, down)
+	}
+
+	// 2. stamina regeneration (not while blocking or charging).
+	c.regenStamina(tick, w)
+
+	// 3. block: level-based, starts from NONE only; a real edge opens the
+	// parry window when the cooldown has passed.
+	if c.Action == ActionNone && blockDown && grounded && w.CanBlock && !c.Exhausted {
+		c.Action = ActionBlock
+		c.Attack = nil
+		c.ActionTick = tick
+		c.BlockParryAt = 0
+		if justPressed&btnBlock != 0 && tick >= c.ParryReadyTick && CombatParryWindowTicks > 0 {
+			c.ParryReadyTick = tick + CombatParryCooldownTicks
+			c.BlockParryAt = tick
+		}
+	}
+
+	// 4. PRIMARY: edge, held and released (not while blocking).
+	if c.Action != ActionBlock {
+		if down&btnPrimary != 0 {
+			if justPressed&btnPrimary != 0 {
+				if c.Action != ActionCharge {
+					c.PrimaryHeld = 1
+					if c.Action == ActionNone && grounded {
+						c.tryStartLight(tick, w)
+					} else if c.Action == ActionLight && c.Attack != nil &&
+						c.Attack.ComboWindowTicks > 0 {
+						// Combo link: stored and applied when the recovery ends.
+						end := c.ActionTick + uint32(c.Attack.TotalTicks())
+						if tick >= end-uint32(c.Attack.ComboWindowTicks+CombatInputBufferTicks) {
+							c.PendingLink = true
+						}
+					}
+				}
+			} else if c.PrimaryHeld > 0 {
+				if c.PrimaryHeld < 255 {
+					c.PrimaryHeld++
+				}
+				if c.Action == ActionLight && c.LightOfPress &&
+					c.PrimaryHeld >= CombatHoldToHeavyTicks && c.Attack != nil {
+					if rel := int(tick - c.ActionTick); rel < c.Attack.WindupTicks {
+						c.tryCharge(tick, w)
+					}
+				}
 			}
-		} else if justPressed&btnPrimary != 0 && rel >= atk.ComboWindowFrom() {
-			c.PendingLink = true
+		} else {
+			c.PrimaryHeld = 0
+			c.LightOfPress = false
 		}
 	}
 
 	if c.Action == ActionNone {
-		if justPressed&btnPrimary != 0 && grounded {
-			c.startLight(in, tick)
-		} else {
-			return RestOutput()
-		}
+		return RestOutput()
 	}
-
-	return c.output(tick)
+	return c.output(tick, w)
 }
 
-// output mirrors _fill_output for a light attack.
-func (c *CombatState) output(tick uint32) ActionOutput {
-	out := RestOutput()
-	atk := c.Attack
-	out.ScaledMovement = true
-	out.MoveScale = atk.MoveSpeedScale
-	out.AllowJump = false
-	out.AllowSprint = false
-	rel := int(tick - c.ActionTick)
-	if rel < atk.ActiveTo() {
-		out.LungeSpeed = atk.LungeSpeed
-		out.TurnRate = atk.TurnRate
-		if rel == 0 {
-			out.SnapYaw = true
+// finishExpired ends Light/Heavy (linking the stored combo press or going to
+// rest) and Stagger/Stun.
+func (c *CombatState) finishExpired(tick uint32, w *WeaponDef, grounded bool) {
+	switch c.Action {
+	case ActionLight, ActionHeavy:
+		if c.Attack == nil || int(tick-c.ActionTick) >= c.Attack.TotalTicks() {
+			linked := c.Action == ActionLight && c.PendingLink && grounded && len(w.LightCombo) > 0
+			c.toNone()
+			if linked {
+				c.startLight(tick, w)
+			} else {
+				c.ComboStep = 0
+			}
 		}
-	} else {
-		out.TurnRate = 0
+	case ActionStagger, ActionStun:
+		if tick >= c.CCUntilTick {
+			c.toNone()
+		}
 	}
-	return out
 }
 
-// startLight begins the next combo step (mirror of _try_start_light).
-func (c *CombatState) startLight(in Input, tick uint32) {
-	index := c.ComboStep
-	if index >= len(LightCombo) {
-		index = len(LightCombo) - 1
+func (c *CombatState) toNone() {
+	c.Action = ActionNone
+	c.Attack = nil
+	c.ChargeTicks = 0
+	c.PendingLink = false
+	c.LightOfPress = false
+	c.KnockbackX, c.KnockbackZ = 0, 0
+}
+
+// tryStartLight starts the next light combo step if the stamina allows.
+func (c *CombatState) tryStartLight(tick uint32, w *WeaponDef) bool {
+	if len(w.LightCombo) == 0 {
+		return false
 	}
-	atk := LightCombo[index]
+	idx := c.ComboStep
+	if idx >= len(w.LightCombo) {
+		idx = len(w.LightCombo) - 1
+	}
+	atk := w.LightCombo[idx]
+	if atk.StaminaCost > 0 && c.Stamina < atk.StaminaCost {
+		c.NoStamina = true
+		return true // the press is consumed (dropped for lack of stamina)
+	}
+	if atk.StaminaCost > 0 {
+		c.drainStamina(atk.StaminaCost, tick)
+	}
+	c.startLightWith(tick, w, atk, idx)
+	return true
+}
+
+func (c *CombatState) startLight(tick uint32, w *WeaponDef) {
+	if len(w.LightCombo) == 0 {
+		return
+	}
+	idx := c.ComboStep
+	if idx >= len(w.LightCombo) {
+		idx = len(w.LightCombo) - 1
+	}
+	c.startLightWith(tick, w, w.LightCombo[idx], idx)
+}
+
+func (c *CombatState) startLightWith(tick uint32, w *WeaponDef, atk *AttackDef, idx int) {
 	c.Action = ActionLight
 	c.Attack = atk
 	c.ActionTick = tick
-	c.ComboStep = (index + 1) % len(LightCombo)
+	c.ComboStep = (idx + 1) % len(w.LightCombo)
 	c.PendingLink = false
-	c.nextAttackID++
-	c.AttackID = c.nextAttackID
+	c.AttackID = uint32(atk.ID)
 	c.HitTargets = map[uint16]bool{}
+	c.ChargeTicks = 0
+	// Holding the button that started this light turns it into a charge.
+	c.LightOfPress = c.PrimaryHeld > 0
+}
+
+// tryCharge converts the light attack started by the held press into the
+// heavy attack's charge while still in its windup (ActionMachine._try_charge).
+func (c *CombatState) tryCharge(tick uint32, w *WeaponDef) {
+	if w.Heavy == nil || c.Exhausted {
+		return
+	}
+	if w.Heavy.StaminaCost > 0 && c.Stamina < w.Heavy.StaminaCost {
+		c.NoStamina = true
+		return
+	}
+	c.PendingLink = false
+	c.LightOfPress = false
+	c.Action = ActionCharge
+	c.Attack = w.Heavy
+	c.ChargeTicks = 0
+	c.AttackID = uint32(w.Heavy.ID)
+	c.HitTargets = map[uint16]bool{}
+	// ActionTick is kept: the charge counts from the press (ActionMachine).
+}
+
+// runCharge releases the heavy on release (waiting for the minimum charge) or
+// on reaching the maximum charge.
+func (c *CombatState) runCharge(tick uint32, w *WeaponDef, down uint16) {
+	heavy := c.Attack
+	if heavy == nil {
+		c.toNone()
+		return
+	}
+	charge := int(tick - c.ActionTick)
+	live := down&btnPrimary != 0 && c.PrimaryHeld > 0
+	if live {
+		if charge >= heavy.ChargeMaxTicks {
+			c.launchHeavy(tick, heavy)
+		}
+		return
+	}
+	if charge >= heavy.ChargeMinTicks {
+		c.launchHeavy(tick, heavy)
+	}
+}
+
+func (c *CombatState) launchHeavy(tick uint32, heavy *AttackDef) {
+	if heavy.StaminaCost > 0 && c.Stamina < heavy.StaminaCost {
+		c.NoStamina = true
+		c.toNone()
+		return
+	}
+	if heavy.StaminaCost > 0 {
+		c.drainStamina(heavy.StaminaCost, tick)
+	}
+	charge := int(tick - c.ActionTick)
+	if charge > heavy.ChargeMaxTicks {
+		charge = heavy.ChargeMaxTicks
+	}
+	c.ChargeTicks = charge
+	c.Action = ActionHeavy
+	c.Attack = heavy
+	c.ActionTick = tick
+	c.ComboStep = 0
+	c.AttackID = uint32(heavy.ID)
+	c.HitTargets = map[uint16]bool{}
+	c.PrimaryHeld = 0
+	c.LightOfPress = false
+}
+
+func (c *CombatState) regenStamina(tick uint32, w *WeaponDef) {
+	if tick < c.StaminaRegenTick {
+		return
+	}
+	if c.Action == ActionBlock || c.Action == ActionCharge {
+		return
+	}
+	if c.Stamina < CombatStaminaMax {
+		rate := CombatStaminaRegenPerTick
+		if c.Exhausted {
+			rate = CombatExhaustedRegenPerTick
+		}
+		c.Stamina += rate
+		if c.Stamina > CombatStaminaMax {
+			c.Stamina = CombatStaminaMax
+		}
+	}
+	if c.Exhausted && c.Stamina > CombatExhaustedExitThreshold {
+		c.Exhausted = false
+	}
+}
+
+// drainStamina subtracts amount (never below 0), delays regeneration and
+// triggers exhaustion on reaching 0 (ActionMachine.drain_stamina).
+func (c *CombatState) drainStamina(amount int, tick uint32) {
+	if amount <= 0 {
+		return
+	}
+	c.Stamina -= amount
+	if c.Stamina < 0 {
+		c.Stamina = 0
+	}
+	c.StaminaRegenTick = tick + uint32(CombatStaminaRegenDelayTicks)
+	if c.Stamina == 0 {
+		c.Exhausted = true
+	}
+}
+
+// ImposeStagger interrupts the current action with STAGGER until untilTick
+// (exclusive) and a decaying horizontal knockback (ActionMachine.impose_stagger).
+func (c *CombatState) ImposeStagger(tick, untilTick uint32, knockback Vec3) {
+	if c.Action == ActionDead {
+		return
+	}
+	c.Action = ActionStagger
+	c.Attack = nil
+	c.ActionTick = tick
+	c.CCUntilTick = untilTick
+	c.PendingLink = false
+	c.PrimaryHeld = 0
+	c.LightOfPress = false
+	c.ChargeTicks = 0
+	c.KnockbackX, c.KnockbackZ = knockback.X, knockback.Z
+}
+
+// ImposeStun interrupts with STUN until untilTick (exclusive).
+func (c *CombatState) ImposeStun(tick, untilTick uint32) {
+	if c.Action == ActionDead {
+		return
+	}
+	c.Action = ActionStun
+	c.Attack = nil
+	c.ActionTick = tick
+	c.CCUntilTick = untilTick
+	c.PendingLink = false
+	c.PrimaryHeld = 0
+	c.LightOfPress = false
+	c.ChargeTicks = 0
+	c.KnockbackX, c.KnockbackZ = 0, 0
+}
+
+// output mirrors ActionMachine._fill_output for the simulated actions.
+func (c *CombatState) output(tick uint32, w *WeaponDef) ActionOutput {
+	out := RestOutput()
+	switch c.Action {
+	case ActionLight, ActionHeavy:
+		atk := c.Attack
+		if atk == nil {
+			return out
+		}
+		out.ScaledMovement = true
+		out.MoveScale = atk.MoveSpeedScale
+		out.AllowJump = false
+		out.AllowSprint = false
+		rel := int(tick - c.ActionTick)
+		if rel < atk.ActiveTo() {
+			out.LungeSpeed = atk.LungeSpeed
+			out.TurnRate = atk.TurnRate
+			if rel == 0 {
+				out.SnapYaw = true
+			}
+		} else {
+			out.TurnRate = 0
+		}
+	case ActionCharge:
+		heavy := c.Attack
+		if heavy == nil {
+			return out
+		}
+		out.ScaledMovement = true
+		out.MoveScale = heavy.ChargeMoveScale
+		out.TurnRate = heavy.ChargeTurnRate
+		out.AllowJump = false
+		out.AllowSprint = false
+	case ActionBlock:
+		out.ScaledMovement = true
+		out.MoveScale = w.BlockMoveScale
+		out.TurnRate = w.BlockTurnRate
+		out.AllowSprint = false
+	case ActionStagger:
+		out.ScaledMovement = true
+		out.MoveScale = 0
+		out.TurnRate = 0
+		out.AllowJump = false
+		out.AllowSprint = false
+		if c.CCUntilTick > c.ActionTick && (c.KnockbackX != 0 || c.KnockbackZ != 0) {
+			dur := float64(c.CCUntilTick - c.ActionTick)
+			f := float64(int(c.CCUntilTick)-int(tick)) / dur
+			if f < 0 {
+				f = 0
+			}
+			if f > 1 {
+				f = 1
+			}
+			out.ForcedVelocity = true
+			out.Velocity = Vec3{X: c.KnockbackX * f, Z: c.KnockbackZ * f}
+		}
+	case ActionStun, ActionDead:
+		out.ScaledMovement = true
+		out.MoveScale = 0
+		out.TurnRate = 0
+		out.AllowJump = false
+		out.AllowSprint = false
+	}
+	return out
 }
 
 // SectorHitsCapsule ports HitShapes.sector_hits_capsule exactly: a horizontal
@@ -263,4 +718,121 @@ func SectorHitsBox(origin Vec3, yaw float64, shape HitShape, center, half Vec3) 
 	cosAngle := (fx*dx + fz*dz) / dist
 	angle := math.Acos(math.Max(-1, math.Min(1, cosAngle)))
 	return angle <= shape.AngleDeg*math.Pi/180*0.5+eps
+}
+
+// --- Damage formula (scripts/shared/combat/damage_formula.gd) ---------------
+
+// DamageResult is DamageFormula.Result.
+type DamageResult struct {
+	Damage      int
+	Absorbed    int
+	StaminaCost int
+	Critical    bool
+	GuardBreak  bool
+}
+
+// ChargeFactor is DamageFormula.charge_factor: lerp(1, scale, progress)
+// clamped to [0, 1]; 1 for an attack without charge or below the minimum.
+func ChargeFactor(chargeTicks, chargeMin, chargeMax int, chargeDamageScale float64) float64 {
+	if chargeMax <= chargeMin {
+		return 1.0
+	}
+	progress := float64(chargeTicks-chargeMin) / float64(chargeMax-chargeMin)
+	if progress < 0 {
+		progress = 0
+	}
+	if progress > 1 {
+		progress = 1
+	}
+	return 1.0 + (chargeDamageScale-1.0)*progress
+}
+
+// ComputeDamageFormula ports DamageFormula.compute for the slice's stat
+// defaults (no armor, no resistance, no status modifiers): charge factor,
+// critical multiplier, block mitigation and block stamina/guard break.
+func ComputeDamageFormula(baseDamage, chargeTicks, chargeMin, chargeMax int,
+	chargeDamageScale float64, critical, blocked bool, blockMitigation, blockStaminaPerDamage float64,
+	defenderStamina int) DamageResult {
+	var res DamageResult
+	res.Critical = critical
+	gross := float64(baseDamage) * ChargeFactor(chargeTicks, chargeMin, chargeMax, chargeDamageScale)
+	if critical {
+		gross *= CombatCritMultiplier
+	}
+	absorbed := 0.0
+	if blocked {
+		mitigation := blockMitigation
+		if mitigation < 0 {
+			mitigation = 0
+		}
+		if mitigation > 1 {
+			mitigation = 1
+		}
+		mitigated := gross * mitigation
+		needed := int(math.Round(mitigated * blockStaminaPerDamage))
+		available := defenderStamina
+		if available < 0 {
+			available = 0
+		}
+		if available >= needed {
+			absorbed = mitigated
+			res.StaminaCost = needed
+		} else {
+			// needed > available >= 0: the guard holds the proportional part
+			// and breaks.
+			if needed > 0 {
+				absorbed = mitigated * float64(available) / float64(needed)
+			}
+			res.StaminaCost = available
+			res.GuardBreak = true
+		}
+		res.Absorbed = int(math.Round(absorbed))
+	}
+	remaining := gross - absorbed
+	if remaining > 0.001 {
+		res.Damage = int(math.Round(remaining))
+		if res.Damage < 1 {
+			res.Damage = 1
+		}
+	}
+	return res
+}
+
+// IsBackstab ports DamageFormula.is_backstab: the attacker is behind the
+// victim when more than angleDeg from the victim's body yaw, horizontally
+// (at the exact edge it is not; no horizontal direction is not a backstab).
+func IsBackstab(attackerPos, victimPos Vec3, victimYaw float64, angleDeg float64) bool {
+	dx, dz := attackerPos.X-victimPos.X, attackerPos.Z-victimPos.Z
+	dist := math.Hypot(dx, dz)
+	if dist < 0.0001 {
+		return false
+	}
+	fx, fz := -math.Sin(victimYaw), -math.Cos(victimYaw)
+	cos := (fx*dx + fz*dz) / dist
+	if cos > 1 {
+		cos = 1
+	}
+	if cos < -1 {
+		cos = -1
+	}
+	return math.Acos(cos) > angleDeg*math.Pi/180
+}
+
+// InFront ports HitShapes.is_in_front: the attacker is inside the frontal
+// cone of the defender (total coneDeg).
+func InFront(defenderPos Vec3, defenderYaw float64, attackerPos Vec3, coneDeg float64) bool {
+	dx, dz := attackerPos.X-defenderPos.X, attackerPos.Z-defenderPos.Z
+	dist := math.Hypot(dx, dz)
+	if dist < 0.0001 {
+		return true
+	}
+	fx, fz := -math.Sin(defenderYaw), -math.Cos(defenderYaw)
+	cos := (fx*dx + fz*dz) / dist
+	if cos > 1 {
+		cos = 1
+	}
+	if cos < -1 {
+		cos = -1
+	}
+	return math.Acos(cos) <= coneDeg*math.Pi/180*0.5+1e-9
 }

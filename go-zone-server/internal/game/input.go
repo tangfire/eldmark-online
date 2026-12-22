@@ -49,7 +49,9 @@ func (in Input) HasButton(b uint16) bool { return in.Buttons&b != 0 }
 const (
 	btnJump        = protocol.BtnJump
 	btnSprint      = protocol.BtnSprint
+	btnDodge       = protocol.BtnDodge
 	btnPrimary     = protocol.BtnPrimary
+	btnBlock       = protocol.BtnBlock
 	btnSubstituted = protocol.BtnSubstitut
 )
 

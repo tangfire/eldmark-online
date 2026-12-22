@@ -365,6 +365,11 @@ func (w *World) SpawnNpc(name string, def NpcDefinition, pos Vec3, yaw float64, 
 		Health: def.MaxHealth, MaxHealth: def.MaxHealth,
 		SpawnPos: pos, SpawnYaw: yaw,
 	}
+	if def.Weapon != nil {
+		e.Combat.SetWeapon(def.Weapon)
+	} else if wdef := NpcWeapon(def.WeaponID); wdef != nil {
+		e.Combat.SetWeapon(wdef)
+	}
 	e.Npc = newNpcBrain(def, id, spawnTick)
 	e.Npc.restYaw = yaw
 	e.Npc.stuckRef = pos
