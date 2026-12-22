@@ -247,7 +247,7 @@ func scriptedPartyInputs(w *World, players []*Entity, tick uint32) map[uint16]In
 		if e.Type != EntityNpc || e.Dead {
 			continue
 		}
-		if e.Name == "Ford Captain" {
+		if e.Name == "Ford Captain" || e.Name == "Garrison Captain" {
 			target = e
 			break
 		}

@@ -518,6 +518,10 @@ func (w *World) RemoveEntity(netID uint16, reason uint8) {
 	delete(w.history, netID)
 	delete(w.contributions, netID) // the life's ledger dies with the body
 	w.removeExtraRef(netID)
+	// A removed body neither holds attack tokens nor keeps claims against
+	// it (a leaver/retired NPC must not leave stale entries in the table).
+	w.releaseNpcTokens(netID)
+	delete(w.npcTokens, netID)
 	for i, id := range w.order {
 		if id == netID {
 			w.order = append(w.order[:i], w.order[i+1:]...)
