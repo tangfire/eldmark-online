@@ -161,6 +161,10 @@ type Geometry struct {
 	// convex hulls are counted and consumed as their AABB (tents: convex,
 	// no openings); concave meshes become wall triangles.
 	convexCount, concaveCount int
+
+	// M6-3B: lazily built navigation graph over this geometry (nav.go).
+	navOnce sync.Once
+	navGrid *navGrid
 }
 
 // LoadCollisionGeometry parses the exported JSON and validates the format.

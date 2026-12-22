@@ -190,8 +190,20 @@ type NpcBrain struct {
 	restUntil  uint32
 	restYaw    float64
 	// routeVia: intermediate route point the guard finishes before heading
-	// to route[routeIndex] (-1 = straight to the goal); see patrolVia.
+	// to route[routeIndex] (-1 = straight to the goal); see patrolVia. Only
+	// used without navigation (flat model); with geometry the steering
+	// follows the navigation path (M6-3B).
 	routeVia int
+	// Navigation (M6-3B; hfsm _path/_path_tick/_path_goal/_path_index): the
+	// walk path, the waypoint being followed, the tick and goal it was
+	// computed for, and the gate state it was computed under (a change
+	// forces a repath).
+	path        []Vec3
+	pathIndex   int
+	pathTick    uint32
+	pathGoal    Vec3
+	pathGate    GateBlocker
+	pathHasGate bool
 	// Stuck detection (hfsm _stuck_reference/_stuck_tick/_stuck_count/
 	// _wants_to_move).
 	stuckRef   Vec3
@@ -284,9 +296,13 @@ func (b *NpcBrain) think(tick uint32, self *Entity, w *World) {
 			break
 		}
 		waypoint := goal
-		if b.routeVia >= 0 {
-			// Finish the intermediate point first (see patrolVia); reaching
-			// it advances the via along the route direction.
+		if w != nil && w.Arena.Geometry != nil {
+			// M6-3B: real navigation (path along the walkable cells; the
+			// ramp/walkway are reached through their foot, never cut).
+			waypoint = b.steer(goal, pos, tick, self, w)
+		} else if b.routeVia >= 0 {
+			// Flat model (no navigation): finish the intermediate point
+			// first (see patrolVia).
 			if horizontalDist(pos, b.route[b.routeVia]) <= NpcPatrolDepartDistance {
 				b.routeVia += b.routeDir
 				if b.routeVia < 0 || b.routeVia >= len(b.route) || b.routeVia == b.routeIndex {
@@ -363,6 +379,7 @@ func (b *NpcBrain) enterState(state NpcState, tick uint32, pos Vec3) {
 	b.stuckRef = pos
 	b.wantsMove = false
 	b.routeVia = -1
+	b.clearPath()
 }
 
 // patrolVia picks the intermediate route point a patrolling guard finishes
@@ -391,6 +408,67 @@ func (b *NpcBrain) patrolVia(pos Vec3) int {
 		return 0
 	}
 	return -1
+}
+
+// clearPath drops the current navigation path (the next steer recomputes
+// it): state changes, stuck repaths, death/respawn and re-role.
+func (b *NpcBrain) clearPath() {
+	b.path = nil
+	b.pathIndex = 0
+	b.pathTick = 0
+	b.pathGoal = Vec3{}
+	b.pathHasGate = false
+}
+
+// steer returns the point to walk toward for `goal` from `pos` (hfsm
+// _steer): direct when the goal is close and the straight line is walkable,
+// otherwise through the navigation path (M6-3B). Without geometry (flat
+// model) it returns the goal itself, like has_navigation() false upstream.
+func (b *NpcBrain) steer(goal, pos Vec3, tick uint32, self *Entity, w *World) Vec3 {
+	if w == nil || w.Arena.Geometry == nil {
+		return goal
+	}
+	realm := 0
+	if self != nil {
+		realm = self.Side
+	}
+	gate := GateBlocker{}
+	if gb := w.gateBlocker(); gb != nil {
+		gate = *gb
+	}
+	if horizontalDist(pos, goal) < NpcDirectDistance && math.Abs(goal.Y-pos.Y) < NpcDirectMaxHeight &&
+		w.navDirectOK(pos, goal, realm) {
+		b.clearPath()
+		return goal
+	}
+	need := len(b.path) == 0 || tick-b.pathTick >= NpcRepathTicks ||
+		distance3(b.pathGoal, goal) > NpcRepathGoalDistance ||
+		!b.pathHasGate || b.pathGate != gate
+	if need {
+		if len(b.path) > 0 {
+			w.navReplans.Add(1)
+		}
+		path := w.NavPath(pos, goal, realm)
+		b.path = path
+		b.pathTick = tick
+		b.pathGoal = goal
+		b.pathGate = gate
+		b.pathHasGate = true
+		b.pathIndex = 0
+		if len(path) > 1 {
+			b.pathIndex = 1
+		}
+	}
+	if len(b.path) == 0 {
+		return goal
+	}
+	for b.pathIndex < len(b.path)-1 && horizontalDist(pos, b.path[b.pathIndex]) < NpcWaypointDistance {
+		b.pathIndex++
+	}
+	if b.pathIndex >= len(b.path) {
+		b.pathIndex = len(b.path) - 1
+	}
+	return b.path[b.pathIndex]
 }
 
 // walkTo plans one tick's walk toward goal at speedScale of run speed
@@ -434,6 +512,8 @@ func (b *NpcBrain) checkStuck(tick uint32, pos Vec3, w *World) {
 	moved := horizontalDist(pos, b.stuckRef)
 	if b.wantsMove && moved < NpcStuckMinMove {
 		b.stuckCount++
+		// hfsm _check_stuck: _path_tick = -1000 -> the next steer recomputes.
+		b.clearPath()
 		if b.stuckCount >= NpcMaxStuck {
 			switch b.State {
 			case NpcCombat:
@@ -534,20 +614,26 @@ func (b *NpcBrain) thinkCombat(tick uint32, self *Entity, w *World) {
 		b.planMoveX, b.planMoveY = 127, 0
 		return
 	}
-	// Chase at chase_speed_scale of run speed (0.85 -> 108 of 127).
+	// Chase at chase_speed_scale of run speed (0.85 -> 108 of 127), steered
+	// through the navigation path when the straight line is blocked
+	// (hfsm _close_in -> _walk_to -> _steer).
+	wp := b.steer(target.Char.Pos, pos, tick, self, w)
+	b.planYaw = yawToward(pos, wp)
 	b.planMoveX, b.planMoveY = 0, int8(math.Round(b.Def.ChaseSpeedScale*127))
 }
 
 func (b *NpcBrain) thinkReturn(tick uint32, self *Entity, w *World) {
 	post := self.SpawnPos
 	pos := self.Char.Pos
-	b.planYaw = yawToward(pos, post)
 	b.planButtons = 0
 	teleport := tick-b.returnStartTick >= NpcReturnMaxTicks || b.stuckCount >= NpcMaxStuck
 	if horizontalDist(pos, post) <= 1.5 || teleport {
 		// Arrived (or the upstream teleport after RETURN_MAX_TICKS /
 		// MAX_STUCK): home, regenerated, back to rest.
 		if horizontalDist(pos, post) > 1.5 {
+			if w != nil {
+				w.npcTeleports.Add(1)
+			}
 			self.Char.Pos = post
 			self.Char.Vel = Vec3{}
 			self.Char.Grounded = true
@@ -555,8 +641,10 @@ func (b *NpcBrain) thinkReturn(tick uint32, self *Entity, w *World) {
 		b.arriveHome(tick, self.Char.Yaw, self)
 		return
 	}
-	b.planMoveX, b.planMoveY = 0, int8(math.Round(b.Def.ChaseSpeedScale*127))
-	b.wantsMove = true
+	// M6-3B: walk home through the navigation path (hfsm _think_return ->
+	// _walk_to -> _steer); the teleport stays only as the bounded recovery.
+	wp := b.steer(post, pos, tick, self, w)
+	b.walkTo(wp, pos, b.Def.ChaseSpeedScale)
 }
 
 // arriveHome is the upstream _arrive_home: regenerated at the post, the
@@ -606,6 +694,7 @@ func (b *NpcBrain) beginReturn(tick uint32, w *World) {
 	b.stuckCount = 0
 	b.wantsMove = false
 	b.planButtons = 0
+	b.clearPath()
 }
 
 // OnRespawn resets the brain for a spawner respawn: a fresh brain in all
@@ -627,6 +716,7 @@ func (b *NpcBrain) OnRespawn(tick uint32, spawnYaw float64) {
 	b.stuckCount = 0
 	b.stuckTick = tick
 	b.wantsMove = false
+	b.clearPath()
 	b.nextThinkTick = tick + uint32(int(b.NetID)%NpcThinkIntervalTicks)
 }
 
@@ -782,6 +872,12 @@ func horizontalDist(a, b Vec3) float64 {
 	dx := a.X - b.X
 	dz := a.Z - b.Z
 	return math.Sqrt(dx*dx + dz*dz)
+}
+
+// distance3 is the full 3D distance (hfsm REPATH_GOAL_DISTANCE check).
+func distance3(a, b Vec3) float64 {
+	dx, dy, dz := a.X-b.X, a.Y-b.Y, a.Z-b.Z
+	return math.Sqrt(dx*dx + dy*dy + dz*dz)
 }
 
 // yawToward returns the look yaw whose forward vector (-sin, -cos) points

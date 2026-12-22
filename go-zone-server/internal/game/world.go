@@ -181,6 +181,13 @@ type World struct {
 	deaths         atomic.Uint64
 	respawns       atomic.Uint64
 	patrolStuck    atomic.Uint64
+	// M6-3B: forced resets of an NPC (the RETURN teleport after
+	// RETURN_MAX_TICKS / MAX_STUCK) and the navigation counters.
+	npcTeleports   atomic.Uint64
+	navSearches    atomic.Uint64
+	navFailures    atomic.Uint64
+	navReplans     atomic.Uint64
+	navSearchNanos atomic.Uint64
 
 	// InputDebug logs one line per player tick that carries buttons or an
 	// active combat action (cmd flag -debug-inputs): the E2E trace that
@@ -212,6 +219,74 @@ func (w *World) Respawns() uint64       { return w.respawns.Load() }
 // PatrolStuck counts bounded-recovery events: a patrolling NPC that could
 // not advance for MAX_STUCK checks skipped the unreachable point (M6-3A).
 func (w *World) PatrolStuck() uint64 { return w.patrolStuck.Load() }
+
+// NpcTeleports counts forced resets of an NPC (M6-3B): the RETURN teleport
+// after RETURN_MAX_TICKS or MAX_STUCK consecutive stuck checks. Normal
+// reachable returns must not use it.
+func (w *World) NpcTeleports() uint64 { return w.npcTeleports.Load() }
+
+// NavSearches, NavFailures and NavReplans are the navigation counters
+// (M6-3B): path searches started, searches that found no path, and
+// recomputations of a path that already existed (goal moved, gate state
+// changed, stuck repath or deadline).
+func (w *World) NavSearches() uint64 { return w.navSearches.Load() }
+func (w *World) NavFailures() uint64 { return w.navFailures.Load() }
+func (w *World) NavReplans() uint64  { return w.navReplans.Load() }
+
+// NavSearchNanos is the accumulated wall time of the path searches.
+func (w *World) NavSearchNanos() uint64 { return w.navSearchNanos.Load() }
+
+// NpcDebugState is one NPC's brain state published for the acceptance
+// harness (M6-3B; /debug/npcs, opt-in): the server-side proof of which
+// guard chased which target and in what order the states changed.
+type NpcDebugState struct {
+	NetID      uint16     `json:"net_id"`
+	Name       string     `json:"name"`
+	State      uint8      `json:"state"`
+	TargetID   uint16     `json:"target_id"`
+	RouteIndex int        `json:"route_index"`
+	StuckCount int        `json:"stuck_count"`
+	PathLen    int        `json:"path_len"`
+	Pos        [3]float64 `json:"pos"`
+	Dead       bool       `json:"dead"`
+}
+
+// NpcDebugSnapshot is the immutable per-tick debug view (net id order,
+// world fields copied; never a live reference to the world).
+type NpcDebugSnapshot struct {
+	Tick        uint32          `json:"tick"`
+	NPCs        []NpcDebugState `json:"npcs"`
+	Teleports   uint64          `json:"teleports"`
+	PatrolStuck uint64          `json:"patrol_stuck"`
+	NavSearches uint64          `json:"nav_searches"`
+	NavFailures uint64          `json:"nav_failures"`
+	NavReplans  uint64          `json:"nav_replans"`
+}
+
+// NpcDebugSnapshot builds the immutable NPC debug view of this tick.
+func (w *World) NpcDebugSnapshot(tick uint32) *NpcDebugSnapshot {
+	snap := &NpcDebugSnapshot{Tick: tick,
+		Teleports:   w.npcTeleports.Load(),
+		PatrolStuck: w.patrolStuck.Load(),
+		NavSearches: w.navSearches.Load(),
+		NavFailures: w.navFailures.Load(),
+		NavReplans:  w.navReplans.Load(),
+	}
+	for _, id := range w.order {
+		e := w.entities[id]
+		if e.Type != EntityNpc || e.Npc == nil {
+			continue
+		}
+		snap.NPCs = append(snap.NPCs, NpcDebugState{
+			NetID: e.NetID, Name: e.Name, State: uint8(e.Npc.State),
+			TargetID: e.Npc.targetID, RouteIndex: e.Npc.routeIndex,
+			StuckCount: e.Npc.stuckCount, PathLen: len(e.Npc.path),
+			Pos:  [3]float64{e.Char.Pos.X, e.Char.Pos.Y, e.Char.Pos.Z},
+			Dead: e.Dead,
+		})
+	}
+	return snap
+}
 
 // Entity looks a body up by net id.
 func (w *World) Entity(netID uint16) *Entity {
@@ -583,6 +658,11 @@ func (w *World) applyHit(attacker, target *Entity, atk *AttackDef, tick uint32) 
 		}
 		target.RespawnTick = tick + uint32(respawnDelay)
 		target.Combat.Reset()
+		if target.Npc != nil {
+			// M6-3B: a dead NPC drops its navigation path; the respawn
+			// creates a fresh brain state (OnRespawn clears again).
+			target.Npc.clearPath()
+		}
 		w.deaths.Add(1)
 		w.emit(EventBody{Tick: tick, Kind: protocol.EventDeath, Target: target.NetID, Killer: attacker.NetID})
 		w.emit(EventBody{Tick: tick, Kind: protocol.EventKill, Target: target.NetID, Killer: attacker.NetID})

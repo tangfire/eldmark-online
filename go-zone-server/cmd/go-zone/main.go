@@ -71,6 +71,8 @@ func main() {
 			"zone_heartbeat interval toward the Nakama registry (0 = off; needs -nakama-addr)")
 		publicHost = flag.String("public-host", "",
 			"host advertised to clients in heartbeats (default: host part of -addr)")
+		npcDebug = flag.Bool("npc-debug", false,
+			"publish NPC brain states every tick at /debug/npcs (acceptance harness, M6-3B)")
 	)
 	flag.Parse()
 
@@ -143,6 +145,9 @@ func main() {
 			"capture_s", def.CaptureSeconds)
 	}
 	adapter := game.NewAdapter(world, game.VadoSpawns())
+	if *npcDebug {
+		adapter.SetNpcDebug(true)
+	}
 
 	// M5-3 combat rewards: an NPC kill by a player enqueues an HMAC-signed
 	// grant; the settler worker posts it to Nakama's settle_combat (never
@@ -405,9 +410,30 @@ func main() {
 			fmt.Fprintf(w, "game_deaths %d\n", adapter.World().Deaths())
 			// M6-3A: bounded patrol recovery events (unreachable point skipped)
 			fmt.Fprintf(w, "game_patrol_stuck %d\n", adapter.World().PatrolStuck())
+			// M6-3B: navigation counters (searches, failures, replans,
+			// forced resets, accumulated search time)
+			fmt.Fprintf(w, "game_nav_searches %d\n", adapter.World().NavSearches())
+			fmt.Fprintf(w, "game_nav_failures %d\n", adapter.World().NavFailures())
+			fmt.Fprintf(w, "game_nav_replans %d\n", adapter.World().NavReplans())
+			fmt.Fprintf(w, "game_nav_teleports %d\n", adapter.World().NpcTeleports())
+			fmt.Fprintf(w, "game_nav_search_us_total %d\n", adapter.World().NavSearchNanos()/1000)
 		})
 		// M6-1: JSON capacity/tick snapshot for scripts and tests
 		// (requirement8: record every zone's tick, sessions and capacity).
+		if *npcDebug {
+			// M6-3B: immutable per-tick NPC brain snapshot (state, target,
+			// route index, stuck, path length, counters) — published by the
+			// tick goroutine, never a live world read from HTTP.
+			mux.HandleFunc("/debug/npcs", func(w http.ResponseWriter, r *http.Request) {
+				snap := adapter.NpcDebug()
+				if snap == nil {
+					http.Error(w, "no npc snapshot yet", http.StatusServiceUnavailable)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(snap)
+			})
+		}
 		mux.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
 			rep := metricsSet.Snapshot(time.Second / time.Duration(*tickRate))
 			w.Header().Set("Content-Type", "application/json")

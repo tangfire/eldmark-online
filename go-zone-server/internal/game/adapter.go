@@ -37,6 +37,10 @@ type Adapter struct {
 	// same second are ordered by it; a restarted process gets a new
 	// instance generation and starts a fresh sequence space.
 	sampleSeq atomic.Uint64
+	// npcDebug publishes the NPC brain states every tick for the
+	// acceptance harness (/debug/npcs, opt-in; M6-3B).
+	npcDebug     atomic.Bool
+	npcDebugSnap atomic.Pointer[NpcDebugSnapshot]
 }
 
 // ChatPlayer is one in-world player in the published snapshot.
@@ -178,7 +182,17 @@ func (a *Adapter) Step(tick uint32, inputs map[zone.EntityID]protocol.Input, rew
 	}
 	a.world.Step(tick, converted)
 	a.publishChatSnapshot(tick)
+	if a.npcDebug.Load() {
+		a.npcDebugSnap.Store(a.world.NpcDebugSnapshot(tick))
+	}
 }
+
+// SetNpcDebug enables publishing the NPC debug snapshot every tick.
+func (a *Adapter) SetNpcDebug(on bool) { a.npcDebug.Store(on) }
+
+// NpcDebug returns the latest published NPC debug snapshot (nil before the
+// first tick or while disabled).
+func (a *Adapter) NpcDebug() *NpcDebugSnapshot { return a.npcDebugSnap.Load() }
 
 // ChatRecipients is the pure routing filter over a published snapshot:
 // same realm always, channel0 (say) additionally within reach meters in
