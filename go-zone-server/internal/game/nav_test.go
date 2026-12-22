@@ -324,11 +324,18 @@ func TestNavSearchBudgetAndCost(t *testing.T) {
 	if z := w.NavSearchZeroSamples(); z != 0 {
 		t.Errorf("nav search zero-clock samples = %d, want 0 with the high-resolution timer", z)
 	}
-	if avg > 2000 || mx > 8000 {
-		t.Errorf("nav search too slow: avg %.1f µs max %.1f µs (budget avg 2000 / max 8000 µs)", avg, mx)
-	}
-	if coldUs > 20000 {
-		t.Errorf("cold nav search %.1f µs exceeds 20 ms", coldUs)
+	// The wall-time budget is a release-build measure: -race instruments
+	// every memory access (~4-6x slower), so the behavior assertions above
+	// still run but the timing budget is reported only.
+	if raceEnabled {
+		t.Logf("nav search timing budget skipped under -race (avg %.1f µs, max %.1f µs instrumented)", avg, mx)
+	} else {
+		if avg > 2000 || mx > 8000 {
+			t.Errorf("nav search too slow: avg %.1f µs max %.1f µs (budget avg 2000 / max 8000 µs)", avg, mx)
+		}
+		if coldUs > 20000 {
+			t.Errorf("cold nav search %.1f µs exceeds 20 ms", coldUs)
+		}
 	}
 }
 

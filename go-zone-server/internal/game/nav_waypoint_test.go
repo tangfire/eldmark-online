@@ -484,6 +484,7 @@ func TestNavProgressDetector(t *testing.T) {
 		for i := 1; i <= limit; i++ {
 			tick := base + uint32(i)
 			b.wantsMove = true
+			b.navFollowing = true
 			b.checkNavProgress(tick, circle(tick), w)
 			if len(b.path) == 0 {
 				return i
@@ -552,6 +553,7 @@ func TestNavProgressDetector(t *testing.T) {
 		pos := Vec3{X: 40, Y: 10.2, Z: 5}
 		for tick := uint32(1); tick <= 900; tick++ {
 			b.wantsMove = true
+			b.navFollowing = true
 			if tick <= 60 {
 				pos.X += 0.02 // brief retreat: away from the waypoint for 1 s
 			} else {
@@ -572,6 +574,16 @@ func TestNavProgressDetector(t *testing.T) {
 		}
 		if w.NavStalls() != 0 || len(b.path) == 0 {
 			t.Fatalf("standing plan was treated as a stall: stalls=%d path=%d", w.NavStalls(), len(b.path))
+		}
+		// circling in combat (plan moves but does not follow the path) is not
+		// a navigation stall either
+		b.wantsMove = true
+		b.navFollowing = false
+		for tick := uint32(1501); tick <= 2100; tick++ {
+			b.checkNavProgress(tick, circle(tick), w)
+		}
+		if w.NavStalls() != 0 || len(b.path) == 0 {
+			t.Fatalf("non-path plan was treated as a stall: stalls=%d path=%d", w.NavStalls(), len(b.path))
 		}
 	})
 	t.Run("combat_and_return_escalation", func(t *testing.T) {

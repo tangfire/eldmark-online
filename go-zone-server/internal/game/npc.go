@@ -218,6 +218,11 @@ type NpcBrain struct {
 	navBestDist   float64
 	navBestTick   uint32
 	navStallCount int
+	// navFollowing is true when this think's plan steers along the path
+	// (steer returned a path waypoint). Circling in combat or swinging in
+	// place does not follow the path and must not be judged as a navigation
+	// stall (M6-3B.2).
+	navFollowing bool
 }
 
 // newNpcBrain seeds the RNG from identity so the same spawn always replays
@@ -278,6 +283,7 @@ func (b *NpcBrain) think(tick uint32, self *Entity, w *World) {
 	// to swing is not mistaken for a blocked mover by checkStuck or the
 	// navigation progress detector.
 	b.wantsMove = false
+	b.navFollowing = false
 	switch b.State {
 	case NpcRest:
 		// _think_rest: stay at the post facing the rest heading, react to
@@ -459,6 +465,7 @@ func (b *NpcBrain) steer(goal, pos Vec3, tick uint32, self *Entity, w *World) Ve
 	if horizontalDist(pos, goal) < NpcDirectDistance && math.Abs(goal.Y-pos.Y) < NpcDirectMaxHeight &&
 		w.navDirectOK(pos, goal, realm) {
 		b.clearPath()
+		b.navFollowing = false
 		return goal
 	}
 	// Recompute when there is no path, the goal moved, the gate state
@@ -497,6 +504,7 @@ func (b *NpcBrain) steer(goal, pos Vec3, tick uint32, self *Entity, w *World) Ve
 		b.navBestTick = tick
 	}
 	if len(b.path) == 0 {
+		b.navFollowing = false
 		return goal
 	}
 	// Advance to the next path node only when the straight line from the
@@ -525,6 +533,7 @@ func (b *NpcBrain) steer(goal, pos Vec3, tick uint32, self *Entity, w *World) Ve
 	if b.pathIndex >= len(b.path) {
 		b.pathIndex = len(b.path) - 1
 	}
+	b.navFollowing = true
 	return b.path[b.pathIndex]
 }
 
@@ -554,7 +563,7 @@ func (b *NpcBrain) nodeArrivalEps() float64 {
 // legitimate detour that temporarily moves away from the goal is not a
 // stall as long as it approaches the waypoint.
 func (b *NpcBrain) checkNavProgress(tick uint32, pos Vec3, w *World) {
-	if len(b.path) == 0 || b.pathIndex < 0 || b.pathIndex >= len(b.path) || !b.wantsMove {
+	if len(b.path) == 0 || b.pathIndex < 0 || b.pathIndex >= len(b.path) || !b.wantsMove || !b.navFollowing {
 		b.navBestDist = 0
 		return
 	}
