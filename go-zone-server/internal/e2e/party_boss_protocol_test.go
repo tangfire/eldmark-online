@@ -147,6 +147,12 @@ func (f *partyFakeNakama) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (f *partyFakeNakama) badSigCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.badSigs
+}
+
 func (f *partyFakeNakama) snapshot() (grants []reward.Grant, events []reward.GameplayEvent) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -510,8 +516,8 @@ func TestPartyBossProtocolSwordBowReconnectSecondLifeAndDefaultControl(t *testin
 	if !seenRecipients["u_s/c_s"] || !seenRecipients["u_b/c_b"] {
 		t.Fatalf("life2 recipients after reconnect = %v", seenRecipients)
 	}
-	if sess.fake.badSigs != 0 {
-		t.Fatalf("bad grant/event signatures = %d", sess.fake.badSigs)
+	if bad := sess.fake.badSigCount(); bad != 0 {
+		t.Fatalf("bad grant/event signatures = %d", bad)
 	}
 	// One passive companion + the two half-health adds (distinct net ids).
 	if swordObs.spawnCount("Hollow Guard") < 3 && bowObs.spawnCount("Hollow Guard") < 3 {
@@ -552,8 +558,8 @@ func TestPartyBossProtocolSwordBowReconnectSecondLifeAndDefaultControl(t *testin
 	if gC[0].UserID+"/"+gC[0].CharacterID != "u_s/c_s" && gC[0].UserID+"/"+gC[0].CharacterID != "u_b/c_b" {
 		t.Fatalf("default killer identity = %+v", gC[0])
 	}
-	if ctrl.fake.badSigs != 0 {
-		t.Fatalf("control bad signatures = %d", ctrl.fake.badSigs)
+	if bad := ctrl.fake.badSigCount(); bad != 0 {
+		t.Fatalf("control bad signatures = %d", bad)
 	}
 	t.Logf("default single-killer control: event=%s recipient=%s/%s grants=1 participants=1",
 		evC.EventID, gC[0].UserID, gC[0].CharacterID)

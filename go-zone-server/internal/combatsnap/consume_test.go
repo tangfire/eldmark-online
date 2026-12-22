@@ -104,6 +104,18 @@ func (f *fakeConsumeNakama) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (f *fakeConsumeNakama) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+func (f *fakeConsumeNakama) bodiesCopy() []ConsumeRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]ConsumeRequest(nil), f.bodies...)
+}
+
 func newConsumeTest(t *testing.T, key []byte, script []int, retryBase time.Duration) (*Consumer, *fakeConsumeNakama, chan ConsumeResult) {
 	t.Helper()
 	fake := &fakeConsumeNakama{key: key, script: script}
@@ -132,8 +144,8 @@ func TestConsumerAcceptedDuplicateRetryAndRejection(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("no consume result")
 	}
-	if len(fake.bodies) != 1 || fake.bodies[0].Sig == "" || !VerifyConsumeRequest(fake.bodies[0], key) {
-		t.Fatalf("fake bodies = %+v", fake.bodies)
+	if bodies := fake.bodiesCopy(); len(bodies) != 1 || bodies[0].Sig == "" || !VerifyConsumeRequest(bodies[0], key) {
+		t.Fatalf("fake bodies = %+v", bodies)
 	}
 	// 2. Server answers duplicate (retry after an applied response was lost).
 	c2, _, ch2 := newConsumeTest(t, key, []int{0, -1}, time.Millisecond)
@@ -156,8 +168,8 @@ func TestConsumerAcceptedDuplicateRetryAndRejection(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("no retry result")
 	}
-	if _, _, _, _, _, _, retried := c3.Stats(); retried != 1 || fake3.calls != 2 {
-		t.Fatalf("retry stats retried=%d calls=%d, want 1/2", retried, fake3.calls)
+	if _, _, _, _, _, _, retried := c3.Stats(); retried != 1 || fake3.callCount() != 2 {
+		t.Fatalf("retry stats retried=%d calls=%d, want 1/2", retried, fake3.callCount())
 	}
 	select {
 	case extra := <-ch3:
@@ -175,8 +187,8 @@ func TestConsumerAcceptedDuplicateRetryAndRejection(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("no rejection result")
 	}
-	if fake4.calls != 1 {
-		t.Fatalf("rejection retried: calls=%d", fake4.calls)
+	if fake4.callCount() != 1 {
+		t.Fatalf("rejection retried: calls=%d", fake4.callCount())
 	}
 	if _, _, _, rejected, _, _, _ := c4.Stats(); rejected != 1 {
 		t.Fatalf("rejected counter = %d", rejected)
@@ -192,8 +204,8 @@ func TestConsumerAcceptedDuplicateRetryAndRejection(t *testing.T) {
 		t.Fatalf("bad key unexpectedly delivered a result: %+v", res)
 	case <-time.After(150 * time.Millisecond):
 	}
-	if fake5.calls < 2 {
-		t.Fatalf("bad signature was not retried: calls=%d", fake5.calls)
+	if fake5.callCount() < 2 {
+		t.Fatalf("bad signature was not retried: calls=%d", fake5.callCount())
 	}
 	if _, accepted, _, _, _, failed, _ := c5.Stats(); accepted != 0 || failed < 1 {
 		t.Fatalf("bad key stats accepted=%d failed=%d", accepted, failed)

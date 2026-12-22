@@ -430,3 +430,12 @@ go test ./internal/game/ -run TestTrajectoryParity -v
   combat_animation 34、combat_feedback 32、npc 162、client_config 30 全过）、真实 UDP 协议
   5 项、确定性重放 1700 tick、四轮生命周期不变量、性能 7 场景 0 超预算 + 实时负载 8 bot
   arena 5s p99 1047µs。Docker 两次探测 15s 超时 rc=124 → 图形/Nakama 验收 BLOCKED。
+
+## M6-4 实测更新（2026-12-22/23，分支 `m6/player-combat`）
+
+- 策略沿用 **B 简化碰撞 + 有界预测校正**，并扩大与真实 Godot 目录的黄金对照：`player_combat_v2.json`（目录/武器/技能/状态/投射物/闪避）、`player_combat_trace_v1.json`（760 tick 动作机逐字段）、`damage_formula_vectors.json`（31 条公式向量）、`combat_snapshot_v1.json`、`consume_item_v1.json`。Go 测试 `TestPlayerCombatGoldenCatalog`/`TestPlayerCombatTraceParity`/`TestDamageFormulaGoldenVectors` 逐项比对。
+- 移动效果 slow/root 通过 `CombatState.MoveEffectIDs/Until` 进入 `ActionOutput.SpeedFactor/Rooted` 与真实 `CharState.Simulate`；`TestStatusSlowRootRealMovementAndExpiry` 实测 60 tick 位移比 ≈0.6、root 不移动、until 边界恢复；`TestBowSlowingShotRealInputSlowMovementExpiryAndCooldown` 用真实技能输入触发。
+- 投射物 AimRay/量化/弹道与连续线段碰撞：普通 45m/s 与蓄力 70m/s 均被 4cm 薄墙阻挡；`TestZoneProcessBowDemo` 真实 `cmd/go-zone` 进程记录 launch/flight/hit/despawn。
+- 弱网输入重放：固定种子 8% 丢包、12% 延迟/乱序、5% 重复，1700 tick 逐 tick 重放一致；扰动后首次偏差精确报告（`TestWeakNetSeededReplayFirstDivergence`）。
+- 性能实测（逻辑层 Windows 本机，60Hz 预算 16666µs，见 `N-perf-weaknet-lifecycle.log`）：弓齐射+减速场景单 tick p50≈1.8µs/p95≈4.0µs/p99≈9.4µs/max≈44.5µs、100-tick 批均值≈3.1µs/tick；剑弓组队 Boss p50≈1.6µs/p95≈3.1µs/p99≈6.0µs/max≈71.4µs、批均值≈3.0µs/tick；0 超预算。不将逻辑层数字冒充真实图形联机或生产容量。
+- 已知协议边界：TickFire 冻结协议无 STATUS/HEAL/投射物专用事件与客户端移动效果/buff 字段；箭矢复用 SPAWN("arrow")/DESPAWN(4/5)，Godot GoZoneTransport 静默消费；状态/冷却仅服务端权威生效。Docker 无响应（rc=124），真实 Nakama 容器/数据库与双图形验收 BLOCKED。

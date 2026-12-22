@@ -1,0 +1,32 @@
+# M6-4 验收记录（A–P）
+
+最终证据目录：`test-results/m6-4-night/20261222-185948/`。无 Docker 可用（`O-docker-probe.log`: timeout rc=124），涉及真实 Nakama 容器/数据库和双图形客户端的项明确标记 BLOCKED；其余用真实 Go Zone 进程 + UDP、Godot headless、Nakama 生产处理器 + 内存 fakeStore 验收。
+
+| 阶段 | 状态 | 提交 | 真实测试/证据 | 分层说明 |
+|---|---|---|---|---|
+| A 复核与起点 | PASS | `e16907d` | `A-review-gap-tests.log`；`combat_review_test.go` 同 tick 致死/迟到命中/令牌/重复奖励 | Go 逻辑/真实 UDP 基线 |
+| B 闪避 | PASS | `5641e6a` | `B-dodge-unit-tests.log`、`B-dodge-protocol.log`（真实 UDP 成功闪避 + 窗口外命中） | Go 逻辑 + 真实 UDP |
+| C 缓冲/取消/冲刺/预测 | PASS | `a46fa09` | `C-buffer-swap-sprint-parity.log`（760 tick Go↔Godot 逐 tick 一致） | Go 逻辑 + Godot 黄金轨迹 |
+| D 伤害公式 | PASS | `bd98b60` | `D-damage-crit-armor-tests.log`（31 黄金向量 + 背刺/护甲/抗性/边界） | Go 逻辑 + Godot 烘焙 |
+| E 权威快照 | PASS（真实 DB BLOCKED） | `f11ee11` | `E-combat-snapshot-unit-tests.log`、`E-nakama-handler-tests.log`、`E-zone-e2e-tests.log`、`combat_snapshot_v1.json` | 生产处理器+内存存储 / 真实 UDP / 真实 cmd 进程快照拉取 |
+| F 投射物/弓 | PASS | `c9db9a9` | `F-projectile-tests.log`；`TestZoneProcessBowDemo` 真实 `cmd/go-zone` 进程记录普通箭/满蓄力/北墙遮挡 launch/flight/hit/despawn | Go 逻辑 + 真实进程/UDP；Godot 仅 headless 传输单测 |
+| G 状态与执行器 | PASS | `d783d6e` | `G-status-abilities-tests.log`（真实输入移速比/过期/冷却/多人眩晕/药水/打断） | Go 逻辑/规则输入；状态无 wire 事件（协议限制） |
+| H 六技能 | PASS | `6f55112` | `H-skills-tests.log`（volley/evasive/rush/wall + 真实 UDP shield_bash） | Go 逻辑 + 真实 UDP（shield_bash） |
+| I 背包/消耗品 | PASS（真实 DB BLOCKED） | `8cf88e1` | `I-nakama-inventory-tests.log`、`I-zone-tests.log`、`consume_item_v1.json` | Nakama 生产处理器+内存存储 / Go 确认回滚；真实 DB 未跑 |
+| J 商人 | PASS（真实 DB BLOCKED） | `a5a4c53` | `J-merchant-tests.log` | Nakama 生产处理器+内存 OCC 存储；原版仅设计规则，子集参数已标注 |
+| K 跨模块链 | PASS（真实 DB BLOCKED） | `6cccaee` | `K-nakama-chain-tests.log`、`K-zone-consume-protocol.log` | 生产处理器链（内存存储）+ 真实 UDP 消耗确认/拒绝重试 |
+| L 堡垒持久化 | PASS（平台后端未接） | `c5e28da` | `L-fortress-persistence-tests.log`（记录/非法/故障/重启不重赠/陈旧写入/临时文件存储） | Go 逻辑 + 内存世界重建 + 本地临时文件；非 Nakama 实库 |
+| M 组队 Boss/任务 | PASS（真实 DB BLOCKED） | `d91086c` | `M-party-boss-protocol.log`（两真实 UDP 客户端、掉线重连、两命、增援、默认单击杀对照） | 真实 UDP + HTTP 契约替身；任务链/日边界/重复领奖由 Nakama 单测与 K 链覆盖 |
+| N 弱网/生命周期/性能 | PASS | `800acb7` | `N-perf-weaknet-lifecycle.log` | 逻辑单 tick/批均值；真实 Zone 负载指标见既有 e2e load 测试；本机 Windows 数据 |
+| O 客户端/真实服务 | BLOCKED（Docker）/部分 PASS | — | `O-docker-probe.log` rc=124；`O-godot-go-suite.log` 26/26 PASS；真实 Zone 进程/UDP、Nakama 处理器、WSL race 均完成 | 真实容器、真实 DB 落库、双图形联机未运行，未伪造 |
+| P 交付/文档 | PASS | 文档提交 | `scripts/m6_4_demo.sh`、`P-demo-run.log`、`P-race-wsl.log`、本文件、`M6_4_SOURCE_READING_CN.md`、PROGRESS/MATRIX/SIMULATION 更新 | 最终 gofmt/vet/build/全量/WSL race/Godot 套件见 SUMMARY |
+
+## 运行分层口径
+
+- **Go 逻辑测试**：`go test ./internal/game`（含黄金向量、重放、生命周期、性能、持久化）。
+- **生产处理器**：`go test .`（nakama-server，真实 RPC handler + 内存 OCC fakeStore，并非真实 Nakama 进程/数据库）。
+- **真实 UDP 协议**：`go test ./internal/e2e`（本地真实 UDP socket + in-process zone actor 或真实 `cmd/go-zone` 子进程）。
+- **Godot headless**：`Godot_v4.7.2 -s res://tests/run_tests.gd -- --filter=test_go_`（26/26）。
+- **真实图形客户端 / 真实 Nakama 容器**：Docker 无响应，O 阶段 BLOCKED，未运行。
+- **性能**：`TestCombatPerfScenarios`（单 tick p50/p95/p99/max、100-tick 批均值、超预算、资源）；Windows 本机，非生产容量承诺。
+- **Linux Race**：WSL OracleLinux_9_1 副本 `go test -race`（见 `P-race-wsl.log`）。
