@@ -1,59 +1,80 @@
 #!/usr/bin/env bash
-# M7-01 §E: isolated real Nakama + PostgreSQL acceptance for the fortress
-# Nakama Storage backend. NOT run automatically unless Docker responds.
+# M7-02 §B: isolated real Nakama + PostgreSQL acceptance (Docker required).
+#
+# Runs on GitHub Actions ubuntu-latest or any trusted host with Docker. Never
+# touches template_* services, existing volumes, production keys or user data.
 #
 # Isolation/ownership:
 #   * unique compose project m7real-<timestamp>-<pid> (never template_nk_*);
 #   * project-scoped PostgreSQL volume/network, no host Postgres port;
-#   * dynamic free host ports; only our own compose project is removed;
-#   * only the Go Zone process started by this script is stopped.
+#   * loopback-only dynamic host ports; only this run's compose project and
+#     Go Zone process are reclaimed on exit.
 #
-# What it verifies when Docker is available:
-#   1. the current branch builds and loads the real Nakama plugin;
-#   2. a real Go Zone process with -fortress-store=nakama writes its initial
-#      fortress record through the async persistence worker;
-#   3. a restarted Zone process loads the same record (loaded>=1);
-#   4. signed load/get/put contract: update, stale-version conflict (no
-#      overwrite), bad signature rejection;
-#   5. PostgreSQL durability: compose down/up on the SAME project volume,
-#      then the record is still v2 owner2 gate2600.
+# Coverage (each layer labelled):
+#   L1 fortress storage : real Go Zone process -fortress-store=nakama ->
+#       current-commit Nakama plugin -> real PostgreSQL Storage (initial write,
+#       inspect record fields, restart Zone reload, signed update/conflict/
+#       bad-signature, PostgreSQL/Nakama restart on the same volume).
+#   L2 player storage   : scripts/m7_real_nakama_player_probe.py drives real
+#       HTTP RPCs (accounts/characters, equip/unequip, combat snapshot, signed
+#       settle/level-up, merchant buy/sell/buyback, signed consume, quests/
+#       progression events, daily reward, idempotency conflicts, same-name and
+#       multi-character isolation, old-format save, concurrent OCC purchases)
+#       then re-verifies everything after restacking the same volume.
+#   L3 real UDP fixture : TestProgressionSettle/Verify over real UDP with an
+#       in-process Zone fixture and the live reward settler -> real Nakama.
 #
-# Exit: 0 PASS; 2 BLOCKED (Docker unavailable/missing tool); 1 FAIL.
+# Usage:  M7_REAL_OUT=<dir> bash scripts/m7_real_nakama_e2e.sh
+# Exit:   0 PASS; 2 BLOCKED (Docker unavailable/missing tool); 1 FAIL.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMPOSE="$ROOT/nakama-server/docker-compose.m6e2e.yml"
 PROBE="$ROOT/scripts/m7_real_nakama_probe.py"
+PLAYER_PROBE="$ROOT/scripts/m7_real_nakama_player_probe.py"
 OUT="${M7_REAL_OUT:-$ROOT/../test-results/m7-real-nakama/$(date +%Y%m%d-%H%M%S)}"
 mkdir -p "$OUT"
 LOG="$OUT/run.log"
+SUMMARY="$OUT/summary.txt"
 : > "$LOG"
+: > "$SUMMARY"
+FINAL_WRITTEN=0
 
-note() { echo "$*" | tee -a "$LOG"; }
+note() { echo "$*" | tee -a "$LOG" | tee -a "$SUMMARY"; }
+logonly() { echo "$*" >> "$LOG"; }
 finish() { # status label code reason
   local status="$1" label="$2" code="$3" reason="${4:-}"
+  FINAL_WRITTEN=1
   note "M7_REAL_NAKAMA=$status ($label) ${reason:+reason=$reason}"
   exit "$code"
 }
 
+PY="$(command -v python || command -v python3 || true)"
 command -v docker >/dev/null 2>&1 || finish BLOCKED "docker-missing" 2 "docker CLI not found"
 timeout 10 docker info >/dev/null 2>&1 || finish BLOCKED "docker-unresponsive" 2 "docker info timed out/failed"
-for tool in python curl go timeout; do
-  command -v "$tool" >/dev/null 2>&1 || finish BLOCKED "missing-$tool" 2 "missing dependency: $tool"
-done
+command -v curl >/dev/null 2>&1 || finish BLOCKED "missing-curl" 2 "missing dependency: curl"
+command -v timeout >/dev/null 2>&1 || finish BLOCKED "missing-timeout" 2 "missing dependency: timeout"
+[ -n "$PY" ] || finish BLOCKED "missing-python" 2 "python/python3 not found"
+command -v go >/dev/null 2>&1 || finish BLOCKED "missing-go" 2 "go not found"
 [ -f "$COMPOSE" ] || finish FAIL "missing-compose" 1 "$COMPOSE"
 [ -f "$PROBE" ] || finish FAIL "missing-probe" 1 "$PROBE"
+[ -f "$PLAYER_PROBE" ] || finish FAIL "missing-player-probe" 1 "$PLAYER_PROBE"
 note "OK   dependencies; docker responsive; evidence=$OUT"
 
-KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(24))')"
-read -r HTTP RT CONSOLE ZPORT MPORT < <(python - <<'PY'
+KEY="$("$PY" -c 'import secrets; print(secrets.token_urlsafe(24))' | tr -d '\r')"
+PORTS="$("$PY" - <<'PY'
 import socket
-ports=[]
+socks = []
 for _ in range(5):
-    s=socket.socket(); s.bind(("127.0.0.1",0)); ports.append(s.getsockname()[1]); s.close()
-print(*ports)
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    socks.append(s)
+print(*(s.getsockname()[1] for s in socks))
+for s in socks:
+    s.close()
 PY
-)
+)"
+read -r HTTP RT CONSOLE ZPORT MPORT <<< "$(printf '%s' "$PORTS" | tr -d '\r')"
 export ZONE_TICKET_KEY="$KEY"
 export M6E2E_HTTP_PORT="$HTTP" M6E2E_RT_PORT="$RT" M6E2E_CONSOLE_PORT="$CONSOLE"
 PROJ="m7real-$(date +%s)-$$"
@@ -64,13 +85,19 @@ case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) EXE=".exe" ;; esac
 
 cleanup() {
   local rc=$?
+  set +e
   if [ -n "$ZPID" ] && kill -0 "$ZPID" 2>/dev/null; then
-    kill "$ZPID" 2>/dev/null || true
-    wait "$ZPID" 2>/dev/null || true
+    kill "$ZPID" 2>/dev/null
+    wait "$ZPID" 2>/dev/null
   fi
-  # Remove ONLY the project this run created (recorded in $PROJ).
-  "${DC[@]}" down --volumes --remove-orphans >> "$LOG" 2>&1 || true
-  note "cleanup: project $PROJ removed"
+  # Remove ONLY the project/volume this run created (recorded in $PROJ).
+  if [ "${COMPOSE_STARTED:-0}" = "1" ]; then
+    "${DC[@]}" down --volumes --remove-orphans >> "$LOG" 2>&1
+  fi
+  echo "cleanup: project $PROJ removed" >> "$LOG"
+  if [ "$FINAL_WRITTEN" = "0" ]; then
+    echo "M7_REAL_NAKAMA=FAIL (unexpected) rc=$rc" >> "$SUMMARY"
+  fi
   exit "$rc"
 }
 trap cleanup EXIT
@@ -80,32 +107,44 @@ CFG="$("${DC[@]}" config 2>>"$LOG")" || finish FAIL "compose-config" 1 "compose 
 echo "$CFG" | grep -q 'published: "5432"' && finish FAIL "postgres-port" 1 "postgres must not publish 5432"
 echo "$CFG" | grep -q "${PROJ}_data" || finish FAIL "volume-scope" 1 "expected project-scoped volume ${PROJ}_data"
 echo "$CFG" | grep -q "template_" && finish FAIL "template-render" 1 "rendered template_* resources"
-note "OK   compose config isolated (no template_*, no host postgres port)"
+if echo "$CFG" | grep -A4 'published:' | grep -q '"0.0.0.0"'; then
+  finish FAIL "public-bind" 1 "acceptance ports must bind loopback only"
+fi
+note "OK   compose config isolated (no template_*, no host postgres port, loopback ports)"
 
-"${DC[@]}" up -d --build postgres nakama >> "$LOG" 2>&1 || finish FAIL "compose-up" 1 "compose up failed"
-ST=""
-for _ in $(seq 1 90); do
-  CID="$("${DC[@]}" ps -q nakama 2>/dev/null | head -1 || true)"
-  ST="$(docker inspect -f '{{.State.Health.Status}}' "$CID" 2>/dev/null || true)"
-  [ "$ST" = "healthy" ] && break
-  sleep 2
-done
-[ "$ST" = "healthy" ] || finish BLOCKED "nakama-unhealthy" 2 "nakama health=$ST"
+wait_nakama_healthy() { # label
+  local tag="$1" cid st=""
+  for _ in $(seq 1 90); do
+    cid="$("${DC[@]}" ps -q nakama 2>/dev/null | head -1 || true)"
+    [ -n "$cid" ] && st="$(docker inspect -f '{{.State.Health.Status}}' "$cid" 2>/dev/null || true)"
+    [ "$st" = "healthy" ] && return 0
+    sleep 2
+  done
+  logonly "nakama health=$st at $tag"
+  return 1
+}
+
+COMPOSE_STARTED=1
+timeout 900 "${DC[@]}" up -d --build postgres nakama >> "$LOG" 2>&1 \
+  || finish FAIL "compose-up" 1 "compose up failed (see run.log)"
+wait_nakama_healthy first || finish FAIL "nakama-unhealthy" 1 "nakama did not become healthy"
 SO_SHA="$("${DC[@]}" exec -T nakama sh -c 'sha256sum /nakama/data/modules/backend.so' 2>/dev/null | awk '{print $1}' || true)"
 [ -n "$SO_SHA" ] || finish FAIL "plugin-missing" 1 "backend.so not found in container"
 note "OK   nakama healthy; plugin sha256=$SO_SHA"
 
+( cd "$ROOT/go-zone-server" && go build -o "$OUT/go-zone$EXE" ./cmd/go-zone ) >> "$LOG" 2>&1 \
+  || finish FAIL "zone-build" 1 "go build failed"
+note "OK   cmd/go-zone built"
+
 start_zone() { # tag
   local tag="$1"
-  ( cd "$ROOT/go-zone-server" && go build -o "$OUT/go-zone$EXE" ./cmd/go-zone ) >> "$LOG" 2>&1 \
-    || finish FAIL "zone-build" 1 "go build failed"
-  "$OUT/go-zone$EXE" \
+  ( cd "$ROOT/go-zone-server" && exec "$OUT/go-zone$EXE" \
     -addr "127.0.0.1:$ZPORT" -metrics "127.0.0.1:$MPORT" -ticket-key "$KEY" \
     -zone vado_gris -fortress -fortress-store nakama \
     -nakama-addr "127.0.0.1:$HTTP" -nakama-server-key "${NAKAMA_SERVER_KEY:-defaultkey}" \
-    -dummy=false > "$OUT/zone-$tag.log" 2>&1 &
+    -dummy=false ) > "$OUT/zone-$tag.log" 2>&1 &
   ZPID=$!
-  for _ in $(seq 1 100); do
+  for _ in $(seq 1 150); do
     if curl -fsS "http://127.0.0.1:$MPORT/metrics" > "$OUT/metrics-$tag.txt" 2>/dev/null \
         && grep -q '^tickfire_zone_ticks ' "$OUT/metrics-$tag.txt"; then
       return 0
@@ -125,7 +164,7 @@ stop_zone() {
 
 wait_metric() { # tag regex
   local tag="$1" regex="$2"
-  for _ in $(seq 1 80); do
+  for _ in $(seq 1 150); do
     if curl -fsS "http://127.0.0.1:$MPORT/metrics" > "$OUT/metrics-$tag.txt" 2>/dev/null \
         && grep -qE "$regex" "$OUT/metrics-$tag.txt"; then
       return 0
@@ -135,40 +174,102 @@ wait_metric() { # tag regex
   return 1
 }
 
+fortress_metrics() { # tag
+  grep -E '^game_fortress_persist_(loaded|initial|puts|put_ok|put_failed|put_conflicts) ' "$OUT/metrics-$1.txt" \
+    | tr '\n' ' ' || true
+}
+
+# ---------------------------------------------------------------- L1 fortress
+note "== L1 fortress: real Go Zone -> real Nakama plugin -> real PostgreSQL =="
 start_zone first || finish FAIL "zone-start-1" 1 "first zone did not expose metrics"
 wait_metric first '^game_fortress_persist_put_ok [1-9]' \
   || finish FAIL "zone-initial-write" 1 "first zone did not persist its initial fortress state"
-note "OK   first Go Zone wrote initial record via Nakama Storage: $(grep -E '^game_fortress_persist_(loaded|initial|puts|put_ok|put_failed|put_conflicts) ' "$OUT/metrics-first.txt" | tr '\n' ' ')"
+note "OK   first Go Zone wrote initial record: $(fortress_metrics first)"
 stop_zone
+
+INSPECT_OUT="$("$PY" "$PROBE" inspect --base="http://127.0.0.1:$HTTP" \
+  --server-key "${NAKAMA_SERVER_KEY:-defaultkey}" --ticket-key "$KEY" 2>>"$LOG")" \
+  || finish FAIL "probe-inspect" 1 "initial fortress record inspect failed"
+note "$INSPECT_OUT"
 
 start_zone restart || finish FAIL "zone-start-2" 1 "restarted zone did not expose metrics"
 wait_metric restart '^game_fortress_persist_loaded [1-9]' \
-  || finish FAIL "zone-reload" 1 "restarted zone did not load the persisted record"
-note "OK   restarted Go Zone loaded the record: $(grep -E '^game_fortress_persist_(loaded|initial|puts|put_ok|put_failed|put_conflicts) ' "$OUT/metrics-restart.txt" | tr '\n' ' ')"
+  || finish FAIL "zone-reload" 1 "restarted Go Zone did not load the persisted record"
+note "OK   restarted Go Zone loaded the record: $(fortress_metrics restart)"
 stop_zone
 
-note "== signed RPC contract (update/conflict/bad signature) =="
-SEED_OUT="$(python "$PROBE" seed --base="http://127.0.0.1:$HTTP" \
+SEED_OUT="$("$PY" "$PROBE" seed --base="http://127.0.0.1:$HTTP" \
   --server-key "${NAKAMA_SERVER_KEY:-defaultkey}" --ticket-key "$KEY" 2>>"$LOG")" \
   || finish FAIL "probe-seed" 1 "probe seed failed"
 note "$SEED_OUT"
 NEW_VERSION="$(echo "$SEED_OUT" | sed -n 's/.*version=\([0-9][0-9]*\).*/\1/p')"
 [ -n "$NEW_VERSION" ] || finish FAIL "probe-version" 1 "could not parse seeded version"
 
-note "== PostgreSQL durability: down/up same project volume =="
+# ---------------------------------------------------------------- L2 player
+note "== L2 player: real RPCs over HTTP against real PostgreSQL =="
+set +e
+"$PY" "$PLAYER_PROBE" phase1 --base="http://127.0.0.1:$HTTP" \
+  --server-key "${NAKAMA_SERVER_KEY:-defaultkey}" --ticket-key "$KEY" \
+  --state="$OUT/player_state.json" --run-id="$PROJ" > "$OUT/player-phase1.log" 2>&1
+PRC=$?
+set -e
+if [ "$PRC" -ne 0 ]; then
+  logonly "$(cat "$OUT/player-phase1.log")"
+  note "FAIL player phase1 rc=$PRC: $(tail -n 15 "$OUT/player-phase1.log" | tr '\n' ' ' | cut -c1-400)"
+  finish FAIL "player-phase1" 1 "player probe phase1 failed"
+fi
+note "$(grep -E '^(OK |PLAYER_PHASE1_OK)' "$OUT/player-phase1.log" || true)"
+
+# ---------------------------------------------------------------- L3 UDP
+note "== L3 real UDP + live Nakama progression (in-process Zone fixture) =="
+( cd "$ROOT/go-zone-server" && \
+  PROGRESSION_E2E=1 NAKAMA_HTTP="127.0.0.1:$HTTP" ZONE_TICKET_KEY="$KEY" \
+  PROGRESSION_CHAR="char-prog-$PROJ" PROGRESSION_EXPECT="$OUT/progression_expect.json" \
+  go test -count=1 -v -timeout 180s -run '^TestProgressionSettle$' ./internal/e2e ) \
+  > "$OUT/progression-settle.log" 2>&1 \
+  || finish FAIL "progression-settle" 1 "real Nakama progression settle test failed (see run.log)"
+note "$(grep -E '^(--- PASS|    progression_test)' "$OUT/progression-settle.log" | tr '\n' ' ' || true)"
+
+# ---------------------------------------------------------------- restart
+note "== PostgreSQL + Nakama restart on the SAME project volume =="
 "${DC[@]}" down >> "$LOG" 2>&1 || finish FAIL "compose-down" 1 "compose down failed"
 "${DC[@]}" up -d postgres nakama >> "$LOG" 2>&1 || finish FAIL "compose-up-2" 1 "compose up after restart failed"
-ST=""
-for _ in $(seq 1 90); do
-  CID="$("${DC[@]}" ps -q nakama 2>/dev/null | head -1 || true)"
-  ST="$(docker inspect -f '{{.State.Health.Status}}' "$CID" 2>/dev/null || true)"
-  [ "$ST" = "healthy" ] && break
-  sleep 2
-done
-[ "$ST" = "healthy" ] || finish BLOCKED "nakama-unhealthy-2" 2 "nakama health=$ST"
-VERIFY_OUT="$(python "$PROBE" verify --base="http://127.0.0.1:$HTTP" \
+wait_nakama_healthy second || finish FAIL "nakama-unhealthy-2" 1 "nakama did not become healthy after restart"
+SO_SHA2="$("${DC[@]}" exec -T nakama sh -c 'sha256sum /nakama/data/modules/backend.so' 2>/dev/null | awk '{print $1}' || true)"
+[ "$SO_SHA2" = "$SO_SHA" ] || finish FAIL "plugin-sha-changed" 1 "plugin sha changed across restart"
+note "OK   nakama healthy after restart; plugin sha unchanged"
+
+VERIFY_OUT="$("$PY" "$PROBE" verify --base="http://127.0.0.1:$HTTP" \
   --server-key "${NAKAMA_SERVER_KEY:-defaultkey}" --ticket-key "$KEY" \
   --version "$NEW_VERSION" --owner 2 --gate 2600 2>>"$LOG")" \
-  || finish FAIL "probe-verify" 1 "record did not survive PostgreSQL/Nakama restart"
+  || finish FAIL "probe-verify" 1 "fortress record did not survive PostgreSQL/Nakama restart"
 note "$VERIFY_OUT"
+
+set +e
+"$PY" "$PLAYER_PROBE" phase2 --base="http://127.0.0.1:$HTTP" \
+  --server-key "${NAKAMA_SERVER_KEY:-defaultkey}" --ticket-key "$KEY" \
+  --state="$OUT/player_state.json" --run-id="$PROJ" > "$OUT/player-phase2.log" 2>&1
+PRC=$?
+set -e
+if [ "$PRC" -ne 0 ]; then
+  logonly "$(cat "$OUT/player-phase2.log")"
+  note "FAIL player phase2 rc=$PRC: $(tail -n 15 "$OUT/player-phase2.log" | tr '\n' ' ' | cut -c1-400)"
+  finish FAIL "player-phase2" 1 "player probe phase2 failed"
+fi
+note "$(grep -E '^(OK |SKIP |PLAYER_PHASE2_OK)' "$OUT/player-phase2.log" || true)"
+
+( cd "$ROOT/go-zone-server" && \
+  PROGRESSION_E2E=1 NAKAMA_HTTP="127.0.0.1:$HTTP" ZONE_TICKET_KEY="$KEY" \
+  PROGRESSION_CHAR="char-prog-$PROJ" PROGRESSION_EXPECT="$OUT/progression_expect.json" \
+  go test -count=1 -v -timeout 180s -run '^TestProgressionVerify$' ./internal/e2e ) \
+  > "$OUT/progression-verify.log" 2>&1 \
+  || finish FAIL "progression-verify" 1 "real Nakama progression verify test failed (see run.log)"
+note "$(grep -E '^(--- PASS|    progression_test)' "$OUT/progression-verify.log" | tr '\n' ' ' || true)"
+
+start_zone after_pg || finish FAIL "zone-start-after-pg" 1 "zone after PostgreSQL restart did not expose metrics"
+wait_metric after_pg '^game_fortress_persist_loaded [1-9]' \
+  || finish FAIL "zone-reload-after-pg" 1 "zone did not load fortress state after PostgreSQL restart"
+note "OK   Go Zone after PostgreSQL restart loaded record: $(fortress_metrics after_pg)"
+stop_zone
+
 finish PASS "all" 0

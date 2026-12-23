@@ -90,3 +90,40 @@ jobs:
       - name: Performance matrix (Linux, bounded 5s windows)
         if: runner.os == 'Linux'
         run: bash scripts/m7_perf_matrix.sh
+
+  real-nakama:
+    name: Real Nakama + PostgreSQL (isolated Docker, current-commit plugin)
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    # Runs on push to the trusted M7 development branch only. It never uses
+    # production keys/databases: a throwaway compose project, volume, network
+    # and loopback dynamic ports are created and removed by the script.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/m7/integration-delivery'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23.2"
+          cache-dependency-path: |
+            go-zone-server/go.sum
+            nakama-server/go.sum
+
+      - name: Docker availability (runner-provided, no external services)
+        run: |
+          docker version
+          docker compose version
+
+      - name: Isolated real PostgreSQL + Nakama + Go Zone acceptance
+        env:
+          M7_REAL_OUT: ${{ runner.temp }}/m7-real-nakama
+        run: bash scripts/m7_real_nakama_e2e.sh
+
+      - name: Upload sanitized acceptance summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-nakama-summary-${{ github.sha }}
+          path: ${{ runner.temp }}/m7-real-nakama/summary.txt
+          if-no-files-found: warn
+          retention-days: 14

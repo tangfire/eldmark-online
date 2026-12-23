@@ -61,9 +61,9 @@ services:
       timeout: 5s
       retries: 5
     ports:
-      - "${M6E2E_HTTP_PORT:-18450}:7350"
-      - "${M6E2E_RT_PORT:-18449}:7349"
-      - "${M6E2E_CONSOLE_PORT:-18451}:7351"
+      - "127.0.0.1:${M6E2E_HTTP_PORT:-18450}:7350"
+      - "127.0.0.1:${M6E2E_RT_PORT:-18449}:7349"
+      - "127.0.0.1:${M6E2E_CONSOLE_PORT:-18451}:7351"
 
 volumes:
   data:

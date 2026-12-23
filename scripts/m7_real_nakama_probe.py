@@ -111,7 +111,7 @@ def put(n: Nakama, key: bytes, fid: str, record: dict, expected: int, tamper_sig
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=["seed", "verify"])
+    ap.add_argument("mode", choices=["seed", "verify", "inspect"])
     ap.add_argument("--base", required=True)
     ap.add_argument("--server-key", default="defaultkey")
     ap.add_argument("--ticket-key", required=True)
@@ -125,6 +125,20 @@ def main():
     n = Nakama(args.base, args.server_key)
     entries = load_entries(n, key, args.zone)
     entry = find_entry(entries, args.fortress)
+
+    if args.mode == "inspect":
+        if entry is None:
+            raise AssertionError("fortress entry missing after initial zone write")
+        rec = entry["record"]
+        for key in ("schema", "owner", "phase", "gate_health", "captain_alive", "last_reset_at_unix"):
+            if key not in rec:
+                raise AssertionError(f"fortress record missing field {key}: {rec}")
+        if int(rec["schema"]) != 1 or int(rec["gate_health"]) <= 0 or not str(rec.get("phase", "")):
+            raise AssertionError(f"fortress initial record invalid: {rec}")
+        print(f"PROBE_INSPECT_OK version={entry['version']} phase={rec['phase']} "
+              f"owner={rec['owner']} gate={rec['gate_health']} captain_alive={rec['captain_alive']} "
+              f"phase_ends_at={rec.get('phase_ends_at_unix')}")
+        return
 
     if args.mode == "verify":
         if entry is None:
