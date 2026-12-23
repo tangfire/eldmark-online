@@ -135,6 +135,7 @@ func main() {
 		world.SpawnNpc("Bandit Swordsman", def,
 			game.Vec3{X: -14, Y: 10.2, Z: -14}, -3*math.Pi/4, 0)
 	}
+	var fortressPersistence *game.FortressPersistence
 	if *fortress {
 		def := game.VadoFortDefinition()
 		if *fortGateHealth > 0 {
@@ -156,12 +157,17 @@ func main() {
 			store := game.NewFileFortressStore(*fortressState)
 			persistence := game.NewFortressPersistence(world, store, nil)
 			if err := persistence.Load(0); err != nil {
-				log.Error("fortress persistence load failed (initial state pending)", "path", *fortressState, "err", err)
+				log.Error("fortress persistence load failed (writes blocked until reload)", "path", *fortressState, "err", err)
 			}
+			fortressPersistence = persistence
 			world.SetFortressPersistence(persistence)
 			defer func() {
-				persistence.Flush(world.Tick)
-				persistence.Close()
+				if err := persistence.Flush(world.Tick); err != nil {
+					log.Error("fortress persistence flush failed", "path", *fortressState, "err", err)
+				}
+				if err := persistence.Close(); err != nil {
+					log.Error("fortress persistence close failed", "path", *fortressState, "err", err)
+				}
 			}()
 			log.Info("fortress persistence enabled", "path", *fortressState)
 		}
@@ -482,6 +488,29 @@ func main() {
 			fmt.Fprintf(w, "game_tick_p95_us %.2f\n", tt.P95Us)
 			fmt.Fprintf(w, "game_tick_p99_us %.2f\n", tt.P99Us)
 			fmt.Fprintf(w, "game_tick_max_us %.2f\n", tt.MaxUs)
+			if fortressPersistence != nil {
+				fs := fortressPersistence.Stats()
+				fmt.Fprintf(w, "game_fortress_persist_loaded %d\n", fs.Loaded)
+				fmt.Fprintf(w, "game_fortress_persist_initial %d\n", fs.Initial)
+				fmt.Fprintf(w, "game_fortress_persist_discarded %d\n", fs.Discarded)
+				fmt.Fprintf(w, "game_fortress_persist_snapshots %d\n", fs.Snapshots)
+				fmt.Fprintf(w, "game_fortress_persist_coalesced %d\n", fs.Coalesced)
+				fmt.Fprintf(w, "game_fortress_persist_puts %d\n", fs.Puts)
+				fmt.Fprintf(w, "game_fortress_persist_put_ok %d\n", fs.PutOK)
+				fmt.Fprintf(w, "game_fortress_persist_put_conflicts %d\n", fs.PutConflicts)
+				fmt.Fprintf(w, "game_fortress_persist_put_failed %d\n", fs.PutFailed)
+				fmt.Fprintf(w, "game_fortress_persist_backoffs %d\n", fs.Backoffs)
+				fmt.Fprintf(w, "game_fortress_persist_retries %d\n", fs.Retries)
+				fmt.Fprintf(w, "game_fortress_persist_queue_full %d\n", fs.QueueFull)
+				fmt.Fprintf(w, "game_fortress_persist_stale_acks %d\n", fs.StaleAcks)
+				fmt.Fprintf(w, "game_fortress_persist_load_failures %d\n", fs.LoadFailures)
+				fmt.Fprintf(w, "game_fortress_persist_flush_timeouts %d\n", fs.FlushTimeouts)
+				fmt.Fprintf(w, "game_fortress_persist_close_timeouts %d\n", fs.CloseTimeouts)
+				fmt.Fprintf(w, "game_fortress_persist_pending %d\n", fs.Pending)
+				fmt.Fprintf(w, "game_fortress_persist_in_flight %d\n", fs.InFlight)
+				fmt.Fprintf(w, "game_fortress_persist_peak_pending %d\n", fs.PeakPending)
+				fmt.Fprintf(w, "game_fortress_persist_peak_in_flight %d\n", fs.PeakInFlight)
+			}
 		})
 		// M6-1: JSON capacity/tick snapshot for scripts and tests
 		// (requirement8: record every zone's tick, sessions and capacity).

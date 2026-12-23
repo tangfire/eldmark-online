@@ -496,11 +496,78 @@ func (s *FileFortressStore) PutFortress(id string, record FortressRecord, expect
 	return next, true, nil
 }
 
-// FortressPersistenceStats are cumulative counters.
+// FortressAsyncOptions bounds the background persistence workers. The game
+// goroutine never blocks on storage: it only snapshots state, coalesces one
+// pending snapshot per fortress and handles completions.
+type FortressAsyncOptions struct {
+	Workers        int
+	MaxPending     int
+	RetryBaseTicks int64
+	RetryMaxTicks  int64
+	FlushTimeout   time.Duration
+}
+
+// DefaultFortressAsyncOptions returns the production defaults.
+func DefaultFortressAsyncOptions() FortressAsyncOptions {
+	return FortressAsyncOptions{
+		Workers:        1,
+		MaxPending:     64,
+		RetryBaseTicks: 30,   // 0.5 s at 60 Hz
+		RetryMaxTicks:  3600, // 60 s cap
+		FlushTimeout:   2 * time.Second,
+	}
+}
+
+func (o FortressAsyncOptions) normalized() (FortressAsyncOptions, error) {
+	d := DefaultFortressAsyncOptions()
+	if o.Workers == 0 {
+		o.Workers = d.Workers
+	}
+	if o.MaxPending == 0 {
+		o.MaxPending = d.MaxPending
+	}
+	if o.RetryBaseTicks == 0 {
+		o.RetryBaseTicks = d.RetryBaseTicks
+	}
+	if o.RetryMaxTicks == 0 {
+		o.RetryMaxTicks = d.RetryMaxTicks
+	}
+	if o.FlushTimeout == 0 {
+		o.FlushTimeout = d.FlushTimeout
+	}
+	if o.Workers < 1 || o.Workers > 16 {
+		return o, fmt.Errorf("fortress persistence: workers %d out of range 1..16", o.Workers)
+	}
+	if o.MaxPending < 1 {
+		return o, fmt.Errorf("fortress persistence: max pending %d must be >= 1", o.MaxPending)
+	}
+	if o.RetryBaseTicks < 1 || o.RetryMaxTicks < o.RetryBaseTicks {
+		return o, fmt.Errorf("fortress persistence: invalid retry backoff %d..%d", o.RetryBaseTicks, o.RetryMaxTicks)
+	}
+	if o.FlushTimeout < 0 {
+		return o, fmt.Errorf("fortress persistence: flush timeout %s must be >= 0", o.FlushTimeout)
+	}
+	return o, nil
+}
+
+// FortressPersistenceStats are cumulative counters plus current gauges.
 type FortressPersistenceStats struct {
 	Loaded, Initial, Discarded int
 	Puts, PutOK, PutConflicts  int
 	PutFailed                  int
+	Snapshots                  int
+	Coalesced                  int
+	Retries                    int
+	Backoffs                   int
+	QueueFull                  int
+	StaleAcks                  int
+	LoadFailures               int
+	FlushTimeouts              int
+	CloseTimeouts              int
+	Pending                    int
+	InFlight                   int
+	PeakPending                int
+	PeakInFlight               int
 }
 
 type fortressTracked struct {
@@ -509,16 +576,119 @@ type fortressTracked struct {
 	minor       string
 	lastPutTick int64
 	pending     bool
+
+	queuedSeq   uint64
+	queuedMajor string
+	queuedMinor string
+
+	inflight    bool
+	inflightSeq uint64
+
+	failCount   int
+	retryAtTick int64
+	conflict    bool
 }
 
-// FortressPersistence coordinates load/save for a World's forts.
+type fortressSnapshot struct {
+	Generation uint64
+	Seq        uint64
+	ID         string
+	Record     FortressRecord
+	Major      string
+	Minor      string
+	Tick       uint32
+}
+
+type fortressWriteJob struct {
+	Generation      uint64
+	Seq             uint64
+	FortressID      string
+	Record          FortressRecord
+	ExpectedVersion int64
+	Major           string
+	Minor           string
+	Tick            uint32
+}
+
+type fortressWriteResult struct {
+	Generation uint64
+	Seq        uint64
+	FortressID string
+	Record     FortressRecord
+	Entry      FortressRecordEntry
+	OK         bool
+	Conflict   bool
+	Err        error
+	Major      string
+	Minor      string
+	Tick       uint32
+}
+
+func cloneFortressRecord(r FortressRecord) FortressRecord {
+	c := r
+	if r.PhaseEndsAtUnix != nil {
+		v := *r.PhaseEndsAtUnix
+		c.PhaseEndsAtUnix = &v
+	}
+	if r.CaptainRespawnAtUnix != nil {
+		v := *r.CaptainRespawnAtUnix
+		c.CaptainRespawnAtUnix = &v
+	}
+	return c
+}
+
+func fortPtrEqual(a, b *int64) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+// fortressRecordsEqual detects an ambiguous commit: a timed-out write that
+// actually landed and now conflicts with our retry. It never treats a
+// different record as ours.
+func fortressRecordsEqual(entry FortressRecordEntry, rec FortressRecord) bool {
+	var got FortressRecord
+	if err := json.Unmarshal(entry.Record, &got); err != nil {
+		return false
+	}
+	return got.Schema == rec.Schema && got.Owner == rec.Owner && got.Phase == rec.Phase &&
+		fortPtrEqual(got.PhaseEndsAtUnix, rec.PhaseEndsAtUnix) &&
+		got.CaptainAlive == rec.CaptainAlive &&
+		fortPtrEqual(got.CaptainRespawnAtUnix, rec.CaptainRespawnAtUnix) &&
+		got.GateHealth == rec.GateHealth && got.CaptureRealm == rec.CaptureRealm &&
+		got.CaptureProgress == rec.CaptureProgress && got.LastResetAtUnix == rec.LastResetAtUnix
+}
+
+// FortressPersistence coordinates load/save for a World's forts. The world
+// goroutine owns tracked/pending; fixed workers own storage I/O; completions
+// travel back over a bounded channel and are applied only by the world owner.
 type FortressPersistence struct {
-	world   *World
-	store   FortressStore
-	now     func() int64
-	tracked map[string]*fortressTracked
-	closed  bool
-	stats   FortressPersistenceStats
+	world *World
+	store FortressStore
+	now   func() int64
+	opts  FortressAsyncOptions
+
+	tracked    map[string]*fortressTracked
+	pending    map[string]*fortressSnapshot
+	loadFailed bool
+	loadErr    error
+	closed     bool
+	started    bool
+	generation uint64
+	lastTick   uint32
+	nextSeq    uint64
+
+	jobs     chan fortressWriteJob
+	acks     chan fortressWriteResult
+	stopCh   chan struct{}
+	wg       sync.WaitGroup
+	stopOnce sync.Once
+
+	statsMu       sync.Mutex
+	stats         FortressPersistenceStats
+	pendingCount  int
+	inflightCount int
 }
 
 // NewFortressPersistence binds a world and a store (now defaults to time.Now).
@@ -526,32 +696,163 @@ func NewFortressPersistence(w *World, store FortressStore, now func() int64) *Fo
 	if now == nil {
 		now = func() int64 { return time.Now().Unix() }
 	}
-	return &FortressPersistence{world: w, store: store, now: now,
-		tracked: map[string]*fortressTracked{}}
+	opts, _ := DefaultFortressAsyncOptions().normalized()
+	return &FortressPersistence{world: w, store: store, now: now, opts: opts,
+		tracked: map[string]*fortressTracked{}, pending: map[string]*fortressSnapshot{}}
 }
 
-// Stats returns the cumulative persistence counters.
-func (p *FortressPersistence) Stats() FortressPersistenceStats { return p.stats }
+// SetAsyncOptions configures workers/backpressure before Load/Step.
+func (p *FortressPersistence) SetAsyncOptions(opts FortressAsyncOptions) error {
+	if p.started || p.closed {
+		return errors.New("fortress persistence: options must be set before Load")
+	}
+	norm, err := opts.normalized()
+	if err != nil {
+		return err
+	}
+	p.opts = norm
+	return nil
+}
+
+func (p *FortressPersistence) updateStats(fn func(*FortressPersistenceStats)) {
+	p.statsMu.Lock()
+	fn(&p.stats)
+	p.statsMu.Unlock()
+}
+
+func (p *FortressPersistence) pendingDelta(d int) {
+	p.statsMu.Lock()
+	p.pendingCount += d
+	if p.pendingCount > p.stats.PeakPending {
+		p.stats.PeakPending = p.pendingCount
+	}
+	p.statsMu.Unlock()
+}
+
+func (p *FortressPersistence) inflightDelta(d int) {
+	p.statsMu.Lock()
+	p.inflightCount += d
+	if p.inflightCount > p.stats.PeakInFlight {
+		p.stats.PeakInFlight = p.inflightCount
+	}
+	p.statsMu.Unlock()
+}
+
+func (p *FortressPersistence) inflightSnapshot() int {
+	p.statsMu.Lock()
+	defer p.statsMu.Unlock()
+	return p.inflightCount
+}
+
+func (p *FortressPersistence) pendingSnapshot() int {
+	p.statsMu.Lock()
+	defer p.statsMu.Unlock()
+	return p.pendingCount
+}
+
+// Stats returns the cumulative persistence counters plus current gauges.
+func (p *FortressPersistence) Stats() FortressPersistenceStats {
+	p.statsMu.Lock()
+	defer p.statsMu.Unlock()
+	s := p.stats
+	s.Pending = p.pendingCount
+	s.InFlight = p.inflightCount
+	return s
+}
+
+func (p *FortressPersistence) startWorkers() {
+	if p.started || p.closed {
+		return
+	}
+	p.jobs = make(chan fortressWriteJob, p.opts.Workers)
+	p.acks = make(chan fortressWriteResult, p.opts.Workers)
+	p.stopCh = make(chan struct{})
+	p.started = true
+	for i := 0; i < p.opts.Workers; i++ {
+		p.wg.Add(1)
+		go p.workerLoop()
+	}
+}
+
+func (p *FortressPersistence) workerLoop() {
+	defer p.wg.Done()
+	for {
+		select {
+		case <-p.stopCh:
+			return
+		default:
+		}
+		select {
+		case <-p.stopCh:
+			return
+		case job := <-p.jobs:
+			select {
+			case <-p.stopCh:
+				return
+			default:
+			}
+			entry, ok, err := p.store.PutFortress(job.FortressID, cloneFortressRecord(job.Record), job.ExpectedVersion)
+			res := fortressWriteResult{
+				Generation: job.Generation, Seq: job.Seq, FortressID: job.FortressID,
+				Record: cloneFortressRecord(job.Record), Entry: entry, OK: ok,
+				Conflict: !ok && err == nil, Err: err,
+				Major: job.Major, Minor: job.Minor, Tick: job.Tick,
+			}
+			select {
+			case p.acks <- res:
+			case <-p.stopCh:
+				select {
+				case p.acks <- res:
+				default:
+				}
+				return
+			}
+		}
+	}
+}
 
 // Load applies the stored records at tick before the port opens. Missing
-// records keep the initial state and are written on the first Step; invalid
-// records are discarded (initial state + warning counter).
+// records keep the initial state and are written asynchronously; invalid
+// records are discarded (initial state + warning counter). A storage read
+// failure blocks all writes until a later Load succeeds, so default state can
+// never overwrite a real record hidden behind a transient read failure.
 func (p *FortressPersistence) Load(tick uint32) error {
 	if p.world == nil || p.store == nil {
 		return errors.New("fortress persistence: no world/store")
 	}
+	if p.closed {
+		return errors.New("fortress persistence: closed")
+	}
+	if p.pendingSnapshot() > 0 || p.inflightSnapshot() > 0 {
+		return errors.New("fortress persistence: cannot reload with writes in flight")
+	}
 	p.world.SetFortressPersistence(p)
-	// Track every fort first so an unavailable store leaves the initial
-	// state pending and a later Step retries the save when storage recovers.
+	p.lastTick = tick
 	entries, err := p.store.LoadFortresses()
 	if err != nil {
+		p.loadFailed = true
+		p.loadErr = err
+		p.tracked = map[string]*fortressTracked{}
+		p.pending = map[string]*fortressSnapshot{}
+		p.updateStats(func(s *FortressPersistenceStats) {
+			s.Initial += len(p.world.fortOrder)
+			s.LoadFailures++
+		})
 		for _, site := range p.world.fortOrder {
 			p.tracked[site.ID] = &fortressTracked{pending: true,
-				major: p.majorOf(site), minor: p.minorOf(site, int64(tick))}
+				major: p.majorOf(site), minor: p.minorOf(site, int64(tick)), lastPutTick: int64(tick)}
 		}
-		p.stats.Initial += len(p.world.fortOrder)
 		return err
 	}
+	p.loadFailed = false
+	p.loadErr = nil
+	p.generation++
+	p.tracked = map[string]*fortressTracked{}
+	p.pending = map[string]*fortressSnapshot{}
+	p.statsMu.Lock()
+	p.pendingCount = 0
+	p.statsMu.Unlock()
+	p.startWorkers()
 	byID := map[string]FortressRecordEntry{}
 	for _, e := range entries {
 		byID[e.FortressID] = e
@@ -559,21 +860,21 @@ func (p *FortressPersistence) Load(tick uint32) error {
 	now := p.now()
 	t := int64(tick)
 	for _, site := range p.world.fortOrder {
-		tr := &fortressTracked{}
+		tr := &fortressTracked{lastPutTick: t}
 		p.tracked[site.ID] = tr
 		entry, found := byID[site.ID]
 		if !found {
 			tr.pending = true
-			p.stats.Initial++
+			p.updateStats(func(s *FortressPersistenceStats) { s.Initial++ })
 		} else {
 			tr.version = entry.Version
 			loaded := FortressFromRecord(entry.Record, site.Def, t, now)
 			if loaded.Error != "" {
-				p.stats.Discarded++
+				p.updateStats(func(s *FortressPersistenceStats) { s.Discarded++ })
 				tr.pending = true
 			} else {
 				p.world.restoreFortressState(site, loaded.State, loaded.ConsolidationEnds, tick)
-				p.stats.Loaded++
+				p.updateStats(func(s *FortressPersistenceStats) { s.Loaded++ })
 			}
 		}
 		tr.major = p.majorOf(site)
@@ -626,62 +927,315 @@ func (p *FortressPersistence) recordOf(site *FortressSite, tick uint32) Fortress
 	return RecordFortress(site.State, site.Def, int64(tick), p.now(), consEnds)
 }
 
-func (p *FortressPersistence) save(site *FortressSite, tr *fortressTracked, tick uint32) {
-	rec := p.recordOf(site, tick)
-	p.stats.Puts++
-	_, ok, err := p.store.PutFortress(site.ID, rec, tr.version)
-	if err != nil {
-		p.stats.PutFailed++
-		return
+func (p *FortressPersistence) backoffTicks(failCount int) int64 {
+	if failCount < 1 {
+		failCount = 1
 	}
-	if !ok {
-		p.stats.PutConflicts++
-		return
+	shift := failCount - 1
+	if shift > 30 {
+		shift = 30
 	}
-	p.stats.PutOK++
-	tr.version++
-	tr.pending = false
-	tr.major = p.majorOf(site)
-	tr.minor = p.minorOf(site, int64(tick))
-	tr.lastPutTick = int64(tick)
+	d := p.opts.RetryBaseTicks << uint(shift)
+	if d <= 0 || d > p.opts.RetryMaxTicks {
+		d = p.opts.RetryMaxTicks
+	}
+	return d
 }
 
-// Step saves after the fortress step: immediately on first startup/major
-// change (owner/phase/cycle) and every 60 s when minor fields changed.
+// Step is called from World.Step after the fortress step. It performs no
+// storage I/O: it drains completed writes, decides whether a new immutable
+// snapshot is needed (immediate on startup/owner/phase, every 60 s on minor
+// changes) and hands at most one pending snapshot per fortress to the bounded
+// worker queue. Failures are retried with exponential tick backoff.
 func (p *FortressPersistence) Step(tick uint32) {
-	if p.closed || p.world == nil {
+	if p.closed || p.world == nil || p.loadFailed || !p.started {
 		return
 	}
-	t := int64(tick)
-	for _, site := range p.world.fortOrder {
-		tr := p.tracked[site.ID]
-		if tr == nil {
-			continue
-		}
-		if tr.pending || p.majorOf(site) != tr.major {
-			p.save(site, tr, tick)
-		} else if t-tr.lastPutTick >= FortressSaveInterval && p.minorOf(site, t) != tr.minor {
-			p.save(site, tr, tick)
+	p.lastTick = tick
+	p.processAcks(tick)
+	p.collect(tick, false)
+}
+
+func (p *FortressPersistence) processAcks(tick uint32) {
+	for {
+		select {
+		case res := <-p.acks:
+			p.handleAck(res, tick)
+		default:
+			return
 		}
 	}
 }
 
-// Flush writes every unwritten fortress immediately (orderly shutdown).
-func (p *FortressPersistence) Flush(tick uint32) {
-	if p.closed || p.world == nil {
+func (p *FortressPersistence) handleAck(res fortressWriteResult, tick uint32) {
+	if res.Generation != p.generation {
+		p.updateStats(func(s *FortressPersistenceStats) { s.StaleAcks++ })
 		return
 	}
+	tr := p.tracked[res.FortressID]
+	if tr == nil || !tr.inflight || tr.inflightSeq != res.Seq {
+		p.updateStats(func(s *FortressPersistenceStats) { s.StaleAcks++ })
+		return
+	}
+	tr.inflight = false
+	tr.inflightSeq = 0
+	p.inflightDelta(-1)
+	if res.Err != nil {
+		p.updateStats(func(s *FortressPersistenceStats) {
+			s.PutFailed++
+			s.Backoffs++
+		})
+		tr.failCount++
+		tr.retryAtTick = int64(tick) + p.backoffTicks(tr.failCount)
+		tr.pending = true
+		tr.queuedSeq = 0
+		tr.queuedMajor = ""
+		tr.queuedMinor = ""
+		p.dropPending(res.FortressID)
+		return
+	}
+	if res.Conflict || !res.OK {
+		if res.Conflict && fortressRecordsEqual(res.Entry, res.Record) {
+			// Ambiguous commit: our exact record is already stored; adopt its version.
+		} else {
+			p.updateStats(func(s *FortressPersistenceStats) { s.PutConflicts++ })
+			tr.conflict = true
+			tr.pending = true
+			tr.queuedSeq = 0
+			tr.queuedMajor = ""
+			tr.queuedMinor = ""
+			p.dropPending(res.FortressID)
+			return
+		}
+	}
+	p.updateStats(func(s *FortressPersistenceStats) { s.PutOK++ })
+	tr.version = res.Entry.Version
+	tr.major = res.Major
+	tr.minor = res.Minor
+	tr.lastPutTick = int64(res.Tick)
+	tr.pending = false
+	tr.failCount = 0
+	tr.retryAtTick = 0
+	if tr.queuedSeq == res.Seq {
+		tr.queuedSeq = 0
+		tr.queuedMajor = ""
+		tr.queuedMinor = ""
+	}
+}
+
+func (p *FortressPersistence) dropPending(id string) {
+	if _, ok := p.pending[id]; ok {
+		delete(p.pending, id)
+		p.pendingDelta(-1)
+	}
+}
+
+func (p *FortressPersistence) collect(tick uint32, force bool) {
 	t := int64(tick)
 	for _, site := range p.world.fortOrder {
 		tr := p.tracked[site.ID]
-		if tr == nil {
+		if tr == nil || tr.conflict {
 			continue
 		}
-		if tr.pending || p.majorOf(site) != tr.major || p.minorOf(site, t) != tr.minor {
-			p.save(site, tr, tick)
+		if !force && t < tr.retryAtTick {
+			continue
+		}
+		curMajor := p.majorOf(site)
+		curMinor := p.minorOf(site, t)
+		want := false
+		if tr.pending {
+			want = true
+		}
+		if curMajor != tr.major {
+			want = true
+		}
+		if force {
+			if curMinor != tr.minor {
+				want = true
+			}
+		} else if t-tr.lastPutTick >= FortressSaveInterval && curMinor != tr.minor {
+			want = true
+		}
+		if !want {
+			continue
+		}
+		// A snapshot with the current state is already queued or in flight.
+		if tr.queuedSeq != 0 && tr.queuedMajor == curMajor && tr.queuedMinor == curMinor {
+			continue
+		}
+		if ps := p.pending[site.ID]; ps != nil && ps.Major == curMajor && ps.Minor == curMinor {
+			continue
+		}
+		p.nextSeq++
+		snap := &fortressSnapshot{
+			Generation: p.generation, Seq: p.nextSeq, ID: site.ID,
+			Record: cloneFortressRecord(p.recordOf(site, tick)),
+			Major:  curMajor, Minor: curMinor, Tick: tick,
+		}
+		coalesced := false
+		if _, exists := p.pending[site.ID]; exists {
+			p.pending[site.ID] = snap
+			coalesced = true
+		} else {
+			if p.pendingSnapshot() >= p.opts.MaxPending {
+				p.updateStats(func(s *FortressPersistenceStats) { s.QueueFull++ })
+				continue
+			}
+			p.pending[site.ID] = snap
+			p.pendingDelta(1)
+		}
+		if tr.inflight {
+			coalesced = true
+		}
+		if coalesced {
+			p.updateStats(func(s *FortressPersistenceStats) { s.Coalesced++ })
+		}
+		tr.queuedSeq = snap.Seq
+		tr.queuedMajor = curMajor
+		tr.queuedMinor = curMinor
+		p.updateStats(func(s *FortressPersistenceStats) { s.Snapshots++ })
+	}
+	p.dispatch()
+}
+
+func (p *FortressPersistence) dispatch() {
+	for _, site := range p.world.fortOrder {
+		if p.inflightSnapshot() >= p.opts.Workers {
+			return
+		}
+		id := site.ID
+		snap := p.pending[id]
+		if snap == nil {
+			continue
+		}
+		tr := p.tracked[id]
+		if tr == nil || tr.inflight || tr.conflict {
+			continue
+		}
+		delete(p.pending, id)
+		p.pendingDelta(-1)
+		tr.inflight = true
+		tr.inflightSeq = snap.Seq
+		p.inflightDelta(1)
+		if tr.failCount > 0 {
+			p.updateStats(func(s *FortressPersistenceStats) { s.Retries++ })
+		}
+		job := fortressWriteJob{
+			Generation: snap.Generation, Seq: snap.Seq, FortressID: id,
+			Record: cloneFortressRecord(snap.Record), ExpectedVersion: tr.version,
+			Major: snap.Major, Minor: snap.Minor, Tick: snap.Tick,
+		}
+		p.updateStats(func(s *FortressPersistenceStats) { s.Puts++ })
+		select {
+		case p.jobs <- job:
+		default:
+			// Channel full: restore state and let the next tick retry.
+			tr.inflight = false
+			tr.inflightSeq = 0
+			p.inflightDelta(-1)
+			if _, exists := p.pending[id]; !exists {
+				p.pending[id] = snap
+				p.pendingDelta(1)
+			}
+			p.updateStats(func(s *FortressPersistenceStats) { s.QueueFull++ })
+			return
 		}
 	}
 }
 
-// Close marks the persistence closed (no more saves).
-func (p *FortressPersistence) Close() { p.closed = true }
+func (p *FortressPersistence) idle() bool {
+	return p.pendingSnapshot() == 0 && p.inflightSnapshot() == 0
+}
+
+// Flush writes every changed/unwritten fortress within FlushTimeout and waits
+// for the bounded workers to finish. A timeout or failed final write is
+// returned (never a silent success); the last state is still recoverable by a
+// later process only if the store accepted it.
+func (p *FortressPersistence) Flush(tick uint32) error {
+	if p.world == nil {
+		return errors.New("fortress persistence: no world")
+	}
+	if p.closed {
+		return nil
+	}
+	if p.loadFailed {
+		return fmt.Errorf("fortress persistence: writes blocked after load failure: %w", p.loadErr)
+	}
+	if !p.started {
+		return nil
+	}
+	p.lastTick = tick
+	before := p.Stats()
+	p.processAcks(tick)
+	p.collect(tick, true)
+	deadline := time.Now().Add(p.opts.FlushTimeout)
+	for {
+		p.processAcks(tick)
+		p.collect(tick, false)
+		if p.idle() {
+			break
+		}
+		if !time.Now().Before(deadline) {
+			p.updateStats(func(s *FortressPersistenceStats) { s.FlushTimeouts++ })
+			return fmt.Errorf("fortress persistence: flush timed out after %s (pending=%d in_flight=%d)",
+				p.opts.FlushTimeout, p.pendingSnapshot(), p.inflightSnapshot())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	after := p.Stats()
+	if after.PutFailed > before.PutFailed || after.PutConflicts > before.PutConflicts || after.QueueFull > before.QueueFull {
+		return fmt.Errorf("fortress persistence: flush incomplete (failed=%d conflicts=%d queue_full=%d)",
+			after.PutFailed-before.PutFailed, after.PutConflicts-before.PutConflicts, after.QueueFull-before.QueueFull)
+	}
+	return nil
+}
+
+// Close performs a bounded Flush of pending state and stops the workers.
+func (p *FortressPersistence) Close() error {
+	if p.closed {
+		return nil
+	}
+	var err error
+	if p.started && !p.loadFailed {
+		err = p.Flush(p.lastTick)
+	}
+	p.closed = true
+	p.stopOnce.Do(func() {
+		if p.stopCh != nil {
+			close(p.stopCh)
+		}
+	})
+	if p.started {
+		done := make(chan struct{})
+		go func() {
+			p.wg.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(p.opts.FlushTimeout):
+			p.updateStats(func(s *FortressPersistenceStats) { s.CloseTimeouts++ })
+			if err == nil {
+				err = fmt.Errorf("fortress persistence: close timed out waiting for workers")
+			}
+		}
+	}
+	return err
+}
+
+// settleForTest drains completions and dispatches already-created snapshots
+// without creating new ones; tests use it to observe async outcomes.
+func (p *FortressPersistence) settleForTest(tick uint32, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		p.processAcks(tick)
+		p.dispatch()
+		if p.idle() {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("settle timed out (pending=%d in_flight=%d)", p.pendingSnapshot(), p.inflightSnapshot())
+		}
+		time.Sleep(time.Millisecond)
+	}
+}

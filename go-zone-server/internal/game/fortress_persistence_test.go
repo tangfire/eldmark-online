@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/tangfire/tickfire/protocol"
 )
@@ -346,6 +347,23 @@ func newPersistWorld(t *testing.T, def FortressDefinition, layout FortressLayout
 	return w, site
 }
 
+// stepPersist advances one tick and waits for already-enqueued asynchronous
+// snapshots to settle, so persistence assertions remain deterministic.
+func stepPersist(t *testing.T, w *World, p *FortressPersistence, tick uint32) {
+	t.Helper()
+	w.Step(tick, map[uint16]Input{})
+	if err := p.settleForTest(tick, 3*time.Second); err != nil {
+		t.Fatalf("tick %d: persistence did not settle: %v", tick, err)
+	}
+}
+
+func settlePersist(t *testing.T, p *FortressPersistence, tick uint32) {
+	t.Helper()
+	if err := p.settleForTest(tick, 3*time.Second); err != nil {
+		t.Fatalf("tick %d: persistence did not settle: %v", tick, err)
+	}
+}
+
 func TestFortressPersistenceFirstBootCadenceFlushAndFaults(t *testing.T) {
 	def := VadoFortDefinition()
 	layout := VadoFortressLayout()
@@ -360,8 +378,8 @@ func TestFortressPersistenceFirstBootCadenceFlushAndFaults(t *testing.T) {
 	if st := p.Stats(); st.Initial != 1 || st.Loaded != 0 || store.PutCount != 0 {
 		t.Fatalf("first boot stats = %+v puts=%d", st, store.PutCount)
 	}
-	// First Step writes the initial record immediately.
-	w.Step(1, map[uint16]Input{})
+	// First Step snapshots and writes asynchronously; settling waits for the ack.
+	stepPersist(t, w, p, 1)
 	if st := p.Stats(); st.Puts != 1 || st.PutOK != 1 || store.PutCount != 1 {
 		t.Fatalf("first save stats = %+v puts=%d", st, store.PutCount)
 	}
@@ -374,16 +392,16 @@ func TestFortressPersistenceFirstBootCadenceFlushAndFaults(t *testing.T) {
 		t.Fatalf("first record invalid: %+v", loaded)
 	}
 	// No change: no further write.
-	w.Step(2, map[uint16]Input{})
+	stepPersist(t, w, p, 2)
 	if store.PutCount != 1 {
 		t.Fatalf("unchanged world wrote again: puts=%d", store.PutCount)
 	}
 
-	// Major change (owner/phase): written immediately.
+	// Major change (owner/phase): written immediately (next async job).
 	site.State.Owner = 2
 	site.State.Phase = PhaseConsolidating
 	site.State.PhaseTick = 2
-	w.Step(3, map[uint16]Input{})
+	stepPersist(t, w, p, 3)
 	if store.PutCount != 2 {
 		t.Fatalf("major change not saved immediately: puts=%d", store.PutCount)
 	}
@@ -394,11 +412,11 @@ func TestFortressPersistenceFirstBootCadenceFlushAndFaults(t *testing.T) {
 	}
 	// Minor change (gate health/progress): throttled to the 60 s interval.
 	site.State.GateHealth -= 50
-	w.Step(3+FortressSaveInterval-1, map[uint16]Input{})
+	stepPersist(t, w, p, 3+FortressSaveInterval-1)
 	if store.PutCount != 2 {
 		t.Fatalf("minor change saved before interval: puts=%d", store.PutCount)
 	}
-	w.Step(3+FortressSaveInterval, map[uint16]Input{})
+	stepPersist(t, w, p, 3+FortressSaveInterval)
 	if store.PutCount != 3 {
 		t.Fatalf("minor change not saved at interval: puts=%d", store.PutCount)
 	}
@@ -407,61 +425,132 @@ func TestFortressPersistenceFirstBootCadenceFlushAndFaults(t *testing.T) {
 		t.Fatalf("minor record version = %d, want3", entry.Version)
 	}
 	// Unchanged minor after the interval: no write.
-	w.Step(3+FortressSaveInterval+100, map[uint16]Input{})
+	stepPersist(t, w, p, 3+FortressSaveInterval+100)
 	if store.PutCount != 3 {
 		t.Fatalf("unchanged minor wrote again: puts=%d", store.PutCount)
 	}
-	// Flush writes a final minor change immediately.
+	// Flush writes a final minor change immediately and waits for it.
 	site.State.GateHealth -= 10
-	p.Flush(3 + FortressSaveInterval + 105)
+	if err := p.Flush(3 + FortressSaveInterval + 105); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
 	if store.PutCount != 4 {
 		t.Fatalf("flush did not save: puts=%d", store.PutCount)
 	}
-	p.Close()
-	p.Flush(99999)
+	if err := p.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if err := p.Flush(99999); err != nil {
+		t.Fatalf("flush after close: %v", err)
+	}
 	if store.PutCount != 4 {
 		t.Fatalf("closed persistence saved: puts=%d", store.PutCount)
 	}
 
-	// Unavailable storage on Put: failure counted, pending kept, retried
-	// when the store recovers.
+	// Unavailable storage on Put: failure counted, backoff prevents a write
+	// every tick, and the latest state is retried after the backoff expires.
 	store2 := NewMemoryFortressStore()
 	store2.FailPut = errors.New("storage unavailable")
 	w2, site2 := newPersistWorld(t, def, layout, 0)
 	p2 := NewFortressPersistence(w2, store2, nowFn)
+	defer func() { _ = p2.Close() }()
 	p2.Load(0)
-	w2.Step(1, map[uint16]Input{})
-	if st := p2.Stats(); st.PutFailed != 1 || st.PutOK != 0 {
+	stepPersist(t, w2, p2, 1)
+	if st := p2.Stats(); st.PutFailed != 1 || st.PutOK != 0 || st.Backoffs != 1 {
 		t.Fatalf("failed put stats = %+v", st)
 	}
 	if _, ok, _ := store2.GetFortress(site2.ID); ok {
 		t.Fatal("record stored despite failure")
 	}
+	// Inside the 30-tick backoff no new attempt is made.
+	for tick := uint32(2); tick <= 30; tick++ {
+		w2.Step(tick, map[uint16]Input{})
+	}
+	settlePersist(t, p2, 30)
+	if st := p2.Stats(); st.Puts != 1 || st.PutFailed != 1 {
+		t.Fatalf("retried inside backoff: %+v", st)
+	}
 	store2.FailPut = nil
-	w2.Step(2, map[uint16]Input{})
-	if st := p2.Stats(); st.PutOK != 1 || st.Puts != 2 {
+	stepPersist(t, w2, p2, 31)
+	if st := p2.Stats(); st.PutOK != 1 || st.Puts != 2 || st.Retries != 1 {
 		t.Fatalf("retry after recovery stats = %+v", st)
 	}
 	if entry, ok, _ := store2.GetFortress(site2.ID); !ok || entry.Version != 1 {
 		t.Fatalf("record after recovery = %+v ok=%v", entry, ok)
 	}
 
-	// Unavailable storage on Load: error returned, initial state pending and
-	// saved once the store recovers.
+	// Unavailable storage on Load: writes stay blocked (initial state must
+	// never overwrite a real record); an explicit successful Load resumes.
 	store3 := NewMemoryFortressStore()
 	store3.FailLoad = errors.New("load unavailable")
 	w3, site3 := newPersistWorld(t, def, layout, 0)
 	p3 := NewFortressPersistence(w3, store3, nowFn)
+	defer func() { _ = p3.Close() }()
 	if err := p3.Load(0); err == nil {
 		t.Fatal("load error swallowed")
 	}
-	if st := p3.Stats(); st.Initial != 1 || st.Loaded != 0 {
+	if st := p3.Stats(); st.Initial != 1 || st.Loaded != 0 || st.LoadFailures != 1 {
 		t.Fatalf("load failure stats = %+v", st)
 	}
 	store3.FailLoad = nil
-	w3.Step(1, map[uint16]Input{})
+	for tick := uint32(1); tick <= 5; tick++ {
+		w3.Step(tick, map[uint16]Input{})
+	}
+	settlePersist(t, p3, 5)
+	if st := p3.Stats(); st.Puts != 0 {
+		t.Fatalf("wrote default state after load failure: %+v", st)
+	}
+	if _, ok, _ := store3.GetFortress(site3.ID); ok {
+		t.Fatal("default state stored while load failure was unresolved")
+	}
+	if err := p3.Load(5); err != nil {
+		t.Fatalf("re-load: %v", err)
+	}
+	stepPersist(t, w3, p3, 6)
 	if entry, ok, _ := store3.GetFortress(site3.ID); !ok || entry.Version != 1 {
-		t.Fatalf("pending initial not saved after recovery: %+v ok=%v", entry, ok)
+		t.Fatalf("pending initial not saved after successful re-load: %+v ok=%v", entry, ok)
+	}
+
+	// Same protection with a REAL record hidden behind the read failure: no
+	// default overwrite, and the re-load restores the real owner.
+	store3b := NewMemoryFortressStore()
+	realRec := RecordFortress(InitialFortressState(def, 0), def, 0, now, NoTick)
+	realRec.Owner = 2
+	realRaw, _ := json.Marshal(realRec)
+	store3b.entries["vado_gris_fort"] = FortressRecordEntry{
+		FortressID: "vado_gris_fort", Record: realRaw, Version: 1,
+	}
+	store3b.FailLoad = errors.New("transient read failure")
+	w3b, site3b := newPersistWorld(t, def, layout, 0)
+	p3b := NewFortressPersistence(w3b, store3b, nowFn)
+	defer func() { _ = p3b.Close() }()
+	if err := p3b.Load(0); err == nil {
+		t.Fatal("real-record load error swallowed")
+	}
+	store3b.FailLoad = nil
+	for tick := uint32(1); tick <= 20; tick++ {
+		w3b.Step(tick, map[uint16]Input{})
+	}
+	settlePersist(t, p3b, 20)
+	if st := p3b.Stats(); st.Puts != 0 || st.PutOK != 0 {
+		t.Fatalf("stale writer wrote after load failure: %+v", st)
+	}
+	entry, ok, _ = store3b.GetFortress(site3b.ID)
+	if !ok || entry.Version != 1 {
+		t.Fatalf("real record changed behind load failure: %+v ok=%v", entry, ok)
+	}
+	if l := FortressFromRecord(entry.Record, def, 20, now); l.Error != "" || l.State.Owner != 2 {
+		t.Fatalf("real record corrupted: %+v err=%q", l.State, l.Error)
+	}
+	if err := p3b.Load(20); err != nil {
+		t.Fatalf("re-load real record: %v", err)
+	}
+	if site3b.State.Owner != 2 || p3b.Stats().Loaded != 1 {
+		t.Fatalf("real record not restored: owner=%d stats=%+v", site3b.State.Owner, p3b.Stats())
+	}
+	stepPersist(t, w3b, p3b, 21)
+	if entry2, _, _ := store3b.GetFortress(site3b.ID); entry2.Version != 1 {
+		t.Fatalf("unchanged restored record rewritten: v%d", entry2.Version)
 	}
 
 	// Invalid stored record: discarded, initial state kept and rewritten
@@ -472,6 +561,7 @@ func TestFortressPersistenceFirstBootCadenceFlushAndFaults(t *testing.T) {
 	}
 	w4, site4 := newPersistWorld(t, def, layout, 0)
 	p4 := NewFortressPersistence(w4, store4, nowFn)
+	defer func() { _ = p4.Close() }()
 	if err := p4.Load(0); err != nil {
 		t.Fatal(err)
 	}
@@ -481,7 +571,7 @@ func TestFortressPersistenceFirstBootCadenceFlushAndFaults(t *testing.T) {
 	if site4.State.Owner != 0 || site4.State.Phase != PhaseGarrisoned {
 		t.Fatalf("invalid record state not initial: %+v", site4.State)
 	}
-	w4.Step(1, map[uint16]Input{})
+	stepPersist(t, w4, p4, 1)
 	entry, ok, _ = store4.GetFortress(site4.ID)
 	if !ok || entry.Version != 4 {
 		t.Fatalf("rewritten invalid record = %+v ok=%v", entry, ok)
@@ -510,7 +600,10 @@ func TestFortressPersistenceRestartDoesNotRegiftCycle(t *testing.T) {
 	world1.DrainEvents()
 	p1 := NewFortressPersistence(world1, store, func() int64 { return now })
 	p1.Load(uint32(oldTick))
-	world1.Step(uint32(oldTick), map[uint16]Input{})
+	stepPersist(t, world1, p1, uint32(oldTick))
+	if err := p1.Close(); err != nil {
+		t.Fatalf("close p1: %v", err)
+	}
 	origEnd := oldTick + def.consolidationTicks()
 	entry, _, _ := store.GetFortress(site1.ID)
 	rec := FortressFromRecord(entry.Record, def, oldTick, baseNow)
@@ -525,6 +618,7 @@ func TestFortressPersistenceRestartDoesNotRegiftCycle(t *testing.T) {
 	site2 := world2.AddFortress(def, layout, uint32(newTick))
 	world2.DrainEvents()
 	p2 := NewFortressPersistence(world2, store, func() int64 { return now })
+	defer func() { _ = p2.Close() }()
 	if err := p2.Load(uint32(newTick)); err != nil {
 		t.Fatal(err)
 	}
@@ -562,13 +656,17 @@ func TestFortressPersistenceRestartDoesNotRegiftCycle(t *testing.T) {
 	worldC1.DrainEvents()
 	pC1 := NewFortressPersistence(worldC1, storeC, func() int64 { return now })
 	pC1.Load(uint32(oldTick))
-	worldC1.Step(uint32(oldTick), map[uint16]Input{})
+	stepPersist(t, worldC1, pC1, uint32(oldTick))
+	if err := pC1.Close(); err != nil {
+		t.Fatalf("close pC1: %v", err)
+	}
 	origRespawn := oldTick + def.captainRespawnTicks()
 	now = baseNow + 10
 	worldC2 := NewWorld(DefaultArena())
 	siteC2 := worldC2.AddFortress(def, layout, uint32(newTick))
 	worldC2.DrainEvents()
 	pC2 := NewFortressPersistence(worldC2, storeC, func() int64 { return now })
+	defer func() { _ = pC2.Close() }()
 	if err := pC2.Load(uint32(newTick)); err != nil {
 		t.Fatal(err)
 	}
@@ -599,7 +697,10 @@ func TestFortressPersistenceRestartDoesNotRegiftCycle(t *testing.T) {
 	worldR1.DrainEvents()
 	pR1 := NewFortressPersistence(worldR1, storeR, func() int64 { return now })
 	pR1.Load(uint32(oldTick))
-	worldR1.Step(uint32(oldTick), map[uint16]Input{})
+	stepPersist(t, worldR1, pR1, uint32(oldTick))
+	if err := pR1.Close(); err != nil {
+		t.Fatalf("close pR1: %v", err)
+	}
 	origResetAt := oldTick + defReset.resetToNeutralTicks() // 4600
 	// Restart 20 s later: newTick = oldTick+1200, now = baseNow+20.
 	restartTick := oldTick + 1200
@@ -608,6 +709,7 @@ func TestFortressPersistenceRestartDoesNotRegiftCycle(t *testing.T) {
 	siteR2 := worldR2.AddFortress(defReset, layout, uint32(restartTick))
 	worldR2.DrainEvents()
 	pR2 := NewFortressPersistence(worldR2, storeR, func() int64 { return now })
+	defer func() { _ = pR2.Close() }()
 	if err := pR2.Load(uint32(restartTick)); err != nil {
 		t.Fatal(err)
 	}
@@ -638,11 +740,13 @@ func TestFortressConcurrentAndStaleWriterAndFileStore(t *testing.T) {
 
 	worldA, siteA := newPersistWorld(t, def, layout, 0)
 	pA := NewFortressPersistence(worldA, store, nowFn)
+	defer func() { _ = pA.Close() }()
 	if err := pA.Load(0); err != nil {
 		t.Fatal(err)
 	}
 	worldB, siteB := newPersistWorld(t, def, layout, 0)
 	pB := NewFortressPersistence(worldB, store, nowFn)
+	defer func() { _ = pB.Close() }()
 	if err := pB.Load(0); err != nil {
 		t.Fatal(err)
 	}
@@ -651,16 +755,25 @@ func TestFortressConcurrentAndStaleWriterAndFileStore(t *testing.T) {
 	siteA.State.Owner = 2
 	siteA.State.Phase = PhaseConsolidating
 	siteA.State.PhaseTick = 0
-	worldA.Step(1, map[uint16]Input{})
+	stepPersist(t, worldA, pA, 1)
 	if st := pA.Stats(); st.PutOK != 1 || st.PutConflicts != 0 {
 		t.Fatalf("A save stats = %+v", st)
 	}
 	siteB.State.Owner = 3
 	siteB.State.Phase = PhaseCapturing
 	siteB.State.CaptureRealm = 1
-	worldB.Step(1, map[uint16]Input{})
+	stepPersist(t, worldB, pB, 1)
 	if st := pB.Stats(); st.PutConflicts != 1 || st.PutOK != 0 {
 		t.Fatalf("B stale save stats = %+v", st)
+	}
+	// A lagging instance stops after the conflict and never overwrites.
+	for tick := uint32(2); tick <= 5; tick++ {
+		wB := worldB
+		wB.Step(tick, map[uint16]Input{})
+	}
+	settlePersist(t, pB, 5)
+	if st := pB.Stats(); st.PutConflicts != 1 || st.Puts != 1 {
+		t.Fatalf("conflicting instance kept retrying: %+v", st)
 	}
 	entry, _, _ := store.GetFortress("vado_gris_fort")
 	if entry.Version != 2 {
@@ -681,7 +794,10 @@ func TestFortressConcurrentAndStaleWriterAndFileStore(t *testing.T) {
 	if err := lp.Load(0); err != nil {
 		t.Fatal(err)
 	}
-	lw.Step(1, map[uint16]Input{})
+	stepPersist(t, lw, lp, 1)
+	if err := lp.Close(); err != nil {
+		t.Fatalf("close file persistence: %v", err)
+	}
 	entry, ok, err := fs.GetFortress(ls.ID)
 	if err != nil || !ok || entry.Version != 1 {
 		t.Fatalf("file store after first save = %+v ok=%v err=%v", entry, ok, err)
@@ -692,6 +808,7 @@ func TestFortressConcurrentAndStaleWriterAndFileStore(t *testing.T) {
 	rs := rw.AddFortress(def, layout, 0)
 	rw.DrainEvents()
 	rp := NewFortressPersistence(rw, fs2, nowFn)
+	defer func() { _ = rp.Close() }()
 	if err := rp.Load(0); err != nil {
 		t.Fatal(err)
 	}
@@ -712,15 +829,16 @@ func TestFortressConcurrentAndStaleWriterAndFileStore(t *testing.T) {
 	fs3 := NewFileFortressStore(path)
 	bw, _ := newPersistWorld(t, def, layout, 0)
 	bp := NewFortressPersistence(bw, fs3, nowFn)
+	defer func() { _ = bp.Close() }()
 	if err := bp.Load(0); err == nil {
 		t.Fatal("corrupt fortress store loaded without error")
 	}
 	// Repair the file and verify the next save recovers.
 	_ = os.Remove(path)
-	if err := bp.Load(0); err == nil {
-		// store missing now loads empty successfully; pending initial state
+	if err := bp.Load(0); err != nil {
+		t.Fatalf("repaired file load: %v", err)
 	}
-	bw.Step(1, map[uint16]Input{})
+	stepPersist(t, bw, bp, 1)
 	if _, ok, err := fs3.GetFortress("vado_gris_fort"); err != nil || !ok {
 		t.Fatalf("recovered file store save: ok=%v err=%v", ok, err)
 	}

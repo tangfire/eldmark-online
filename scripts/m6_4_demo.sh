@@ -86,7 +86,7 @@ run_stage "2/3 Go Zone real UDP protocol + real cmd/go-zone process" \
 
 run_stage "3/3 Go Zone rules/status/fortress persistence/replay/perf" \
   go-zone-server "$TMP_DIR/game.log" 240s \
-  'TestDodge|TestPlayerCombat|TestDamageFormula|TestStatus|TestBowSlowing|TestShieldBash|TestBowVolley|TestBowEvasive|TestShieldRush|TestShieldWall|TestPotionHealth|TestFortressUnix|TestFortressRecord|TestFortressRestore|TestFortressPersistence|TestFortressConcurrent|TestWeakNetSeededReplay|TestLongLifecycleBowStatus|TestCombatPerfScenarios' \
+  'TestDodge|TestPlayerCombat|TestDamageFormula|TestStatus|TestBowSlowing|TestShieldBash|TestBowVolley|TestBowEvasive|TestShieldRush|TestShieldWall|TestPotionHealth|TestFortressUnix|TestFortressRecord|TestFortressRestore|TestFortressPersistence|TestFortressConcurrent|TestFortressAsync|TestWeakNetSeededReplay|TestLongLifecycleBowStatus|TestCombatPerfScenarios' \
   ./internal/game \
   TestDodgeGoldenTimingDirectionAndStamina \
   TestDodgeStaminaExhaustionAndCancelIntoAttack \
@@ -115,6 +115,13 @@ run_stage "3/3 Go Zone rules/status/fortress persistence/replay/perf" \
   TestFortressPersistenceFirstBootCadenceFlushAndFaults \
   TestFortressPersistenceRestartDoesNotRegiftCycle \
   TestFortressConcurrentAndStaleWriterAndFileStore \
+  TestFortressAsyncSlowStoreDoesNotBlockTick \
+  TestFortressAsyncDelayedStoreTickLatency \
+  TestFortressAsyncFailureBackoffAndRecovery \
+  TestFortressAsyncStaleAckIsolationAndCoalescing \
+  TestFortressAsyncAmbiguousCommitRecoversWithoutOverwrite \
+  TestFortressAsyncQueueBackpressureAndMultiFortress \
+  TestFortressAsyncShutdownFlushAndTimeout \
   TestWeakNetSeededReplayFirstDivergence \
   TestLongLifecycleBowStatusProjectileBounds \
   TestCombatPerfScenarios
