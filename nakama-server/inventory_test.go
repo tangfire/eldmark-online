@@ -556,4 +556,5 @@ func TestZoneConsumeItemIdempotencyConcurrencyAndRollback(t *testing.T) {
 	if snap.Consumables[1] != 2 || snap.Consumables[0] != 0 {
 		t.Fatalf("snapshot consumables after first consume = %v, want [0 2]", snap.Consumables)
 	}
+	t.Logf("zone consume: concurrent duplicate applied=1 duplicate=1; potion_health 2->1->0; no-stock rejected without mutation; potion_stamina remaining=1; snapshot consumables=%v", snap.Consumables)
 }

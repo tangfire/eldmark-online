@@ -1,0 +1,8 @@
+# Deterministic LF for byte-compared golden fixtures and shell entry points.
+# Godot has its own broader .gitattributes under godot-client/.
+# Do not normalize the whole repository here: signatures, protocol fixtures
+# and binary assets must keep their committed bytes.
+/testdata/*.json text eol=lf
+/go-zone-server/internal/game/testdata/*.json text eol=lf
+/nakama-server/internal/partywire/testdata/*.json text eol=lf
+*.sh text eol=lf

@@ -222,6 +222,7 @@ func TestMerchantBuySellBuybackPricesOwnershipAndAudit(t *testing.T) {
 	if err != nil || int64(bresp["unit_price"].(float64)) != 20 || int64(bresp["total"].(float64)) != 20 {
 		t.Fatalf("buy at changed price: %v %v", bresp, err)
 	}
+	t.Logf("merchant: buy potion_health unit=6 total=12 gold=88; sell unit=1; buyback unit=1; price-change buy=20 old-buyback=2")
 }
 
 func boolPtr(b bool) *bool { return &b }
