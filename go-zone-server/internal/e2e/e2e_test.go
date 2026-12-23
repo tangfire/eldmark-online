@@ -26,6 +26,7 @@ type zoneFixture struct {
 	metrics *zone.Metrics
 	wire    transport.Transport
 	world   *game.World
+	adapter *game.Adapter
 	actor   *zone.Actor
 	stop    func()
 }
@@ -123,7 +124,7 @@ func startZoneWorldSetup(t *testing.T, zoneID string, cfg *netsim.Config, maxSes
 	t.Cleanup(stopFn)
 	local := tx.LocalAddr()
 	return &zoneFixture{addr: local, metrics: metrics, wire: wire, world: world,
-		actor: actor, stop: stopFn}
+		adapter: adapter, actor: actor, stop: stopFn}
 }
 
 // bot is a minimal protocol client: it owns one UDP socket and records every

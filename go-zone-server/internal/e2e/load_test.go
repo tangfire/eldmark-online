@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tangfire/eldmark-online/go-zone-server/internal/game"
 	"github.com/tangfire/tickfire/protocol"
 )
 
@@ -24,7 +25,7 @@ var (
 	loadReport   = flag.String("load-report", "",
 		"where TestZoneLoad writes its JSON report (default by scene, empty to skip)")
 	loadScene = flag.String("load-scene", "courtyard",
-		"world scenario: courtyard (flat benchmark, default) or arena (real VadoArena geometry)")
+		"world scenario: courtyard (flat benchmark, default), arena (real VadoArena geometry), npc (4 high-HP Hollow Guards chasing/attacking) or fortress (real arena + Vado fortress garrison)")
 )
 
 // loadReportPayload separates the three measurement scopes explicitly:
@@ -146,10 +147,46 @@ type loadReportPayload struct {
 	} `json:"wire"`
 
 	Bots struct {
-		BatchesSent       uint64 `json:"batches_sent"`
-		SnapshotsReceived uint64 `json:"snapshots_received"`
-		FailedBatches     uint64 `json:"failed_batches"`
+		BatchesSent            uint64  `json:"batches_sent"`
+		SnapshotsReceived      uint64  `json:"snapshots_received"`
+		SnapshotsReceivedTotal uint64  `json:"snapshots_received_total"`
+		SnapshotDeliveryRatio  float64 `json:"snapshot_delivery_ratio"`
+		FailedBatches          uint64  `json:"failed_batches"`
 	} `json:"bots"`
+
+	// GameTick is the high-resolution Adapter.Step wall time (monotonicNanos /
+	// QueryPerformanceCounter on Windows) reported by /metrics game_tick_*.
+	// It is separate from TickFire's TickPercentiles (time.Now, which on
+	// Windows quantizes sub-millisecond ticks to zero samples). The adapter
+	// ring holds the last 4096 ticks (~68 s), so for these windows it covers
+	// ramp+warmup+window (cumulative, not window-only).
+	GameTick struct {
+		Method      string  `json:"method"`
+		Scope       string  `json:"scope"`
+		Samples     uint64  `json:"samples"`
+		ZeroSamples uint64  `json:"zero_samples"`
+		MeanUs      float64 `json:"mean_us"`
+		P50Us       float64 `json:"p50_us"`
+		P95Us       float64 `json:"p95_us"`
+		P99Us       float64 `json:"p99_us"`
+		MaxUs       float64 `json:"max_us"`
+	} `json:"game_tick"`
+
+	// World are the end-of-window simulation bounds/counters (same process as
+	// the bots and the zone actor).
+	World struct {
+		Entities      int    `json:"entities"`
+		Projectiles   int    `json:"projectiles"`
+		StatusEffects int    `json:"status_effects"`
+		Attacks       uint64 `json:"attacks_started"`
+		Hits          uint64 `json:"hits_resolved"`
+		Rejected      uint64 `json:"hits_rejected"`
+		Deaths        uint64 `json:"deaths"`
+		Respawns      uint64 `json:"respawns"`
+		NavSearches   uint64 `json:"nav_searches"`
+		NavReplans    uint64 `json:"nav_replans"`
+		NavStalls     uint64 `json:"nav_stalls"`
+	} `json:"world"`
 }
 
 // loadMoveFor bot i's movement: a fixed pattern per index (forward, backward,
@@ -182,15 +219,31 @@ func TestZoneLoad(t *testing.T) {
 		fx = startZone(t)
 	case "arena":
 		fx = startZoneArena(t, "vado_gris", nil, 64)
+	case "npc":
+		fx = startZoneWith(t, func(w *game.World) {
+			def := game.HollowGuard()
+			def.MaxHealth = 100000 // sustained chase/fight fixture
+			def.PerceptionRadius, def.PerceptionConeDeg, def.AwarenessRadius = 60, 360, 60
+			def.LeashRadius = 60
+			for i := 0; i < 4; i++ {
+				pos := game.Vec3{X: 2.2, Z: float64(i-1) * 2.2}
+				w.SpawnNpc("Hollow Guard", def, pos, 0, 0)
+			}
+		})
+	case "fortress":
+		fx = startZoneWorldSetup(t, "vado_gris", nil, 64, true, func(w *game.World) {
+			w.AddFortress(game.VadoFortDefinition(), game.VadoFortressLayout(), 0)
+			w.SetRespawnTable(game.VadoRespawnTable())
+		})
 	default:
-		t.Fatalf("-load-scene=%q unknown (courtyard|arena)", *loadScene)
+		t.Fatalf("-load-scene=%q unknown (courtyard|arena|npc|fortress)", *loadScene)
 	}
 	reportPath := *loadReport
 	if reportPath == "" {
-		if *loadScene == "arena" {
-			reportPath = "../../../test-results/load/load_report_arena.json"
-		} else {
+		if *loadScene == "courtyard" {
 			reportPath = "../../../test-results/load/load_report.json"
+		} else {
+			reportPath = "../../../test-results/load/load_report_" + *loadScene + ".json"
 		}
 	}
 
@@ -280,6 +333,15 @@ func TestZoneLoad(t *testing.T) {
 	// covers the pause itself (bots run, GC and caches settle).
 	repWarm := fx.metrics.Snapshot(16 * time.Millisecond)
 	time.Sleep(*loadWarmup)
+	countSnaps := func() uint64 {
+		var total uint64
+		for _, b := range bots {
+			_, _, n, _ := b.counts()
+			total += uint64(n)
+		}
+		return total
+	}
+	snapsAtWindowStart := countSnaps()
 
 	// --- measured window baselines ---
 	// Size the percentile ring to the whole window FIRST (clears it), so no
@@ -304,11 +366,8 @@ func TestZoneLoad(t *testing.T) {
 	var endMem runtime.MemStats
 	runtime.ReadMemStats(&endMem)
 
-	var snapsReceived uint64
-	for _, b := range bots {
-		_, _, n, _ := b.counts()
-		snapsReceived += uint64(n)
-	}
+	snapsReceivedTotal := countSnaps()
+	snapsReceived := snapsReceivedTotal - snapsAtWindowStart
 
 	// Window-scope counter diffs (warm-up excluded by construction).
 	winTicks := rep1.Ticks - rep0.Ticks
@@ -446,7 +505,46 @@ func TestZoneLoad(t *testing.T) {
 	out.Game.AttacksStarted = fx.world.AttacksStarted()
 	out.Bots.BatchesSent = batchesSent.Load()
 	out.Bots.SnapshotsReceived = snapsReceived
+	out.Bots.SnapshotsReceivedTotal = snapsReceivedTotal
+	if winSnaps > 0 {
+		out.Bots.SnapshotDeliveryRatio = float64(snapsReceived) / float64(winSnaps)
+	}
 	out.Bots.FailedBatches = failedBatches.Load()
+	if fx.adapter != nil {
+		tt := fx.adapter.TickTiming()
+		out.GameTick.Method = "Adapter.Step wall time via monotonicNanos (QPC on Windows)"
+		out.GameTick.Scope = "cumulative adapter ring (last 4096 ticks, includes ramp+warmup+window)"
+		out.GameTick.Samples = tt.Samples
+		out.GameTick.ZeroSamples = tt.ZeroSamples
+		out.GameTick.MeanUs = tt.MeanUs
+		out.GameTick.P50Us = tt.P50Us
+		out.GameTick.P95Us = tt.P95Us
+		out.GameTick.P99Us = tt.P99Us
+		out.GameTick.MaxUs = tt.MaxUs
+	}
+	entities := fx.world.Entities()
+	out.World.Entities = len(entities)
+	out.World.Projectiles = len(fx.world.LiveProjectiles())
+	for _, e := range entities {
+		out.World.StatusEffects += len(e.Effects)
+	}
+	out.World.Attacks = fx.world.AttacksStarted()
+	out.World.Hits = fx.world.HitsResolved()
+	out.World.Rejected = fx.world.HitsRejected()
+	out.World.Deaths = fx.world.Deaths()
+	out.World.Respawns = fx.world.Respawns()
+	out.World.NavSearches = fx.world.NavSearches()
+	out.World.NavReplans = fx.world.NavReplans()
+	out.World.NavStalls = fx.world.NavStalls()
+
+	t.Logf("high-res game_tick (adapter, cumulative): samples=%d zero=%d mean=%.2f p50=%.2f p95=%.2f p99=%.2f max=%.2f µs",
+		out.GameTick.Samples, out.GameTick.ZeroSamples, out.GameTick.MeanUs,
+		out.GameTick.P50Us, out.GameTick.P95Us, out.GameTick.P99Us, out.GameTick.MaxUs)
+	t.Logf("world: entities=%d projectiles=%d effects=%d attacks=%d hits=%d rejected=%d deaths=%d respawns=%d nav=%d/%d/%d snap_ratio=%.4f",
+		out.World.Entities, out.World.Projectiles, out.World.StatusEffects,
+		out.World.Attacks, out.World.Hits, out.World.Rejected, out.World.Deaths,
+		out.World.Respawns, out.World.NavSearches, out.World.NavReplans, out.World.NavStalls,
+		out.Bots.SnapshotDeliveryRatio)
 
 	t.Logf("load %d clients × %.0fs window (warmup %.0fs, ramp %.1fs): "+
 		"p50/p95/p99/max = %d/%d/%d/%d µs over %d samples (cap %d); "+
