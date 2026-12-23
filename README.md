@@ -96,6 +96,20 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\m6_4_demo.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\m7_ps_entry_selftest.ps1
 ```
 
+### 4.1 Godot / Terrain3D 1.0.2 原生依赖准备（全新检出必需，不提交二进制）
+
+- **来源与版本**：`godot-client/addons/terrain_3d/plugin.cfg` 为 `version="1.0.2"`；官方发布 `Terrain3D v1.0.2-stable`（2026-05-19，<https://github.com/TokisanGames/Terrain3D/releases/tag/v1.0.2-stable>，资产 `Terrain3D_v1.0.2-stable.zip`）。`terrain.gdextension` 声明各平台原生库路径与 `terrain_3d_init` 入口。
+- **校验清单**：`godot-client/addons/terrain_3d/terrain3d_bins.sha256` 记录平台/相对路径/SHA256（Windows x86_64 debug/release DLL、Linux x86_64 debug/release `.so`、macOS debug/release framework 二进制；与 1.0.2 上游副本逐字节一致）。`bin/` 保持被 Git 忽略，不强制提交第三方二进制，也不修改全局忽略规则。
+- **准备（任选合法本地来源：解压官方 zip 后的目录，或含 `addons/terrain_3d/{plugin.cfg,bin/}` 的 Terrain3D 1.0.2 源码/发布目录）**：
+  ```bash
+  # 例：从官方 Terrain3D_v1.0.2-stable.zip 解压目录导入（脚本自动识别 addons/terrain_3d/bin 或 bin/）
+  bash scripts/prepare_terrain3d.sh --source=/path/to/Terrain3D-1.0.2-stable
+  bash scripts/prepare_terrain3d.sh --check     # 校验已安装版本/描述文件/全部 SHA256
+  # 之后首次导入与测试：
+  ../../.tools/Godot_v4.7.2-stable_win64_console.exe --headless --path godot-client --import
+  ```
+- **行为**：源目录若带 `plugin.cfg` 必须为 `1.0.2`；缺失文件、版本不匹配、SHA256 不符（错误版本/损坏）一律非零退出且不写半成品；`--check` 缺失/损坏时返回非零并提示准备命令。图形/Godot 验收前运行 `bash scripts/m7_preflight.sh --graphics` 会把缺失/无效依赖判为 MISS；不带 `--graphics` 的默认 preflight 与离线 Go 服务端演示（`m6_4_demo.sh` / `m6_4_demo.ps1`）在缺少 Godot/DLL 时仍可运行（仅 WARN，明确标注 Godot BLOCKED）。`m6_preflight.sh` 也会通过同一脚本核对原生库。
+
 ## 5. 运行测试
 
 ```bash
@@ -110,7 +124,7 @@ cd ../nakama-server
 go vet ./...
 go test -count=1 ./...
 
-# 3) Godot headless 过滤套件（Go 传输/战斗表现/投射物/反馈/动画/状态/HUD）
+# 3) Godot headless 过滤套件（需先按 §4.1 准备 Terrain3D 1.0.2 原生库并 --import）
 cd ../godot-client
 ../../.tools/Godot_v4.7.2-stable_win64_console.exe --headless --path . \
   -s res://tests/run_tests.gd -- --filter=test_go_
@@ -176,7 +190,7 @@ godot --path ../godot-client -- --nakama=127.0.0.1:8450 --device-id=dev-b --name
 - **冻结协议限制（TickFire v0.5.1）**：无 STATUS/HEAL/投射物/OwnState 完整字段；Godot 侧箭矢/武器/状态为兼容桥接/估计（权威命中与 DESPAWN 来自服务端）；OwnState 缺失的体力/冷却/非 LIGHT 动作为本地预测 UI，需要兼容协议扩展（见 `TICKFIRE_GAP_APPENDIX_M7.md`）。
 - **原版内容未全迁**：90 件护甲/词缀/升级/宝石/银行/制作/市场等；商人/任务/奖励为已标注的最小切片。
 - **性能口径**：同进程夹具（M7-01 11 场景）与独立进程夹具（M7-02）均不是生产容量承诺，未用短时窗口推算生产承载量。
-- **Godot 环境**：`addons/terrain_3d/bin/` 仅提交 Windows DLL，Linux/其它平台未随仓库提供；全量回归在 Windows + Godot 4.7.2 headless 执行；退出时引擎存在既有的 ObjectDB/resource泄漏与导航警告（记录于 `C-godot/` 汇总，不视为测试失败，但也未在本轮修复）。
+- **Godot/Terrain3D 原生依赖**：Terrain3D 1.0.2 的原生库**不在 Git 中**（根 `.gitignore` 的 `**/bin/` 忽略 `godot-client/addons/terrain_3d/bin/`），跟踪的是 `terrain3d_bins.sha256` 清单与准备脚本 `scripts/prepare_terrain3d.sh`；干净检出必须先从合法本地 Terrain3D 1.0.2 来源准备并校验（见 §4.1）。缺库/版本/校验不符时 Godot 图形与 Terrain3D 测试明确 BLOCKED 并给出错误，离线 Go 服务端演示不受影响；全量回归在 Windows + Godot 4.7.2 headless 执行；退出时引擎存在既有的 ObjectDB/resource泄漏与导航警告（记录于 `C-godot/` 汇总，不视为测试失败，也未在本轮修复）。
 
 ## 8. 文档索引
 

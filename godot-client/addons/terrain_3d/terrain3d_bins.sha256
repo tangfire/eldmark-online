@@ -1,0 +1,20 @@
+# Terrain3D native dependency manifest (tracked; native binaries are NOT committed).
+# The root .gitignore ignores **/bin/, so godot-client/addons/terrain_3d/bin/ is prepared locally.
+#
+# terrain3d-version=1.0.2
+# release=v1.0.2-stable
+# release-date=2026-05-19
+# release-url=https://github.com/TokisanGames/Terrain3D/releases/tag/v1.0.2-stable
+# archive=Terrain3D_v1.0.2-stable.zip
+# archive-url=https://github.com/TokisanGames/Terrain3D/releases/download/v1.0.2-stable/Terrain3D_v1.0.2-stable.zip
+# plugin-cfg=plugin.cfg
+# descriptor=terrain.gdextension
+# descriptor-entry-symbol=terrain_3d_init
+# checksum-note=SHA256 of the Terrain3D 1.0.2 binaries (identical to the local upstream 1.0.2 copies); prepare_terrain3d.sh rejects any mismatch.
+# format: <platform> <sha256> <path relative to godot-client/addons/terrain_3d/bin/>
+windows bf72686a7e1d8d8370ba9ba5eaa70c59375ee2cb5638d63b8942f1ad7d448cda libterrain.windows.debug.x86_64.dll
+windows 40900e649c3c6c7619c383d28732c3e2e8dc87c2938de43b29122a668aedcf86 libterrain.windows.release.x86_64.dll
+linux 178ae39467bb0743c1bbdf854a00f8e7d258a3691bcc1b63d4493beb6bde865e libterrain.linux.debug.x86_64.so
+linux e79ebb2e48a63a5d6189a825f1d63ec847319dc8fa030936d95bf6fad8f294ef libterrain.linux.release.x86_64.so
+macos 12b4822ef56fb4396da974f4efcb2db26fa2d9c93179d353bd30ba647cc28b01 libterrain.macos.debug.framework/libterrain.macos.debug
+macos 63449d6de24051669ea81464b1b6b2ae3dc0d72408845bec60b394867ed9b62a libterrain.macos.release.framework/libterrain.macos.release

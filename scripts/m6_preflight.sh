@@ -93,23 +93,17 @@ GODOT_BIN="${GODOT:-$ROOT/../.tools/Godot_v4.7.2-stable_win64.exe}"
 # ACTUALLY declares for this platform. An arbitrary terrain resource
 # under .godot/imported does NOT satisfy this — only the declared
 # binary does (the world scene fails to load without it).
-GD_EXT="$ROOT/godot-client/addons/terrain_3d/terrain.gdextension"
-if [ -f "$GD_EXT" ]; then
-  case "$(uname -s)" in
-    MINGW*|MSYS*|CYGWIN*) _gdkey="windows.debug.x86_64" ;;
-    *)                    _gdkey="linux.debug.x86_64" ;;
-  esac
-  # extract the declared path between quotes (no regex escaping traps)
-  _gdline=$(grep -E "^[[:space:]]*${_gdkey}[[:space:]]*=" "$GD_EXT" | head -1)
-  _gdres=$(printf '%s' "$_gdline" | cut -d'"' -f2) # res://addons/...
-  _gdrel=${_gdres#res://}                          # addons/...
-  if [ -n "$_gdrel" ] && [ -f "$ROOT/godot-client/$_gdrel" ]; then
-    ok "Terrain3D native library: $_gdrel (as declared by terrain.gdextension)"
+# M7-03: native libraries are not committed (**/bin/ ignored); verify the
+# tracked SHA256 manifest/descriptor through prepare_terrain3d.sh --check.
+if [ -f "$ROOT/scripts/prepare_terrain3d.sh" ]; then
+  _t3d_out="$(bash "$ROOT/scripts/prepare_terrain3d.sh" --check --root="$ROOT" 2>&1)"
+  if [ $? -eq 0 ]; then
+    ok "Terrain3D native library: $(printf '%s\n' "$_t3d_out" | tail -1)"
   else
-    warn_ "Terrain3D native library MISSING: ${_gdrel:-<no ${_gdkey} entry>} — restore a version-matched local copy (cp from ../eldmark-online/godot-client/addons/terrain_3d/bin/ into godot-client/addons/terrain_3d/bin/, SHA256-equal to ../eldmark-original's same-named files), then re-run; bin/ stays git-ignored — never commit the DLL"
+    warn_ "Terrain3D native deps missing/invalid — run 'bash scripts/prepare_terrain3d.sh --source=<Terrain3D 1.0.2 dir>'; see godot-client/addons/terrain_3d/terrain3d_bins.sha256 (bin/ stays git-ignored; never commit the binaries)"
   fi
 else
-  warn_ "terrain.gdextension missing — the world scene cannot load"
+  warn_ "scripts/prepare_terrain3d.sh missing — cannot verify the Terrain3D native libraries"
 fi
 
 echo "-- environment variables (NAMES only, values never printed) --"

@@ -86,7 +86,10 @@ Open `project.godot` in Godot and press **F5**. This starts the offline sandbox 
 Run the following from the project root. `godot` stands for the Godot 4.7 console executable (see [getting started](docs/getting-started.md#running-godot-from-the-terminal) if it is not on your `PATH`).
 
 ```bash
-godot --headless --path . --import   # once after cloning
+# once after cloning; the Terrain3D 1.0.2 native libraries are not committed:
+#   bash ../scripts/prepare_terrain3d.sh --source=/path/to/Terrain3D-1.0.2-stable
+#   bash ../scripts/prepare_terrain3d.sh --check
+godot --headless --path . --import
 
 # Everything in one command: starts a local server if none is running, then connects
 godot --path . -- --local --realm=vardheim --name=Ana
