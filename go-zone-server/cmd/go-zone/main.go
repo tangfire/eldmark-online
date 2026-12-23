@@ -173,7 +173,10 @@ func main() {
 	if *loadNpcs > 0 {
 		// M7-03 §C acceptance fixture: sustained NPC combat load. Explicitly
 		// recorded test configuration; default (0) leaves the world unchanged.
-		center := game.VadoDummyPos()
+		// Center in the north yard (not VadoDummyPos at z=-6): the central 8x8 m
+		// room is a disconnected 60-cell nav component, so a ring around the
+		// dummy put two guards outside the main walkable graph.
+		center := game.Vec3{X: 0, Y: 10.2, Z: -11}
 		radius := *loadNpcRadius
 		if radius <= 0 {
 			radius = 3.5

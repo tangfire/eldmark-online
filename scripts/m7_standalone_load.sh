@@ -128,5 +128,5 @@ fi
 
 SUMMARY_ARGS=(--scenario "$SCEN" --clients "$CLIENTS" --label "$LABEL")
 if [ "$LOAD_NPCS" -gt 0 ]; then SUMMARY_ARGS+=(--require-npc-load); fi
-if [ "$LOAD_NPCS" -gt 0 ]; then SUMMARY_ARGS+=(--npc-config "npcs=$LOAD_NPCS hp=$LOAD_NPC_HP respawn=$LOAD_NPC_RESPAWN radius=$LOAD_NPC_RADIUS"); fi
+if [ "$LOAD_NPCS" -gt 0 ]; then SUMMARY_ARGS+=(--npc-config "npcs=$LOAD_NPCS hp=$LOAD_NPC_HP respawn=$LOAD_NPC_RESPAWN radius=$LOAD_NPC_RADIUS center=0,10.2,-11 aim=$LOAD_AIM"); fi
 "$PY" "$ROOT/scripts/m7_standalone_summary.py" "${SUMMARY_ARGS[@]}" | tee "$SCEN/summary.txt"
