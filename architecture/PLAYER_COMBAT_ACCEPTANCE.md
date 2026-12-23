@@ -30,3 +30,16 @@
 - **真实图形客户端 / 真实 Nakama 容器**：Docker 无响应，O 阶段 BLOCKED，未运行。
 - **性能**：`TestCombatPerfScenarios`（单 tick p50/p95/p99/max、100-tick 批均值、超预算、资源）；Windows 本机，非生产容量承诺。
 - **Linux Race**：WSL OracleLinux_9_1 副本 `go test -race`（见 `P-race-wsl.log`）。
+
+## M7-01 验收补充（分支 `m7/integration-delivery`，证据 `test-results/m7-01/20261223-145819/`）
+
+| 阶段 | 状态 | 提交 | 真实结果/证据 |
+|---|---|---|---|
+| A 新检出/行尾/演示 | **PASS** | `66a2695` | 修前 CRLF 失败复现（`A-prefix-crlf-fail.log` rc=1）；`.gitattributes` + 强化演示 + PowerShell；autocrlf true/false 新检出均 LF，黄金两项/演示/zone-game/Nakama 全量 rc=0（`A-*.log`）。 |
+| B 堡垒异步持久化 | **PASS** | `6d9f455` | 不可变快照/有界 worker/合并/退避/冲突/歧义提交/读失败禁写/限时 Flush-Close/指标；50ms 延迟 tick p99 3.1µs/max 15.4µs vs 同步 50.6965ms；120 失败 tick 3 次写 vs 120；game 全量 + WSL `-race` PASS（`B-*.log`）。 |
+| C 经济/存储一致性 | **PASS（真实 DB BLOCKED）** | `f07c363` | 幂等参数指纹（inv/merchant/consume/grant 同 ID 换参 code9）、settle duplicate 只读、consume Revision floor/pending 槽保护/离区清理、丢失响应/重复/重启/多角色/并发；Nakama 全量 + zone 单元 + 真实 UDP 消耗确认 PASS（`C-*.log`）。真实 PostgreSQL 未运行。 |
+| D Godot 战斗表现 | **PASS（headless；真实双图形 BLOCKED）** | `a735cbf` | HIT 16384+/32768+ 直通、武器 LOADOUT、箭矢 PROJECTILE 桥接/quick-drawn-volley 样式/回收/乱序重复重置、slowed 状态合成、own LOADOUT + Go 预测保留；新 4 项 + go_ 30/projectile_world 8/feedback 32/animation 34/net_client 35/status_icons 6/ability_input 2/hud_combat 37 全绿（`D-godot-*.log`）。 |
+| E 真实存储/联机 | **BLOCKED（Docker rc=124）/ 离线部分 PASS** | `069b1f6` | Docker 探测 rc=124（`E-docker-probe.log`）；离线完成 Nakama 堡垒 Storage RPC+契约、Go 客户端+异步持久化集成、共享黄金向量、真实 `cmd/go-zone` 进程写入/重启、双 UDP 组队 Boss、隔离脚本就绪（`E-*.log`、`E-real-nakama-script.log` rc=2）。真实 DB/双窗口未运行。 |
+| F 最新性能/容量 | **PASS（同进程夹具，非生产容量）** | `d724601` | 8–64 courtyard、arena 32/64、npc 16/32、fortress 16/32 全部 0 超预算、快照 30Hz/客户端、窗口交付比 1.000；高分辨率 game_tick 与 TickFire 时钟分列；弱网 56 客户端/同种子重放/存储故障 PASS（`perf/load_*.json`、`perf/F-*.log`）。 |
+| G 交付文档 | **PASS** | 见后续文档提交 | README、主分支集成清单、3/10 分钟路线、中文源码精读、简历/问答、TickFire 只读差距附录、迁移矩阵/进度/架构文档更新；不合并 main。 |
+| H 自动化/门禁 | **PASS（最终门禁见 SUMMARY）** | 见后续提交 | CI/跨平台/干净环境/旧档/备份恢复/长生命周期/最终 gofmt-vet-build-全量-race-Godot-插件构建；结果见 `SUMMARY.md`。 |

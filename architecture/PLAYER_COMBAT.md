@@ -61,3 +61,13 @@
 - 原版完整 90 件护甲表、属性/词缀/升级/宝石、完整物品数据库未迁移；商人价格/道具为最小切片参数（已标注）。
 - 真实 Nakama 容器/数据库持久化与双图形验收因 Docker 守护进程无响应（rc=124）BLOCKED，本轮用 Nakama 生产处理器 + 内存 OCC 存储、HTTP 契约替身与真实 Go Zone 进程/UDP 验收。
 - 堡垒持久化存储为内存/本地临时文件版本化存储，不是 Nakama 平台后端；跨进程平台 HTTP 同步未接。
+
+## 9. M7-01 工程集成与交付（分支 `m7/integration-delivery`）
+
+- **A 行尾/演示**：根 `.gitattributes` 精确锁定共享/Zone/partywire 黄金 JSON 与 `*.sh` 为 LF（不全局改行尾、不改用户 Git 配置）；全新 `core.autocrlf=true/false` 检出字节均 LF，黄金两项/演示/zone-game/Nakama 全量 rc=0。`scripts/m6_4_demo.sh` 逐项校验必需测试真实 PASS（零匹配/缺文件/失败即非零），打印可核对值并标注内存存储/HTTP 替身；`scripts/m6_4_demo.ps1` 提供 PowerShell 入口。
+- **B 异步堡垒持久化**：`FortressPersistence` 从同步存储 IO 改为不可变快照 + 固定 worker + 有界 `jobs`/`acks` + 按堡垒合并 pending + 指数 tick 退避 + 版本冲突停止陈旧写入 + 歧义提交幂等采纳 + `loadFailed` 禁写保护 + 限时 Flush/Close；`/metrics` 暴露 `game_fortress_persist_*`。注入 50ms 存储延迟时 `World.Step` p99 3.1µs/max 15.4µs（同步基线 50.6965ms），120 失败 tick 仅 3 次写尝试（同步 120）；慢写/阻塞/失败恢复/满队列/易主/旧回执/关闭/重启均有回归，WSL `-race` 通过。
+- **C 一致性**：`RequestFingerprints`（SHA-256 参数指纹）覆盖 inventory/merchant buy/sell/buyback/consume/grant，同 ID 换参数 code 9 拒绝；修复 `settle_combat` duplicate 走只读 `peekCharacter`（不再涨 Revision）；消耗确认携带 Nakama Revision，`consumeRevisionFloor` 拒绝旧快照回写，pending 槽位防快照覆盖，`RemoveEntity` 清理 pending/consumePre；生产处理器 + 内存 OCC 测试覆盖丢失响应/重复确认/乱序/断线切区/同 ID 换参/并发购买/任务重复提交/多角色与同名隔离/模拟重启/旧档兼容。
+- **D Godot 表现桥接**：`GoZoneTransport` 将技能 HIT 16384+ 与状态脉冲 32768+ 原样送入 `CombatSource`；权威 HIT 推断玩家武器发 `LOADOUT`（own/remote）；箭矢 SPAWN/DESPAWN 合成原协议 PROJECTILE EntitySpawn/EntityDespawn（owner/source/speed 估计），`ProjectileWorld` 区分 quick/drawn/volley 样式并正确 impact/expiry 回收；`bow_slowing_shot` 命中合成 slowed STATUS；`NetClient` 应用 own LOADOUT，`ClientPrediction` Go 模式保留 OwnState 缺失字段；`_reset_session` 清理临时状态。Godot headless 新增 4 项 + 受影响套件全绿；真实双图形联机因 Docker BLOCKED。
+- **E 堡垒 Nakama Storage 后端**：`nakama-server/fortress_state.go` 提供 `fortress_state_load/get/put` 签名 RPC（`eldmark_fortress` 系统集合、Storage Version CAS、±300s、冲突返回当前 entry）；`internal/fortressstore.NakamaStore` 实现 `game.FortressStore` 并接入异步持久化；共享 `testdata/fortress_state_v1.json`；真实 `cmd/go-zone` 进程 `-fortress-store=nakama` 对 HTTP 契约 fake 首次写入 v1/重启 loaded=1；`scripts/m7_real_nakama_e2e.sh` + `m7_real_nakama_probe.py` 为隔离真实容器验收（本次 Docker rc=124 未执行，BLOCKED）。
+- **F 负载**：`TestZoneLoad` 增加 npc/fortress 场景，报告高分辨率 `game_tick` 与 TickFire `time.Now` 分位数分列，并记录实体/投射物/状态/攻击/命中/死亡/重生/寻路/快照交付比；8/16/32/56/64 courtyard、arena 32/64、npc 16/32、fortress 16/32 全部 0 超预算、快照 ~30Hz/客户端、窗口交付比 1.000（同进程夹具，不推算生产容量）；`scripts/m7_perf_matrix.sh` 可复跑。
+- **边界**：Docker 真实容器/PostgreSQL/双图形验收 BLOCKED；TickFire v0.5.1 无 STATUS/HEAL/投射物/OwnState 完整字段，Godot 估计/预测字段已标注，精确权威显示需协议扩展（`TICKFIRE_GAP_APPENDIX_M7.md`）。

@@ -1,0 +1,218 @@
+# M7-01 校招交付材料（3 分钟 / 10 分钟路线、架构时序、性能、简历与面试问答）
+
+> 所有数字/结论来自本仓库实际代码、测试与本地证据（`test-results/m7-01/20261223-145819/`、`test-results/m6-4-night/20261222-185948/`）。不虚构线上部署、用户规模或个人经历。真实 Nakama/PostgreSQL 容器与双图形客户端因本机 Docker 无响应（`timeout 15 docker version` rc=124）未运行，明确标为 BLOCKED；离线层次（Go 逻辑/真实 UDP/真实 `cmd/go-zone` 进程/Nakama 生产处理器+内存存储替身/Godot headless/WSL Linux `-race`/Nakama 插件构建）均有实际结果。
+
+## 1. 三分钟面试讲解路线
+
+1. **一句话定位**（20s）：Eldmark Online 用真实 Godot 动作游戏验证“Nakama 做控制面/权威存档 + Go Dedicated Zone 做 60Hz 权威模拟 + TickFire 做 Zone 运行时”的分工。
+2. **职责边界**（40s）：Nakama 管账号、角色、等级/装备/背包/金币、任务、聊天/组队、Zone 注册/票据、签名权威快照与奖励结算；Go Zone 管输入队列、移动碰撞、动作机、伤害、投射物、状态/技能、NPC AI/导航/战斗、堡垒；TickFire v0.5.1 提供 actor、固定 Tick、UDP 快照分片、事件 ACK/重传与 metrics，未修改框架。
+3. **两个最硬的工程问题**（80s）：
+   - **60Hz tick 不碰 IO**：奖励结算、权威快照/消耗品确认、堡垒持久化全部有界后台 worker；堡垒持久化把不可变快照合并、失败指数退避、版本冲突保护、限时 Flush/Close；注入 50ms 存储延迟后单 tick 仍 ~µs（同步基线 50.6965ms）。
+   - **权威与一致性**：客户端只发意图；Nakama 单对象 OCC + Revision + 幂等键指纹（同 ID 换参数拒绝）；消耗品“本地预留→确认→生效/拒绝回滚”，消费 revision 成为快照下限，旧快照不能回写已扣药数量；奖励/任务重复提交不双发。
+4. **可验证性**（40s）：Go 逻辑黄金向量（31 条伤害向量、760 tick Go↔Godot 动作机轨迹）、真实 UDP/真实 `cmd/go-zone` 进程演示（普通箭/满蓄力/墙遮挡、组队 Boss 两命/增援/重连）、Nakama 生产处理器一致性测试、Godot headless 战斗表现桥接测试、WSL Linux `-race`、Nakama 插件构建、8–64 客户端真实 UDP 压测。
+5. **诚实边界**（20s）：Docker 不可用导致真实数据库与双图形联机未验收；冻结 TickFire v0.5.1 缺 STATUS/HEAL/投射物/OwnState 字段，Godot 侧箭矢/武器/状态/预测是兼容桥接/估计并已文档化；性能为同进程夹具，不宣称生产容量。
+
+## 2. 十分钟详细项目演示路线
+
+### 0–1 分钟：最短可复跑演示（无 Docker）
+
+```bash
+cd D:/FedLab04/eldmark-nakama-migration/wt-integration
+bash scripts/m6_4_demo.sh          # 输出 M6_4_DEMO_OK
+# 或 Windows PowerShell：
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\m6_4_demo.ps1
+```
+
+脚本分 4 段并逐项校验必需测试真实执行（过滤器零匹配/缺文件/失败都会非零）：
+
+1. Nakama 生产处理器 + 内存 OCC 存储（库存/消耗/商人/链 K/一致性/堡垒 Storage 契约），打印商人/消耗品/任务结果；
+2. 真实 UDP 协议 + 真实 `cmd/go-zone` 进程（闪避、弓箭普通/蓄力/墙遮挡、组队 Boss 两命与默认单杀对照、消耗确认/回滚、`shield_bash`、快照刷新、堡垒 Nakama 存储进程写入/重启）；
+3. Go 规则/状态/技能/堡垒异步持久化/重放/性能；
+4. 堡垒 Nakama 存储客户端 + HTTP 契约替身（冲突/重启/错误路径）。
+
+### 1–4 分钟：架构与真实调用链
+
+- 输入链路：`LocalPlayerController.build_input` → `NetClient` INPUT_BATCH → `GoZoneTransport` → UDP → TickFire actor 输入队列 → `Adapter.Step` → `World.Step`（动作机/移动/命中/投射物/状态/NPC/堡垒）。
+- 战斗公式：`combat.go` 动作机 → `resolveHits` 回溯扇形/视线 → `applyHitCore`（无敌→不可格挡→招架→格挡→`ComputeDamageFull` 背刺/护甲/抗性→控制/死亡）→ HIT/DEATH/KILL 事件。
+- 权威成长：Nakama `zone_combat_snapshot`（HMAC + Revision + 等级/武器/护甲/消耗品）→ `combatsnap.Fetcher` 后台拉取 → `Adapter` 队列 → `World.ApplyCombatSnapshot` 版本/身份护栏。
+- 经济一致性：`zone_consume_item`（签名/event_id 幂等/指纹）→ 确认携带 Revision → `ConfirmConsumeWithRevision` 设下限并应用效果；旧快照被拒绝；离区清理 pending；重复/丢失响应测试。
+- 堡垒持久化：`World.Step` 只生成不可变快照并处理回执 → 固定 worker 有界队列 → `FortressStore`（Memory/File/Nakama Storage）→ 版本冲突/退避/限时 Flush。
+
+### 4–7 分钟：代码与测试证据
+
+展示关键文件与测试（`file:line` 可在 IDE 跳转）：
+
+- `go-zone-server/internal/game/fortress_persistence.go`（异步选项/worker/collect/dispatch/Flush/Close）
+- `go-zone-server/internal/game/fortress_persistence_async_test.go`（阻塞 store、50ms 延迟、退避、陈旧 ack、歧义提交、队列背压、关闭超时）
+- `nakama-server/idempotency.go`、`inventory_rpc.go`、`merchant_rpc.go`、`consistency_c_test.go`
+- `go-zone-server/internal/game/consistency_c_test.go`（快照/确认乱序、离区清理）
+- `godot-client/scripts/client/net/go_zone_transport.gd`、`tests/test_go_combat_d.gd`
+- `go-zone-server/internal/fortressstore/nakama.go`、`nakama-server/fortress_state.go`、`testdata/fortress_state_v1.json`
+- `go-zone-server/internal/e2e/load_test.go`、`scripts/m7_perf_matrix.sh`
+
+运行单个亮点：
+
+```bash
+cd go-zone-server
+go test -count=1 -v -run 'TestFortressAsync|TestConsumeSnapshot|TestWeakNetSeededReplay' ./internal/game
+go test -count=1 -v -run 'TestZoneProcessBowDemo|TestPartyBossProtocol|TestZoneProcessFortressNakamaStorageWriteAndRestart' ./internal/e2e
+cd ../nakama-server
+go test -count=1 -v -run 'TestConsistency|TestFortressState' .
+```
+
+### 7–10 分钟：性能与边界
+
+```bash
+cd wt-integration
+bash scripts/m7_perf_matrix.sh
+```
+
+展示报告中的 **高分辨率 `game_tick`**（`monotonicNanos`/QPC）与 TickFire `time.Now` 分位数分列，说明 Windows 下 time.Now 粒度会把亚毫秒 tick 记成 zero sample；展示 8/16/32/56/64 客户端、arena/npc/fortress、弱网/存储故障结果；最后主动交代 Docker BLOCKED、协议字段缺口、未迁内容与测试范围。
+
+## 3. 架构图与时序图
+
+### 3.1 系统架构
+
+```mermaid
+flowchart LR
+  G[Godot Client<br/>Prediction / Interp / HUD / CombatFeedback] -- HTTP+WS --> N[Nakama Go Runtime<br/>identity, progression, inventory, merchant, quests,<br/>party/chat, join_zone ticket, combat snapshot, rewards]
+  G -- UDP frozen TickFire v0.5.1 --> Z[Go Dedicated Zone<br/>60Hz single-writer World.Step]
+  Z -- signed RPC: snapshot/consume/reward/quest/fortress --> N
+  Z --> W[Background workers<br/>bounded queues, retry/backoff<br/>NO IO in tick]
+  W --> FS[FortressStore<br/>Memory / File / Nakama Storage OCC]
+  subgraph TF[TickFire v0.5.1 - unmodified]
+    A[Actor / fixed tick / input queue]
+    T[UDP transport / snapshot sharding / event ACK+retransmit / metrics]
+  end
+  Z --- TF
+```
+
+### 3.2 一次攻击/技能结算时序
+
+```mermaid
+sequenceDiagram
+  participant C as Godot Client
+  participant Z as Go Zone (60Hz)
+  participant N as Nakama
+  C->>Z: INPUT_BATCH (12B PlayerInput, redundant)
+  Z->>Z: action machine / movement / ActiveFrom commit
+  alt bow / ability projectile
+    Z->>Z: fireProjectiles: aim ray, quantize, segment collision each tick
+    Z-->>C: SPAWN("arrow") / HIT(attack_id=1/2/16384+id) / DESPAWN(4/5)
+  else melee
+    Z->>Z: resolveHits (rewind, sector, LoS)
+  end
+  Z->>Z: applyHitCore: dodge/parry/block -> ComputeDamageFull -> statuses/death
+  Z-->>C: EVENT HIT/DEATH/KILL + SNAPSHOT
+  Z-->>N: settle_combat (HMAC grant_id) + progress_event
+  N-->>N: OCC CharacterState + grant/event idempotency
+```
+
+### 3.3 消耗品确认与乱序保护
+
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant Z as Go Zone
+  participant N as Nakama
+  C->>Z: CONSUM_1 input
+  Z->>Z: cast commit: reserve charge/cooldown (no effect yet)
+  Z-->>N: zone_consume_item(event_id, HMAC)
+  N->>N: OCC remove 1 item + event_id fingerprint, Revision++
+  N-->>Z: applied/duplicate, remaining, Revision
+  Z->>Z: ConfirmConsumeWithRevision: floor=Revision; apply potion effect once
+  Note over Z: snapshots with Revision < floor rejected;<br/>pending consume slots not clobbered by pre-consume snapshot
+```
+
+### 3.4 堡垒异步持久化
+
+```mermaid
+sequenceDiagram
+  participant W as World.Step (single writer)
+  participant P as FortressPersistence
+  participant Q as bounded pending map / worker pool
+  participant S as FortressStore (File/Nakama)
+  W->>P: Step(tick): processAcks + collect snapshot (no IO)
+  P->>Q: coalesce one immutable snapshot per fortress
+  Q->>S: PutFortress(id, record, expected_version)
+  S-->>P: entry/conflict/error
+  W->>P: next Step handles ack (version/backoff/conflict)
+  Note over P: failure -> exponential tick backoff;<br/>conflict -> stop stale writer;<br/>Flush/Close bounded timeout
+```
+
+## 4. 性能报告（M7-01 §F，最新版本实测）
+
+环境：Windows 10.0.26100，13th Gen Intel i7-13650HX（14C/20T），Go 1.23.2 windows/amd64，`GOMAXPROCS=20`。
+口径：`TestZoneLoad` 为**同进程机器人 + 同进程 Zone actor + 真实 UDP socket**，每场景 2s 暖机 + 5s 测量窗口；不是生产容量承诺。`game_tick` 是 Adapter.Step 高分辨率墙钟（QPC/`monotonicNanos`，累计环覆盖 ramp+warmup+window，last 4096 ticks）；TickFire `tick_percentiles` 使用 `time.Now`，Windows 粒度下低负载大量零样本，两者**分列**，不把批均值当单 tick。
+
+| 场景 | 客户端 | 高分辨率 game_tick p50/p95/p99/max (µs) | 零样本/样本 | TickFire 超预算 | 快照 Hz/客户端 | 完整快照比 | CPU(单核%,含bot) | 世界计数（实体/攻击/命中/死亡/重生/寻路） |
+|---|---:|---|---|---:|---:|---:|---:|---|
+| courtyard | 8 | 18.2 / 43.7 / 68.3 / 161.8 | 0 / 436 | 0 | 30.0 | 1.000 | 7.2 | 9 / 24 / 0 / 0 / 0 / 0 |
+| courtyard | 16 | 26.7 / 53.7 / 93.5 / 184.1 | 0 / 452 | 0 | 30.0 | 1.000 | 7.2 | 17 / 48 / 0 / 0 / 0 / 0 |
+| courtyard | 32 | 41.2 / 85.0 / 163.5 / 386.6 | 0 / 484 | 0 | 30.0 | 1.000 | 9.0 | 33 / 96 / 0 / 0 / 0 / 0 |
+| courtyard | 56 | 59.1 / 139.4 / 281.0 / 894.5 | 0 / 533 | 0 | 30.1 | 1.000 | 22.4 | 57 / 168 / 6 / 0 / 0 / 0 |
+| courtyard | 64 | 68.7 / 146.9 / 381.0 / 498.8 | 0 / 549 | 0 | 30.1 | 1.000 | 25.6 | 65 / 177 / 6 / 0 / 0 / 0 |
+| arena（真实地图几何） | 32 | 272.2 / 584.3 / 769.2 / 1443.4 | 0 / 484 | 0 | 30.0 | 1.000 | 20.6 | 33 / 96 / 0 / 0 / 0 / 0 |
+| arena | 64 | 500.8 / 739.5 / 1178.7 / 1711.6 | 0 / 549 | 0 | 30.1 | 1.000 | 32.4 | 65 / 177 / 5 / 0 / 0 / 0 |
+| npc（4 高血 Hollow 追击/战斗） | 16 | 32.6 / 53.3 / 90.2 / 432.3 | 0 / 452 | 0 | 30.0 | 1.000 | 9.4 | 21 / 47 / 18 / 8 / 0 / 0 |
+| npc | 32 | 49.0 / 79.7 / 131.5 / 144.2 | 0 / 484 | 0 | 30.0 | 1.000 | 15.6 | 37 / 99 / 35 / 16 / 0 / 0 |
+| fortress（真实 arena + 驻军） | 16 | 195.1 / 331.7 / 664.2 / 862.4 | 0 / 452 | 0 | 30.0 | 1.000 | 15.0 | 22 / 46 / 12 / 8 / 4 / 47 |
+| fortress | 32 | 306.7 / 616.4 / 801.8 / 1008.5 | 0 / 484 | 0 | 30.0 | 1.000 | 15.3 | 38 / 93 / 25 / 14 / 5 / 51 |
+
+- 所有场景窗口 `over_budget=0`；快照交付比（窗口内机器人收到/服务器发送）为 1.000；`inputs_rejected=0`、`events_dropped=0`、`control_drops=0`。56/64 客户端出现快照分片（例如 64 客户端 27970 parts / 13985 sharded frames，即每帧 2 片），`snap_ratio` 仍 1.000。
+- 网络/资源细节见 `perf/load_*.json`（含 `bytes_in/out` 累计值、GC、堆、快照分片、窗口输入等）；例如 courtyard 64：net in/out 1.7/21.8 MB（累计含 ramp+warmup），堆 ~5.8 MB，GC 96 次/5s 窗口，窗口输入 19546 接受/0 拒绝。
+- 逻辑层 `TestCombatPerfScenarios`（同进程纯规则，非网络）：9 个场景（空场、堡垒巡逻 5NPC+2P、4NPC 追击、4NPC 近战、3P Boss、2P Boss 增援、弓齐射+减速、剑盾+弓 Boss、混合 arena+fortress）全部 `over_budget=0`；例如混合场景单 tick p50/p95/p99/max=27.2/63.4/103.9/581.5 µs，batch-100 avg 33.86 µs/tick。
+- 弱网/故障：`TestSnapshotImpairRecovery` 56 客户端 RTT60ms±40ms、8% 丢包、4% 重复，roster 收敛 56+dummy，6476 帧中 1918 丢帧/1735 分片被恢复，set 违规 0；`TestWeakNetSeededReplayFirstDivergence` 1700 tick 同种子重放一致（丢 164/延迟 168/重复 102），首次偏差可精确定位；堡垒 50ms 慢写场景 `World.Step` p99 3.1µs / max 15.4µs（同步基线 50.6965ms），持续失败 120 tick 仅 3 次写尝试（同步基线 120）。
+
+## 5. 脱敏验收摘要
+
+- **离线真实进程**：真实 `cmd/go-zone` 进程（UDP + 真实 VadoArena 碰撞）演示普通箭 launch47→hit51→despawn51 amount60；满蓄力 launch167→hit170 amount180；北墙遮挡 launch237→despawn255 reason4 无命中。真实进程 `-fortress-store=nakama` 首次启动经异步 worker 写版本1、重启后 loaded=1 且不重复写。
+- **Nakama 生产处理器**：`go test .` 全绿（内存 OCC 替身，非真实 DB）；覆盖身份/进度/背包装备/消耗确认/商人/任务/聊天/组队/权威快照/奖励幂等/堡垒版本化 Storage 契约与坏签名/过期/冲突负例。
+- **Godot headless**：`test_go_` 30/30；`test_projectile_world` 8、`test_combat_feedback` 32、`test_combat_animation` 34、`test_net_client` 35、`test_status_icons` 6、`test_ability_input` 2、`test_hud_combat` 37 全绿。覆盖技能 HIT 16384+/状态 32768+、武器 LOADOUT 推断、箭矢 quick/drawn/volley 样式与回收、slowed 状态、Go 模式预测保留、重置清理。
+- **Linux**：WSL OracleLinux_9_1 独立副本 `go test -race` 全绿；Nakama 插件 `CGO_ENABLED=1 go build --trimpath --mod=vendor --buildmode=plugin` 通过。
+- **未运行/阻塞**：真实 Nakama 容器 + PostgreSQL、隔离 compose 双图形客户端闭环（Docker rc=124）；`scripts/m7_real_nakama_e2e.sh` 已就绪但本次未执行成功；未用替身冒充真实联机/实库。
+
+## 6. 实际运行截图索引
+
+- `godot-client/docs/screenshots/`（character_creation/chat_demo/combat/fort_capture/hero/hud/map）是**上游美术/参考截图**，不代表 M7 新能力；不得配 M6-4/M7 新功能说明。
+- 本轮没有真实图形客户端截图：Docker 阻塞导致真实 Nakama/双窗口验收未运行。
+- M7 离线证据（文本/JSON，不随 clone）：`test-results/m7-01/20261223-145819/`：`A-*.log`、`B-*.log`、`C-*.log`、`D-godot-*.log`、`E-*.log`、`perf/load_*.json`、`perf/F-*.log`、`P-*.log`（最终门禁）、`CHECKPOINT.md`、`SUMMARY.md`。
+- M6-4 历史证据：`test-results/m6-4-night/20261222-185948/`（`P-demo-run.log`、`P-final-zone-tests.log`、`P-race-wsl.log` 等）。
+
+## 7. 简历描述草案（真实、可核对；明确 AI 辅助）
+
+> **Eldmark Online · Go Dedicated Zone + Nakama 实时服务端（个人项目，AI 编程助手辅助）**
+> - 使用 Go 1.23 + TickFire v0.5.1 实现 60Hz 单写者 Zone 权威模拟，移植动作机、连击/蓄力/格挡/闪避、完整伤害公式、连续线段投射物、8 槽状态与六个技能；用 Godot 烘焙黄金向量与 760 tick 轨迹锁定 Go/Godot 动作机一致性。
+> - 设计 Nakama 权威存档链路：签名 `zone_combat_snapshot`（等级/装备/护甲/消耗品 + Revision 版本护栏）、`zone_consume_item` 确认/回滚与幂等指纹、商人 OCC 买卖回购、奖励/任务幂等；对丢失响应、重复确认、乱序快照、旧实例写入与重启恢复编写故障注入测试。
+> - 将堡垒持久化从同步文件 IO 改为有界异步 worker：不可变快照、按堡垒合并、失败指数退避、版本冲突保护、限时 Flush/Close；注入 50ms 存储延迟时 tick p99 3.1µs（同步基线 50.7ms），120 tick 失败仅 3 次写尝试。
+> - 在冻结 TickFire v0.5.1 协议下补齐 Godot 可见战斗桥接：技能/状态 HIT ID 直通、权威 HIT 推断武器 LOADOUT、箭矢 SPAWN/DESPAWN→ProjectileWorld（quick/drawn/volley 样式）、`bow_slowing_shot` 状态合成；用真实 UDP 8–64 客户端压测与 Godot headless 套件验证。
+> - 说明：开发由本人设定目标、审阅代码与验收边界，AI 助手参与编码/测试/文档起草；真实 Nakama 容器/数据库与双图形联机验收因本机 Docker 不可用明确未完成。
+
+## 8. 高频面试问题与深入追问
+
+1. **为什么不用 Nakama Match 做 60Hz 战斗？**
+   - 答：Nakama 擅长账号/存档/社交/匹配/控制面；高频动作模拟需要固定 tick 单写者、确定性 RNG、二进制快照/事件重传与可预测 tick 预算，放在专用 Go Zone + TickFire actor 中职责更聚焦。**注意**：没有做同机 benchmark，所以只主张职责边界，不主张性能绝对优于 Match。
+   - 追问：那一致性怎么保证？→ Nakama 单对象 OCC + Revision + 幂等键；Zone 只发意图/签名服务调用，快照版本护栏拒绝旧数据；客户端不提交坐标/血量/奖励。
+
+2. **60Hz 循环里怎么避免被存储/HTTP 拖死？**
+   - 答：`World.Step` 只做快照生成、队列合入、回执处理；后台固定 worker 执行文件/HTTP；堡垒持久化按堡垒合并 pending，失败 tick 退避，版本冲突停止陈旧写入，Flush/Close 限时；测试用可控阻塞 channel 证明存储阻塞时 tick 继续推进，并对照 50ms 延迟前后 p99/max。
+   - 追问：旧 ack 会不会清掉新脏状态？→ ack 只更新“确认过的快照 major/minor/version”，不读取实时世界；若世界已前进，下一次 collect 仍会创建新快照；seq/generation 不匹配的 ack 被丢弃并计入 `StaleAcks`。
+   - 追问：启动读失败怎么办？→ `Load` 失败后 `loadFailed=true` 阻止所有写入，绝不用默认状态覆盖真实档；必须显式重新 `Load` 成功后才恢复写。
+
+3. **消耗品/奖励的一致性边界在哪里？**
+   - 答：Nakama 按 `event_id`/`grant_id` 幂等并保存参数指纹，同 ID 换参数返回冲突；消耗响应携带 Revision，Zone 用它作为快照下限并阻止 pending 槽被旧快照回写；确定 4xx 回滚本地充能/冷却，瞬时错误重试；离区/断线清理 pending，避免旧确认影响新角色。
+   - 追问：如果 Nakama 已扣药但响应永久丢失？→ 客户端保持本地乐观状态，周期权威快照最终把数量校正为服务端真值；该窗口无法在无持久化 outbox 情况下自动证明效果已应用，这是已记录的一致性边界（不是“绝不吞物”的过度承诺）。
+
+4. **Go 与 Godot 动作机如何保证一致？**
+   - 答：Godot 烘焙黄金向量（`player_combat_v2.json`、`player_combat_trace_v1.json` 760 tick、31 伤害向量），Go 逐字段回放比较动作/动作 tick/冷却/体力/缓冲/动作字节/速度；伤害公式在 Go 实现并对比 Godot 向量；投射物用相同量化/连续线段规则。
+   - 追问：Go 模式 OwnState 字段不够怎么办？→ 保留 v0.5.1 回退；客户端预测保留未复制的战斗字段（体力/冷却/非 LIGHT 动作），权威命中/Despawn 仍来自服务端事件；精确服务器权威显示需要扩展 OwnState/STATUS/HEAL/投射物事件，已写只读差距附录。
+
+5. **负载测试数字怎么读？**
+   - 答：区分纯逻辑（`TestCombatPerfScenarios`）、真实 UDP 同进程夹具（`TestZoneLoad`）、真实独立进程/图形观察者；区分 TickFire `time.Now` 与高分辨率 `game_tick`（Windows time.Now 粒度会把亚毫秒 tick 记为 0 样本）；报告有效样本、零样本、单 tick P50/P95/P99/max、批均值、超预算、CPU/内存/GC/网络/实体/快照完整率；5s×若干样本不足以推算生产容量。
+   - 追问：有没有发现瓶颈并 profile？→ 本轮未发现稳定超预算瓶颈，因此没有做无依据的“优化”；异步持久化改造有明确的修前 50.6965ms vs 修后 µs 级对照。
+
+6. **为什么 Docker 阻塞不算完成？**
+   - 答：真实 Nakama/PostgreSQL 落库、隔离 compose、双图形客户端需要真实容器与图形环境；Docker 守护进程无响应（rc=124）无法执行。我们完成了生产 RPC handler + 内存 OCC 替身、HTTP 契约 fake、真实 `cmd/go-zone` 进程、Godot headless、WSL race 和可执行隔离脚本（含负例），并把真实容器/双窗口明确标为 BLOCKED，不用替身冒充。
+
+7. **如果继续做，下一步是什么？**
+   - 恢复 Docker 后跑 `scripts/m7_real_nakama_e2e.sh` + 既有双图形 E2E，验证真实 DB 落库/重启/堡垒 Nakama Storage；补 TickFire 兼容扩展设计评审（不私改框架）；补完整 Godot 全量回归与长时间稳定性/内存 profile；扩展原版内容（护甲/词缀/任务目标/市场等）。

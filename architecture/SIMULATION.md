@@ -439,3 +439,10 @@ go test ./internal/game/ -run TestTrajectoryParity -v
 - 弱网输入重放：固定种子 8% 丢包、12% 延迟/乱序、5% 重复，1700 tick 逐 tick 重放一致；扰动后首次偏差精确报告（`TestWeakNetSeededReplayFirstDivergence`）。
 - 性能实测（逻辑层 Windows 本机，60Hz 预算 16666µs，见 `N-perf-weaknet-lifecycle.log`）：弓齐射+减速场景单 tick p50≈1.3µs/p95≈2.7µs/p99≈4.1µs/max≈25.4µs、100-tick 批均值≈2.0µs/tick；剑弓组队 Boss p50≈1.1µs/p95≈2.2µs/p99≈4.2µs/max≈270.1µs、批均值≈2.2µs/tick；全部场景 0 超预算（`N-perf-weaknet-lifecycle.log`，单次运行数字）。不将逻辑层数字冒充真实图形联机或生产容量。
 - 已知协议边界：TickFire 冻结协议无 STATUS/HEAL/投射物专用事件与客户端移动效果/buff 字段；箭矢复用 SPAWN("arrow")/DESPAWN(4/5)，Godot GoZoneTransport 静默消费；状态/冷却仅服务端权威生效。Docker 无响应（rc=124），真实 Nakama 容器/数据库与双图形验收 BLOCKED。
+
+## M7-01 实测更新（2026-12-23，分支 `m7/integration-delivery`）
+
+- **异步堡垒持久化**：`World.Step` 只生成不可变快照、按堡垒合并入 pending、处理回执；固定 worker 执行 `FortressStore` IO，失败按 tick 指数退避、版本冲突停止陈旧写入、启动读失败禁写、`Flush/Close` 限时；注入 50ms 延迟 `World.Step` p99≈3.1µs/max≈15.4µs（同步基线 50.6965ms），120 失败 tick 3 次写尝试（同步 120）。Nakama Storage 后端（`fortress_state_load/get/put`，Storage Version CAS + HMAC + ±300s）通过生产处理器契约 fake、Go HTTP 客户端、真实 `cmd/go-zone` 进程写入/重启验证；真实 PostgreSQL 仍因 Docker rc=124 BLOCKED。
+- **一致性**：幂等键参数指纹覆盖 inventory/merchant/consume/grant；`settle_combat` 重复路径只读；消费确认 Revision floor 拒绝旧快照回写、pending 槽防覆盖、离区清理；快照与确认乱序/重复/丢失响应/重启/并发测试见 `consistency_c_test.go` 与 `C-*.log`。
+- **Godot 桥接**：技能 HIT 16384+/状态 32768+ 原样进 `CombatSource`；权威 HIT 推断武器 LOADOUT；箭矢 SPAWN/DESPAWN 合成原协议 PROJECTILE 事件并显示 quick/drawn/volley 样式；`bow_slowing_shot` 合成 slowed STATUS；Go 模式预测保留 OwnState 缺失字段；估计/预测与权威边界记录在 `TICKFIRE_GAP_APPENDIX_M7.md`。
+- **性能口径**：`TestZoneLoad` 8/16/32/56/64 courtyard、arena/npc/fortress 场景全部 0 超预算、快照 30Hz/客户端、窗口交付比 1.000；高分辨率 `game_tick` 与 TickFire `time.Now` 分位数分列（Windows 亚毫秒零样本），同进程夹具不推算生产容量。
