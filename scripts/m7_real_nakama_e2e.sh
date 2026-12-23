@@ -280,12 +280,15 @@ note "$(grep -E '^(OK |PLAYER_PHASE1_OK)' "$OUT/player-phase1.log" || true)"
 
 # ---------------------------------------------------------------- L3 UDP
 note "== L3 real UDP + live Nakama progression (in-process Zone fixture) =="
-( cd "$ROOT/go-zone-server" && \
+if ! ( cd "$ROOT/go-zone-server" && \
   PROGRESSION_E2E=1 NAKAMA_HTTP="127.0.0.1:$HTTP" ZONE_TICKET_KEY="$KEY" \
   PROGRESSION_CHAR="char-prog-$PROJ" PROGRESSION_EXPECT="$OUT/progression_expect.json" \
   go test -count=1 -v -timeout 180s -run '^TestProgressionSettle$' ./internal/e2e ) \
-  > "$OUT/progression-settle.log" 2>&1 \
-  || finish FAIL "progression-settle" 1 "real Nakama progression settle test failed (see run.log)"
+  > "$OUT/progression-settle.log" 2>&1; then
+  note "FAIL progression-settle: $(grep -E 'progression_test.go:[0-9]+:|^--- FAIL|^FAIL|panic:|timeout|^# |go: ' "$OUT/progression-settle.log" | tail -n 8 | tr '\n' ' ' | cut -c1-1200)"
+  note "progression-settle tail: $(tail -n 4 "$OUT/progression-settle.log" | tr '\n' ' ' | cut -c1-500)"
+  finish FAIL "progression-settle" 1 "real Nakama progression settle test failed (see run.log)"
+fi
 note "$(grep -E '^(--- PASS|    progression_test)' "$OUT/progression-settle.log" | tr '\n' ' ' || true)"
 
 # ---------------------------------------------------------------- restart
@@ -319,12 +322,15 @@ if [ "$PRC" -ne 0 ]; then
 fi
 note "$(grep -E '^(OK |SKIP |PLAYER_PHASE2_OK)' "$OUT/player-phase2.log" || true)"
 
-( cd "$ROOT/go-zone-server" && \
+if ! ( cd "$ROOT/go-zone-server" && \
   PROGRESSION_E2E=1 NAKAMA_HTTP="127.0.0.1:$HTTP" ZONE_TICKET_KEY="$KEY" \
   PROGRESSION_CHAR="char-prog-$PROJ" PROGRESSION_EXPECT="$OUT/progression_expect.json" \
   go test -count=1 -v -timeout 180s -run '^TestProgressionVerify$' ./internal/e2e ) \
-  > "$OUT/progression-verify.log" 2>&1 \
-  || finish FAIL "progression-verify" 1 "real Nakama progression verify test failed (see run.log)"
+  > "$OUT/progression-verify.log" 2>&1; then
+  note "FAIL progression-verify: $(grep -E 'progression_test.go:[0-9]+:|^--- FAIL|^FAIL|panic:|timeout|^# |go: ' "$OUT/progression-verify.log" | tail -n 8 | tr '\n' ' ' | cut -c1-1200)"
+  note "progression-verify tail: $(tail -n 4 "$OUT/progression-verify.log" | tr '\n' ' ' | cut -c1-500)"
+  finish FAIL "progression-verify" 1 "real Nakama progression verify test failed (see run.log)"
+fi
 note "$(grep -E '^(--- PASS|    progression_test)' "$OUT/progression-verify.log" | tr '\n' ' ' || true)"
 
 if ! ( cd "$ROOT/go-zone-server" && \
