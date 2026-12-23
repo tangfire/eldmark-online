@@ -191,6 +191,28 @@ fortress_metrics() { # tag
     | tr '\n' ' ' || true
 }
 
+# M7-03 §B: separate real cmd/go-zone process for the two-client UDP journey.
+# The bandit is an explicitly recorded acceptance fixture (passive, 100 HP,
+# 8 s respawn); real starter inventory/equip RPCs, real join_zone tickets,
+# real combat and the real KillRewardSink -> real Nakama persist the rewards.
+start_player_zone() {
+  ( cd "$ROOT/go-zone-server" && exec "$OUT/go-zone$EXE" \
+    -addr "127.0.0.1:$ZPORT" -metrics "127.0.0.1:$MPORT" -ticket-key "$KEY" \
+    -zone vado_gris -dummy=false -max-players 16 \
+    -npc -npc-respawn 8s -npc-passive \
+    -nakama-addr "127.0.0.1:$HTTP" -nakama-server-key "${NAKAMA_SERVER_KEY:-defaultkey}" \
+    -heartbeat 0s ) > "$OUT/zone-player.log" 2>&1 &
+  ZPID=$!
+  for _ in $(seq 1 150); do
+    if curl -fsS --max-time 1 "http://127.0.0.1:$MPORT/metrics" > "$OUT/metrics-player-zone.txt" 2>/dev/null \
+        && grep -q '^tickfire_zone_ticks ' "$OUT/metrics-player-zone.txt"; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  return 1
+}
+
 # ---------------------------------------------------------------- L1 fortress
 note "== L1 fortress: real Go Zone -> real Nakama plugin -> real PostgreSQL =="
 start_zone first || finish FAIL "zone-start-1" 1 "first zone did not expose metrics"
@@ -222,6 +244,21 @@ fi
 note "$SEED_OUT"
 NEW_VERSION="$(echo "$SEED_OUT" | sed -n 's/.*version=\([0-9][0-9]*\).*/\1/p')"
 [ -n "$NEW_VERSION" ] || finish FAIL "probe-version" 1 "could not parse seeded version"
+
+# ------------------------------------------- L2b real process + 2 UDP clients
+note "== L2b real cmd/go-zone process + two independent UDP clients -> real Nakama/PostgreSQL =="
+ZRUN="$(date +%s)$$"
+export REAL_ZONE_E2E=1 NAKAMA_HTTP="127.0.0.1:$HTTP" ZONE_ADDR="127.0.0.1:$ZPORT" \
+  ZONE_TICKET_KEY="$KEY" ZONE_METRICS_URL="http://127.0.0.1:$MPORT/metrics" \
+  REAL_ZONE_RUN="$ZRUN" REAL_ZONE_EXPECT="$OUT/real_zone_expect.json"
+start_player_zone || finish FAIL "player-zone-start" 1 "real player zone process did not expose metrics"
+( cd "$ROOT/go-zone-server" && go test -count=1 -v -timeout 180s -run '^TestRealZoneProgression$' ./internal/e2e ) \
+  > "$OUT/real-zone-phase1.log" 2>&1 \
+  || finish FAIL "real-zone-phase1" 1 "real process/two UDP client progression failed (see real-zone-phase1.log)"
+note "$(grep -E 'REAL_ZONE_PHASE1_OK|real zone: two hero|kill #[0-9]|real_zone_m7_03_test.go' "$OUT/real-zone-phase1.log" | sed 's/^.*real_zone_m7_03_test.go:[0-9]*: //' | tr '\n' ' ')"
+curl -fsS --max-time 2 "http://127.0.0.1:$MPORT/metrics" > "$OUT/metrics-player-zone.txt" 2>/dev/null || true
+note "OK   player zone metrics: $(grep -E '^(tickfire_zone_sessions|game_attacks_started|game_hits_resolved|game_deaths|tickfire_zone_inputs_rejected) ' "$OUT/metrics-player-zone.txt" | tr '\n' ' ')"
+stop_zone
 
 # ---------------------------------------------------------------- L2 player
 note "== L2 player: real RPCs over HTTP against real PostgreSQL =="
@@ -286,6 +323,14 @@ note "$(grep -E '^(OK |SKIP |PLAYER_PHASE2_OK)' "$OUT/player-phase2.log" || true
   > "$OUT/progression-verify.log" 2>&1 \
   || finish FAIL "progression-verify" 1 "real Nakama progression verify test failed (see run.log)"
 note "$(grep -E '^(--- PASS|    progression_test)' "$OUT/progression-verify.log" | tr '\n' ' ' || true)"
+
+( cd "$ROOT/go-zone-server" && \
+  REAL_ZONE_E2E=1 NAKAMA_HTTP="127.0.0.1:$HTTP" ZONE_TICKET_KEY="$KEY" \
+  ZONE_ADDR="127.0.0.1:$ZPORT" REAL_ZONE_RUN="$ZRUN" REAL_ZONE_EXPECT="$OUT/real_zone_expect.json" \
+  go test -count=1 -v -timeout 120s -run '^TestRealZoneProgressionVerify$' ./internal/e2e ) \
+  > "$OUT/real-zone-phase2.log" 2>&1 \
+  || finish FAIL "real-zone-verify" 1 "real process/two UDP client restart readback failed (see real-zone-phase2.log)"
+note "$(grep -E 'REAL_ZONE_PHASE2_OK|restart verify' "$OUT/real-zone-phase2.log" | sed 's/^.*real_zone_m7_03_test.go:[0-9]*: //' | tr '\n' ' ')"
 
 start_zone after_pg || finish FAIL "zone-start-after-pg" 1 "zone after PostgreSQL restart did not expose metrics"
 wait_metric after_pg '^game_fortress_persist_loaded [1-9]' \

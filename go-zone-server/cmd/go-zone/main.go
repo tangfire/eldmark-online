@@ -63,6 +63,10 @@ func main() {
 		npc        = flag.Bool("npc", false, "spawn the M5 courtyard bandit (NPC AI slice)")
 		npcRespawn = flag.Duration("npc-respawn", 120*time.Second,
 			"bandit respawn time (respawn_base_s; the E2E uses a short value)")
+		npcPassive = flag.Bool("npc-passive", false,
+			"M7-03 acceptance fixture: courtyard bandit neither perceives nor attacks and has 100 HP (default unchanged)")
+		npcMaxHealth = flag.Int("npc-max-health", 0,
+			"M7-03 acceptance fixture: override courtyard bandit max health (0 = definition default)")
 		fortress            = flag.Bool("fortress", false, "enable the M5 fortress slice (capture/gate/garrison)")
 		fortGateHealth      = flag.Int("fort-gate-health", 0, "fortress gate health override (0 = definition default 9000)")
 		fortCaptureS        = flag.Duration("fort-capture-s", 0, "fortress capture seconds override (0 = default 30)")
@@ -138,6 +142,15 @@ func main() {
 	if *npc {
 		def := game.BanditSwordsman()
 		def.RespawnTicks = int(npcRespawn.Seconds() * 60)
+		if *npcPassive {
+			def.PerceptionRadius, def.PerceptionConeDeg, def.AwarenessRadius = 0, 0, 0
+			def.FirstAttackMinTicks, def.FirstAttackMaxTicks = 1<<20, 1<<20
+			def.AttackGapMinTicks, def.AttackGapMaxTicks = 1<<20, 1<<20
+			def.MaxHealth = 100
+		}
+		if *npcMaxHealth > 0 {
+			def.MaxHealth = *npcMaxHealth
+		}
 		// Corner post facing the courtyard centre; aggro radius16 covers the
 		// approach lane without waking during the dummy phase at z=-6.
 		world.SpawnNpc("Bandit Swordsman", def,
