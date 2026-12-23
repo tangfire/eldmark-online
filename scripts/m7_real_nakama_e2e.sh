@@ -187,9 +187,12 @@ wait_metric first '^game_fortress_persist_put_ok [1-9]' \
 note "OK   first Go Zone wrote initial record: $(fortress_metrics first)"
 stop_zone
 
-INSPECT_OUT="$("$PY" "$PROBE" inspect --base="http://127.0.0.1:$HTTP" \
-  --server-key "${NAKAMA_SERVER_KEY:-defaultkey}" --ticket-key "$KEY" 2>>"$LOG")" \
-  || finish FAIL "probe-inspect" 1 "initial fortress record inspect failed"
+if ! INSPECT_OUT="$("$PY" "$PROBE" inspect --base="http://127.0.0.1:$HTTP" \
+  --server-key "${NAKAMA_SERVER_KEY:-defaultkey}" --ticket-key "$KEY" 2>"$OUT/probe-inspect.err")"; then
+  logonly "$(cat "$OUT/probe-inspect.err")"
+  note "FAIL probe inspect: $(tail -n 3 "$OUT/probe-inspect.err" | tr '\n' ' ' | cut -c1-500)"
+  finish FAIL "probe-inspect" 1 "initial fortress record inspect failed"
+fi
 note "$INSPECT_OUT"
 
 start_zone restart || finish FAIL "zone-start-2" 1 "restarted zone did not expose metrics"
@@ -198,9 +201,12 @@ wait_metric restart '^game_fortress_persist_loaded [1-9]' \
 note "OK   restarted Go Zone loaded the record: $(fortress_metrics restart)"
 stop_zone
 
-SEED_OUT="$("$PY" "$PROBE" seed --base="http://127.0.0.1:$HTTP" \
-  --server-key "${NAKAMA_SERVER_KEY:-defaultkey}" --ticket-key "$KEY" 2>>"$LOG")" \
-  || finish FAIL "probe-seed" 1 "probe seed failed"
+if ! SEED_OUT="$("$PY" "$PROBE" seed --base="http://127.0.0.1:$HTTP" \
+  --server-key "${NAKAMA_SERVER_KEY:-defaultkey}" --ticket-key "$KEY" 2>"$OUT/probe-seed.err")"; then
+  logonly "$(cat "$OUT/probe-seed.err")"
+  note "FAIL probe seed: $(tail -n 3 "$OUT/probe-seed.err" | tr '\n' ' ' | cut -c1-500)"
+  finish FAIL "probe-seed" 1 "probe seed failed"
+fi
 note "$SEED_OUT"
 NEW_VERSION="$(echo "$SEED_OUT" | sed -n 's/.*version=\([0-9][0-9]*\).*/\1/p')"
 [ -n "$NEW_VERSION" ] || finish FAIL "probe-version" 1 "could not parse seeded version"
@@ -239,10 +245,13 @@ SO_SHA2="$("${DC[@]}" exec -T nakama sh -c 'sha256sum /nakama/data/modules/backe
 [ "$SO_SHA2" = "$SO_SHA" ] || finish FAIL "plugin-sha-changed" 1 "plugin sha changed across restart"
 note "OK   nakama healthy after restart; plugin sha unchanged"
 
-VERIFY_OUT="$("$PY" "$PROBE" verify --base="http://127.0.0.1:$HTTP" \
+if ! VERIFY_OUT="$("$PY" "$PROBE" verify --base="http://127.0.0.1:$HTTP" \
   --server-key "${NAKAMA_SERVER_KEY:-defaultkey}" --ticket-key "$KEY" \
-  --version "$NEW_VERSION" --owner 2 --gate 2600 2>>"$LOG")" \
-  || finish FAIL "probe-verify" 1 "fortress record did not survive PostgreSQL/Nakama restart"
+  --version "$NEW_VERSION" --owner 2 --gate 2600 2>"$OUT/probe-verify.err")"; then
+  logonly "$(cat "$OUT/probe-verify.err")"
+  note "FAIL probe verify: $(tail -n 3 "$OUT/probe-verify.err" | tr '\n' ' ' | cut -c1-500)"
+  finish FAIL "probe-verify" 1 "fortress record did not survive PostgreSQL/Nakama restart"
+fi
 note "$VERIFY_OUT"
 
 set +e

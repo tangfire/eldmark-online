@@ -15,8 +15,10 @@ import (
 )
 
 // M7-01 §E: versioned Nakama Storage backend for the Go Zone's fortress
-// persistence (FortressStore contract). The record is owned by the system
-// (UserID "") in collection eldmark_fortress, key fortress:<id>; every write
+// persistence (FortressStore contract). The record lives in collection
+// eldmark_fortress, key fortress:<id>, owned by the shared zone service user
+// (Nakama runtime Storage uses the RPC caller when UserID is empty; the Go
+// NakamaStore authenticates the single service device "zone-fortress"); every write
 // is compare-and-swap on the Nakama Storage version, so a stale zone instance
 // cannot overwrite a newer record. All RPCs are server-to-server, signed with
 // ZONE_TICKET_KEY and a ±300 s timestamp window.

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """M7-01 §E live Nakama fortress Storage probe (server-to-server contract).
 
-Used by scripts/m7_real_nakama_e2e.sh against an ISOLATED compose project.
+Used by scripts/m7_real_nakama_e2e.sh against an ISOLATED compose project. It uses the
+shared zone service device identity ("zone-fortress"), the same Nakama user the Go Zone
+NakamaStore uses, because Nakama runtime Storage ownership defaults to the RPC caller.
 Speaks the production RPCs fortress_state_load/get/put with the same HMAC
 canonical strings as go-zone-server/internal/fortressstore and
 nakama-server/fortress_state.go.
@@ -49,7 +51,7 @@ class Nakama:
     def auth(self):
         req = urllib.request.Request(
             self.base + "/v2/account/authenticate/device?create=true",
-            data=json.dumps({"id": "zone-fortress-probe"}).encode(),
+            data=json.dumps({"id": "zone-fortress"}).encode(),
             headers={"Content-Type": "application/json",
                      "Authorization": "Basic " + base64.b64encode((self.server_key + ":").encode()).decode()},
             method="POST")
