@@ -64,14 +64,19 @@ note "OK   dependencies; docker responsive; evidence=$OUT"
 KEY="$("$PY" -c 'import secrets; print(secrets.token_urlsafe(24))' | tr -d '\r')"
 PORTS="$("$PY" - <<'PY'
 import socket
-socks = []
-for _ in range(5):
-    s = socket.socket()
+udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+udp.bind(("127.0.0.1", 0))
+zport = udp.getsockname()[1]
+tcp = []
+for _ in range(4):
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     s.bind(("127.0.0.1", 0))
-    socks.append(s)
-print(*(s.getsockname()[1] for s in socks))
-for s in socks:
+    tcp.append(s)
+http, rt, console, mport = [s.getsockname()[1] for s in tcp]
+print(http, rt, console, zport, mport)
+for s in tcp:
     s.close()
+udp.close()
 PY
 )"
 read -r HTTP RT CONSOLE ZPORT MPORT <<< "$(printf '%s' "$PORTS" | tr -d '\r')"
@@ -152,7 +157,7 @@ start_zone() { # tag
     -dummy=false ) > "$OUT/zone-$tag.log" 2>&1 &
   ZPID=$!
   for _ in $(seq 1 150); do
-    if curl -fsS "http://127.0.0.1:$MPORT/metrics" > "$OUT/metrics-$tag.txt" 2>/dev/null \
+    if curl -fsS --max-time 1 "http://127.0.0.1:$MPORT/metrics" > "$OUT/metrics-$tag.txt" 2>/dev/null \
         && grep -q '^tickfire_zone_ticks ' "$OUT/metrics-$tag.txt"; then
       return 0
     fi
@@ -172,7 +177,7 @@ stop_zone() {
 wait_metric() { # tag regex
   local tag="$1" regex="$2"
   for _ in $(seq 1 150); do
-    if curl -fsS "http://127.0.0.1:$MPORT/metrics" > "$OUT/metrics-$tag.txt" 2>/dev/null \
+    if curl -fsS --max-time 1 "http://127.0.0.1:$MPORT/metrics" > "$OUT/metrics-$tag.txt" 2>/dev/null \
         && grep -qE "$regex" "$OUT/metrics-$tag.txt"; then
       return 0
     fi

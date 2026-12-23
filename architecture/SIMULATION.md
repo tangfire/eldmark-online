@@ -446,3 +446,10 @@ go test ./internal/game/ -run TestTrajectoryParity -v
 - **一致性**：幂等键参数指纹覆盖 inventory/merchant/consume/grant；`settle_combat` 重复路径只读；消费确认 Revision floor 拒绝旧快照回写、pending 槽防覆盖、离区清理；快照与确认乱序/重复/丢失响应/重启/并发测试见 `consistency_c_test.go` 与 `C-*.log`。
 - **Godot 桥接**：技能 HIT 16384+/状态 32768+ 原样进 `CombatSource`；权威 HIT 推断武器 LOADOUT；箭矢 SPAWN/DESPAWN 合成原协议 PROJECTILE 事件并显示 quick/drawn/volley 样式；`bow_slowing_shot` 合成 slowed STATUS；Go 模式预测保留 OwnState 缺失字段；估计/预测与权威边界记录在 `TICKFIRE_GAP_APPENDIX_M7.md`。
 - **性能口径**：`TestZoneLoad` 8/16/32/56/64 courtyard、arena/npc/fortress 场景全部 0 超预算、快照 30Hz/客户端、窗口交付比 1.000；高分辨率 `game_tick` 与 TickFire `time.Now` 分位数分列（Windows 亚毫秒零样本），同进程夹具不推算生产容量。
+
+## M7-02 实测更新（2026-12-23，分支 `m7/integration-delivery`）
+
+- **真实 Nakama/PostgreSQL 已验证**（GitHub Actions ubuntu-latest）：真实 PostgreSQL 12.2 + Nakama 3.26 + 当前提交插件 + 独立 `cmd/go-zone -fortress-store=nakama`。发现并修正：Nakama runtime Storage 对象归属 RPC 调用者（共享 zone-fortress 服务身份）；Nakama storage version 为 `md5(value)`（插件以 envelope `{version,record}` 保存协议单调版本，opaque version 作为 CAS token，create 用 `"*"`）；探针 put 的签名必须针对嵌入 `record` 的精确字节。实库覆盖堡垒首写/重启加载/更新/旧实例冲突/坏签名/同卷重启恢复与玩家完整经济/旧档/并发/重启（run `51338219303` @ `edf19da` PASS）。
+- **Godot 全量回归**：8 分片实际执行 3612 项（272 文件），首轮 3598 过、14 失败；修复 `export_presets.cfg` 跟踪（12 项）、ENet own LOADOUT 仅 Go 模式应用（1 项真回归）、`test_net_processes` 时序 flake（重跑通过），新增自身 health/heal/death/respawn/断线切区重置回放测试；最终复跑见 `SUMMARY.md`。Terrain3D 仅 Windows DLL，Linux 全量未运行。
+- **独立进程负载（M7-02 §D）**：独立 Zone + 独立 bot 进程，窗口起止同时重置 TickFire ring 与高分辨率 Adapter ring，使两个时钟分位数严格对应同一窗口；`/metrics` 新增 live entities/NPC/projectile/status 与 process CPU/goroutine/heap/GC，输出 `scripts/m7_standalone_summary.py`。Windows 本机结果：16 客户端 60s 0 超预算、p99 586.7µs；32/56/64 60s p99 998/1587/1702µs、各 1/1/2 次 >16.67ms；16 客户端 610s soak 36600 ticks、5 次超预算（0.014%）、p99 709.9µs、max 63.5ms、0 丢事件、goroutine 9→9、堆 4.9MB、实体 22/NPC 5 有界。极少数尾脉冲更像 Windows 宿主调度（max 63ms > GC 总暂停 42.5ms），不是稳定瓶颈；未放宽 `over_budget_zero` 断言、未做无依据优化、不外推生产容量。
+- **PowerShell**：Git Bash 从全部 PATH `git.exe` 推导 + uname 类型校验 + 空格路径/缺依赖/子进程退出码测试；CI Windows clean checkout 非项目目录实际跑通 72 项演示。

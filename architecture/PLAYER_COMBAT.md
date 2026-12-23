@@ -71,3 +71,9 @@
 - **E 堡垒 Nakama Storage 后端**：`nakama-server/fortress_state.go` 提供 `fortress_state_load/get/put` 签名 RPC（`eldmark_fortress` 系统集合、Storage Version CAS、±300s、冲突返回当前 entry）；`internal/fortressstore.NakamaStore` 实现 `game.FortressStore` 并接入异步持久化；共享 `testdata/fortress_state_v1.json`；真实 `cmd/go-zone` 进程 `-fortress-store=nakama` 对 HTTP 契约 fake 首次写入 v1/重启 loaded=1；`scripts/m7_real_nakama_e2e.sh` + `m7_real_nakama_probe.py` 为隔离真实容器验收（本次 Docker rc=124 未执行，BLOCKED）。
 - **F 负载**：`TestZoneLoad` 增加 npc/fortress 场景，报告高分辨率 `game_tick` 与 TickFire `time.Now` 分位数分列，并记录实体/投射物/状态/攻击/命中/死亡/重生/寻路/快照交付比；8/16/32/56/64 courtyard、arena 32/64、npc 16/32、fortress 16/32 全部 0 超预算、快照 ~30Hz/客户端、窗口交付比 1.000（同进程夹具，不推算生产容量）；`scripts/m7_perf_matrix.sh` 可复跑。
 - **边界**：Docker 真实容器/PostgreSQL/双图形验收 BLOCKED；TickFire v0.5.1 无 STATUS/HEAL/投射物/OwnState 完整字段，Godot 估计/预测字段已标注，精确权威显示需协议扩展（`TICKFIRE_GAP_APPENDIX_M7.md`）。
+
+## M7-02 实现补充（分支 `m7/integration-delivery`）
+
+- **锻造真实持久化**：Nakama `fortress_state_load/get/put` 的 `nkFortressStorage` 以 `storedFortressValue{version,record}` 为 Storage value：协议 `version` 保持单调 int64，Nakama 的 `md5(value)` 版本仅作 CAS token；创建使用 `Version:"*"` 防并发覆盖，冲突读取最新 entry 返回 `ok=false`；旧 raw-record 对象按 version=1 读取并在下次写入升级。真实 PostgreSQL/Nakama 同卷重启与旧实例冲突已由 GitHub Actions `real-nakama` job 实测（run `51338219303`）。
+- **客户端 own LOADOUT 边界**：原始 ENet 的 own `LOADOUT` 是 slot-order 武器对且不含活动槽位，活动槽由 protocol-7 OwnState 携带；`net_client.gd` 仅对 `GoZoneTransport` 的推断 own LOADOUT 调用 `_apply_own_loadout`，避免覆盖第二槽激活状态（修复 `test_progress_platform_loopback` 回归）。
+- **独立进程验收夹具**：`cmd/go-zone -join-loadout mixed` 仅显式启用时把合成 CombatSnapshot 经真实快照应用路径赋给 joining 玩家；`-acceptance-control` 仅显式启用时暴露 `POST /debug/window/reset` 同步清空 TickFire 与高分辨率 Adapter ring；默认生产路径不变。

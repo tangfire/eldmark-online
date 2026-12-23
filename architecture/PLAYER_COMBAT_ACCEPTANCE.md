@@ -43,3 +43,13 @@
 | F 最新性能/容量 | **PASS（同进程夹具，非生产容量）** | `d724601` | 8–64 courtyard、arena 32/64、npc 16/32、fortress 16/32 全部 0 超预算、快照 30Hz/客户端、窗口交付比 1.000；高分辨率 game_tick 与 TickFire 时钟分列；弱网 56 客户端/同种子重放/存储故障 PASS（`perf/load_*.json`、`perf/F-*.log`）。 |
 | G 交付文档 | **PASS** | 见后续文档提交 | README、主分支集成清单、3/10 分钟路线、中文源码精读、简历/问答、TickFire 只读差距附录、迁移矩阵/进度/架构文档更新；不合并 main。 |
 | H 自动化/门禁 | **PASS（最终门禁见 SUMMARY）** | 见后续提交 | CI/跨平台/干净环境/旧档/备份恢复/长生命周期/最终 gofmt-vet-build-全量-race-Godot-插件构建；结果见 `SUMMARY.md`。 |
+
+## M7-02 验收补充（分支 `m7/integration-delivery`，证据 `test-results/m7-02/20261223-172237/`）
+
+| 阶段 | 状态 | 提交 | 真实结果/证据 |
+|---|---|---|---|
+| A Windows PowerShell 启动入口 | **PASS** | `7430c39`、`cb287a8` | 修前命中 `C:\Windows\System32\bash.exe`（WSL rc=127）；改为 `git.exe` 推导 Git Bash、拒绝 System32/SysWOW64、`uname -s` 校验 MINGW/MSYS、支持非默认/含空格路径、转发退出码；`m7_ps_entry_selftest.ps1` 7 项临时替身全 PASS；真实非项目目录 PS 演示 72 项 `M6_4_DEMO_OK`；GitHub Actions run 51299156170（Windows+Ubuntu）SUCCESS，含 Windows clean checkout 非项目目录 PS 演示与 Nakama 全模块 `./...`。 |
+| B 真实 PostgreSQL + Nakama + 插件 + 独立 Go Zone | **PASS（GitHub Actions 实库；本机 Docker BLOCKED）** | `f67512b`…`edf19da`、`b797f86` | 隔离 compose/卷/网络、loopback 动态 TCP/UDP 端口、当前提交插件；修复真实环境差异：runtime Storage 属主=调用者（共享 zone-fortress 身份）、storage version=md5(value)（envelope 保存单调协议版本+opaque CAS/create `*`）、put 精确嵌入字节签名、旧档 fixture 隔离 PG SQL 写入而读写走真实 RPC。run `51338219303` @ `edf19da` 三 job 全 SUCCESS（后续 `3ddcd6a` 同）：堡垒首写/inspect/重启加载/更新/冲突/坏签名/PG+Nakama 重启恢复；玩家 6 角色装备/快照/结算升 3 级/商人买-卖-回购/消耗/任务/每日奖励/并发 8→5+3 与同请求 1+7/旧档/隔离/重启读回/重复与冲突/回购持久；真实 UDP progression settle/verify。证据 `B-real-success.log`（失败迭代 `B-ci-fail*.log`、本机 `B-local-blocked.log` rc=2）。 |
+| C Godot 全量回归与离线回放 | **PASS（最终全量 3613/3613，0 失败/0 重复/0 跳过）** | `aeae60b`、`9cfef47` | 8 shard/272 文件/3612 项（非 184 筛选）；12 项 export 测试因 `export_presets.cfg` 被忽略缺失→跟踪后 export 15 项 PASS；`test_net_processes` 首轮冷启动时序 flake→shard1 重跑 401 PASS；`test_progress_platform_loopback` 真回归（own LOADOUT 误用于 ENet）→仅 Go 模式应用后 PASS；新增健康/治疗/死亡/重生/断线切区重置回放测试；Terrain3D 仅 Windows DLL 已核对；退出警告基线（ObjectDB/resource 泄漏 19 条、导航同步警告 111 等）记录于 C-godot 汇总。 |
+| D 独立进程负载/稳定性 | **16 PASS；32/56/64 与 10min soak 严格 over_budget 断言 FAIL（如实记录）** | `3ddcd6a` + 端口/超时修复 | 独立 `cmd/go-zone` + `cmd/m7-loadbot`，`-join-loadout mixed`、`/debug/window/reset` 对齐双时钟 ring；16 客户端 60s：p50/p95/p99/max=240/425/587/7560µs、0 超预算、30Hz、CPU 4.53%、goroutine 9→9；32/56/64 60s：p99 998/1587/1702µs，各 1/1/2 次 >16.67ms；16 客户端 610s soak：36600 ticks、5 次超预算(0.014%)、p99 710µs/max 63.5ms、0 丢事件、goroutine 9→9、堆 4.87MB、实体 22/NPC 5 有界。未放宽断言、未外推生产容量。 |
+| E 交付 | **GO 项通过 / 总体 NO-GO（暂不合并 main）** | 见 `M7_MAIN_INTEGRATION_PLAN.md` | README/迁移矩阵/集成清单/架构与验收文档更新；真实双图形客户端因本机 Docker rc=124 **BLOCKED/NOT RUN**；不合并/不建 tag/不强推。 |

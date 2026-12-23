@@ -31,11 +31,20 @@ case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) EXE=".exe" ;; esac
 
 PORTS="$("$PY" - <<'PY'
 import socket
-socks = []
-for _ in range(2):
-    s = socket.socket(); s.bind(("127.0.0.1", 0)); socks.append(s)
-print(*(s.getsockname()[1] for s in socks))
-for s in socks: s.close()
+udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+udp.bind(("127.0.0.1", 0))
+zport = udp.getsockname()[1]
+tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+while True:
+    tcp.close()
+    tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    tcp.bind(("127.0.0.1", 0))
+    mport = tcp.getsockname()[1]
+    if mport != zport:
+        break
+print(zport, mport)
+tcp.close()
+udp.close()
 PY
 )"
 read -r ZPORT MPORT <<< "$(printf '%s' "$PORTS" | tr -d '\r')"
@@ -59,7 +68,7 @@ trap cleanup EXIT
 
 UP=0
 for _ in $(seq 1 150); do
-  if curl -fsS "http://127.0.0.1:$MPORT/metrics" 2>/dev/null | grep -q '^game_zone_info '; then
+  if curl -fsS --max-time 1 "http://127.0.0.1:$MPORT/metrics" 2>/dev/null | grep -q '^game_zone_info '; then
     UP=1
     break
   fi
