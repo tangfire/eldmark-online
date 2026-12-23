@@ -471,15 +471,10 @@ func (s *CharacterState) InventoryRequestSeen(id string) bool {
 	if id == "" {
 		return false
 	}
-	for _, k := range s.InventoryRequests {
-		if k == id {
-			return false
-		}
+	if seen, _ := s.checkRequestKey("inv", id, ""); seen {
+		return false
 	}
-	s.InventoryRequests = append(s.InventoryRequests, id)
-	if len(s.InventoryRequests) > inventoryRequestsCap {
-		s.InventoryRequests = s.InventoryRequests[len(s.InventoryRequests)-inventoryRequestsCap:]
-	}
+	s.recordRequestKey("inv", id, "")
 	return true
 }
 
@@ -489,15 +484,10 @@ func (s *CharacterState) ConsumedEventSeen(id string) bool {
 	if id == "" {
 		return false
 	}
-	for _, k := range s.ConsumedEvents {
-		if k == id {
-			return false
-		}
+	if seen, _ := s.checkRequestKey("consume", id, ""); seen {
+		return false
 	}
-	s.ConsumedEvents = append(s.ConsumedEvents, id)
-	if len(s.ConsumedEvents) > consumedEventsCap {
-		s.ConsumedEvents = s.ConsumedEvents[len(s.ConsumedEvents)-consumedEventsCap:]
-	}
+	s.recordRequestKey("consume", id, "")
 	return true
 }
 

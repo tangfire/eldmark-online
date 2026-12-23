@@ -258,7 +258,7 @@ func main() {
 		})
 		consumer := combatsnap.NewConsumer("http://"+*nakamaAddr, *nakamaServerKey, []byte(*ticketKey), log)
 		consumer.OnResult = func(res combatsnap.ConsumeResult) {
-			adapter.QueueConsumeResult(res.EventID, res.Accepted, res.Duplicate)
+			adapter.QueueConsumeResultRevision(res.EventID, res.Accepted, res.Duplicate, res.Revision)
 		}
 		world.SetConsumeSink(func(ev game.ConsumeEvent) {
 			consumer.Request(combatsnap.ConsumeRequest{

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strconv"
 
 	"github.com/heroiclabs/nakama-common/runtime"
 )
@@ -81,10 +82,22 @@ func (s *CharacterState) appendMerchantRequest(id string) {
 	if id == "" {
 		return
 	}
-	s.MerchantRequests = append(s.MerchantRequests, id)
-	if len(s.MerchantRequests) > merchantRequestsCap {
-		s.MerchantRequests = s.MerchantRequests[len(s.MerchantRequests)-merchantRequestsCap:]
+	if seen, _ := s.checkRequestKey("mer", id, ""); seen {
+		return
 	}
+	s.recordRequestKey("mer", id, "")
+}
+
+func merchantBuyFingerprint(req merchantBuyRequest) string {
+	return requestFingerprint("mer", "buy", req.MerchantID, req.ItemDefID, strconv.Itoa(req.Count))
+}
+
+func merchantSellFingerprint(req merchantSellRequest) string {
+	return requestFingerprint("mer", "sell", req.MerchantID, strconv.FormatInt(req.ItemUID, 10), strconv.Itoa(req.Count))
+}
+
+func merchantBuybackFingerprint(req merchantBuybackRequest) string {
+	return requestFingerprint("mer", "buyback", req.MerchantID, strconv.FormatInt(req.BuybackID, 10), strconv.Itoa(req.Count))
 }
 
 func (s *CharacterState) appendEconomy(reason, defID string, count int, delta int64, requestID string) {
@@ -169,16 +182,26 @@ func rpcMerchantBuy(io storageIO) nakamaRpcFunc {
 			return "", mapProgressionErr(ErrMerchantItem)
 		}
 		total := unit * int64(req.Count)
+		fp := merchantBuyFingerprint(req)
 		if req.RequestID != "" {
-			if cur, found, pErr := peekCharacter(ctx, io, userID, req.CharacterID); pErr == nil && found &&
-				listHas(cur.MerchantRequests, req.RequestID) {
-				return merchantResponse(cur, ReasonVendorBuy, true, map[string]any{"total": total})
+			if cur, found, pErr := peekCharacter(ctx, io, userID, req.CharacterID); pErr == nil && found {
+				if seen, mismatch := cur.checkRequestKey("mer", req.RequestID, fp); seen {
+					if mismatch {
+						return "", mapProgressionErr(ErrIdempotencyConflict)
+					}
+					return merchantResponse(cur, ReasonVendorBuy, true, map[string]any{"total": total})
+				}
 			}
 		}
 		st, err := mutateCharacter(ctx, io, userID, req.CharacterID, false, func(s *CharacterState) error {
 			normalizeInventorySlots(s)
-			if req.RequestID != "" && listHas(s.MerchantRequests, req.RequestID) {
-				return errDuplicateMerchantRequest
+			if req.RequestID != "" {
+				if seen, mismatch := s.checkRequestKey("mer", req.RequestID, fp); seen {
+					if mismatch {
+						return ErrIdempotencyConflict
+					}
+					return errDuplicateMerchantRequest
+				}
 			}
 			if s.Gold < total {
 				return ErrInsufficientGold
@@ -189,14 +212,22 @@ func rpcMerchantBuy(io storageIO) nakamaRpcFunc {
 			if err := s.AddGold(-total); err != nil {
 				return err
 			}
-			s.appendMerchantRequest(req.RequestID)
+			if req.RequestID != "" {
+				s.recordRequestKey("mer", req.RequestID, fp)
+			}
 			s.appendEconomy(ReasonVendorBuy, req.ItemDefID, req.Count, -total, req.RequestID)
 			return nil
 		})
+		if errors.Is(err, ErrIdempotencyConflict) {
+			return "", mapProgressionErr(err)
+		}
 		if errors.Is(err, errDuplicateMerchantRequest) {
 			cur, found, pErr := peekCharacter(ctx, io, userID, req.CharacterID)
 			if pErr != nil || !found {
 				return "", mapProgressionErr(errCharacterNotFound)
+			}
+			if seen, mismatch := cur.checkRequestKey("mer", req.RequestID, fp); seen && mismatch {
+				return "", mapProgressionErr(ErrIdempotencyConflict)
 			}
 			return merchantResponse(cur, ReasonVendorBuy, true, map[string]any{"total": total})
 		}
@@ -231,10 +262,15 @@ func rpcMerchantSell(io storageIO) nakamaRpcFunc {
 		if _, ok := merchantCatalog[req.MerchantID]; !ok {
 			return "", mapProgressionErr(ErrMerchantItem)
 		}
+		fp := merchantSellFingerprint(req)
 		if req.RequestID != "" {
-			if cur, found, pErr := peekCharacter(ctx, io, userID, req.CharacterID); pErr == nil && found &&
-				listHas(cur.MerchantRequests, req.RequestID) {
-				return merchantResponse(cur, ReasonVendorSell, true, nil)
+			if cur, found, pErr := peekCharacter(ctx, io, userID, req.CharacterID); pErr == nil && found {
+				if seen, mismatch := cur.checkRequestKey("mer", req.RequestID, fp); seen {
+					if mismatch {
+						return "", mapProgressionErr(ErrIdempotencyConflict)
+					}
+					return merchantResponse(cur, ReasonVendorSell, true, nil)
+				}
 			}
 		}
 		var sold Item
@@ -242,8 +278,13 @@ func rpcMerchantSell(io storageIO) nakamaRpcFunc {
 		var buybackID int64
 		st, err := mutateCharacter(ctx, io, userID, req.CharacterID, false, func(s *CharacterState) error {
 			normalizeInventorySlots(s)
-			if req.RequestID != "" && listHas(s.MerchantRequests, req.RequestID) {
-				return errDuplicateMerchantRequest
+			if req.RequestID != "" {
+				if seen, mismatch := s.checkRequestKey("mer", req.RequestID, fp); seen {
+					if mismatch {
+						return ErrIdempotencyConflict
+					}
+					return errDuplicateMerchantRequest
+				}
 			}
 			removed, err := s.RemoveFromBagUID(req.ItemUID, req.Count)
 			if err != nil {
@@ -263,15 +304,23 @@ func rpcMerchantSell(io storageIO) nakamaRpcFunc {
 			if len(s.Buyback) > buybackEntriesCap {
 				s.Buyback = s.Buyback[len(s.Buyback)-buybackEntriesCap:]
 			}
-			s.appendMerchantRequest(req.RequestID)
+			if req.RequestID != "" {
+				s.recordRequestKey("mer", req.RequestID, fp)
+			}
 			s.appendEconomy(ReasonVendorSell, removed.DefID, removed.Count, total, req.RequestID)
 			sold = removed
 			return nil
 		})
+		if errors.Is(err, ErrIdempotencyConflict) {
+			return "", mapProgressionErr(err)
+		}
 		if errors.Is(err, errDuplicateMerchantRequest) {
 			cur, found, pErr := peekCharacter(ctx, io, userID, req.CharacterID)
 			if pErr != nil || !found {
 				return "", mapProgressionErr(errCharacterNotFound)
+			}
+			if seen, mismatch := cur.checkRequestKey("mer", req.RequestID, fp); seen && mismatch {
+				return "", mapProgressionErr(ErrIdempotencyConflict)
 			}
 			return merchantResponse(cur, ReasonVendorSell, true, nil)
 		}
@@ -307,18 +356,28 @@ func rpcMerchantBuyback(io storageIO) nakamaRpcFunc {
 		if _, ok := merchantCatalog[req.MerchantID]; !ok {
 			return "", mapProgressionErr(ErrMerchantItem)
 		}
+		fp := merchantBuybackFingerprint(req)
 		if req.RequestID != "" {
-			if cur, found, pErr := peekCharacter(ctx, io, userID, req.CharacterID); pErr == nil && found &&
-				listHas(cur.MerchantRequests, req.RequestID) {
-				return merchantResponse(cur, ReasonVendorBuyback, true, nil)
+			if cur, found, pErr := peekCharacter(ctx, io, userID, req.CharacterID); pErr == nil && found {
+				if seen, mismatch := cur.checkRequestKey("mer", req.RequestID, fp); seen {
+					if mismatch {
+						return "", mapProgressionErr(ErrIdempotencyConflict)
+					}
+					return merchantResponse(cur, ReasonVendorBuyback, true, nil)
+				}
 			}
 		}
 		var bought DefBuyback
 		var total int64
 		st, err := mutateCharacter(ctx, io, userID, req.CharacterID, false, func(s *CharacterState) error {
 			normalizeInventorySlots(s)
-			if req.RequestID != "" && listHas(s.MerchantRequests, req.RequestID) {
-				return errDuplicateMerchantRequest
+			if req.RequestID != "" {
+				if seen, mismatch := s.checkRequestKey("mer", req.RequestID, fp); seen {
+					if mismatch {
+						return ErrIdempotencyConflict
+					}
+					return errDuplicateMerchantRequest
+				}
 			}
 			idx := -1
 			for i := range s.Buyback {
@@ -353,15 +412,23 @@ func rpcMerchantBuyback(io storageIO) nakamaRpcFunc {
 			} else {
 				s.Buyback[idx].Count -= count
 			}
-			s.appendMerchantRequest(req.RequestID)
+			if req.RequestID != "" {
+				s.recordRequestKey("mer", req.RequestID, fp)
+			}
 			s.appendEconomy(ReasonVendorBuyback, entry.DefID, count, -total, req.RequestID)
 			bought = DefBuyback{DefID: entry.DefID, Count: count, UnitPrice: entry.UnitPrice}
 			return nil
 		})
+		if errors.Is(err, ErrIdempotencyConflict) {
+			return "", mapProgressionErr(err)
+		}
 		if errors.Is(err, errDuplicateMerchantRequest) {
 			cur, found, pErr := peekCharacter(ctx, io, userID, req.CharacterID)
 			if pErr != nil || !found {
 				return "", mapProgressionErr(errCharacterNotFound)
+			}
+			if seen, mismatch := cur.checkRequestKey("mer", req.RequestID, fp); seen && mismatch {
+				return "", mapProgressionErr(ErrIdempotencyConflict)
 			}
 			return merchantResponse(cur, ReasonVendorBuyback, true, nil)
 		}

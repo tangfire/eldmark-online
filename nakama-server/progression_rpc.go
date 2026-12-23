@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"strconv"
 	"time"
 
 	"github.com/heroiclabs/nakama-common/runtime"
@@ -52,7 +54,7 @@ func mapProgressionErr(err error) error {
 	case errNoUserIdFound, ErrBadAmount, ErrIllegalItem, ErrCannotEquip, ErrClaimNotEarned, ErrBadRequest:
 		return runtime.NewError(err.Error(), 3) // INVALID_ARGUMENT
 	case ErrNoRoom, ErrLocked, ErrStaleItem, ErrInsufficientGold, ErrNotSellable,
-		ErrBoundItem, ErrMerchantItem, ErrBuybackNotFound:
+		ErrBoundItem, ErrMerchantItem, ErrBuybackNotFound, ErrIdempotencyConflict:
 		return runtime.NewError(err.Error(), 9) // FAILED_PRECONDITION (re-read the profile)
 	case ErrRealmConflict, ErrNameConflict, ErrRealmUnset, ErrNameUnset:
 		// FAILED_PRECONDITION: identity conflicts are explicit (M6-2A §1.3).
@@ -269,21 +271,35 @@ func rpcSettleCombat(io storageIO, ticketKey []byte) nakamaRpcFunc {
 			logger.Warn("settle_combat bad signature grant=%s", grant.GrantID)
 			return "", mapProgressionErr(ErrBadSignature)
 		}
+		fp := requestFingerprint("grant", grant.CharacterID, grant.UserID,
+			strconv.FormatInt(grant.XP, 10), strconv.FormatInt(grant.Gold, 10))
 		st, err := mutateCharacter(ctx, io, grant.UserID, grant.CharacterID, false,
 			func(s *CharacterState) error {
-				if !appendSettled(s, grant.GrantID) {
+				found, mismatch := s.checkRequestKey("grant", grant.GrantID, fp)
+				if mismatch {
+					return ErrIdempotencyConflict
+				}
+				if found {
 					return errSettleDuplicate
 				}
+				s.recordRequestKey("grant", grant.GrantID, fp)
 				if err := s.AddXP(grant.XP); err != nil {
 					return err
 				}
 				return s.AddGold(grant.Gold)
 			})
+		if errors.Is(err, ErrIdempotencyConflict) {
+			return "", mapProgressionErr(err)
+		}
 		if err == errSettleDuplicate {
-			// Idempotent replay: report the totals without writing.
-			cur, rErr := readCharacter(ctx, io, grant.UserID, grant.CharacterID, false)
+			// Idempotent replay: report the totals without writing (and
+			// without bumping Revision — peekCharacter is read-only).
+			cur, found, rErr := peekCharacter(ctx, io, grant.UserID, grant.CharacterID)
 			if rErr != nil {
 				return "", mapProgressionErr(rErr)
+			}
+			if !found {
+				return "", mapProgressionErr(errCharacterNotFound)
 			}
 			out, mErr := json.Marshal(map[string]any{
 				"applied": false, "duplicate": true,

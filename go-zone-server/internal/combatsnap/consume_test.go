@@ -95,7 +95,7 @@ func (f *fakeConsumeNakama) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		inner, _ := json.Marshal(map[string]any{
 			"applied": applied, "duplicate": dup, "event_id": req.EventID,
-			"item_def_id": req.ItemDefID, "remaining": 2,
+			"item_def_id": req.ItemDefID, "remaining": 2, "revision": 7,
 		})
 		env, _ := json.Marshal(map[string]string{"payload": string(inner)})
 		_, _ = w.Write(env)
@@ -138,7 +138,7 @@ func TestConsumerAcceptedDuplicateRetryAndRejection(t *testing.T) {
 	c.Request(req)
 	select {
 	case res := <-ch:
-		if !res.Accepted || res.Duplicate || res.Remaining != 2 || res.EventID != "consume:1" {
+		if !res.Accepted || res.Duplicate || res.Remaining != 2 || res.Revision != 7 || res.EventID != "consume:1" {
 			t.Fatalf("result = %+v", res)
 		}
 	case <-time.After(2 * time.Second):
@@ -154,7 +154,7 @@ func TestConsumerAcceptedDuplicateRetryAndRejection(t *testing.T) {
 		t.Fatalf("first = %+v", res)
 	}
 	c2.Request(ConsumeRequest{EventID: "consume:2", UserID: "u", CharacterID: "c", ItemDefID: "potion_health", Count: 1})
-	if res := <-ch2; !res.Accepted || !res.Duplicate {
+	if res := <-ch2; !res.Accepted || !res.Duplicate || res.Revision != 7 {
 		t.Fatalf("duplicate result = %+v", res)
 	}
 	// 3. Transient 500 then success: one retry, one accepted result.
@@ -209,6 +209,30 @@ func TestConsumerAcceptedDuplicateRetryAndRejection(t *testing.T) {
 	}
 	if _, accepted, _, _, _, failed, _ := c5.Stats(); accepted != 0 || failed < 1 {
 		t.Fatalf("bad key stats accepted=%d failed=%d", accepted, failed)
+	}
+	// 6. Server applied the consume but the first response was lost (500):
+	// the retry is a duplicate carrying the committed revision, delivered
+	// exactly once as accepted.
+	c6, fake6, ch6 := newConsumeTest(t, key, []int{500, -1}, time.Millisecond)
+	c6.Request(ConsumeRequest{EventID: "consume:6", UserID: "u", CharacterID: "c", ItemDefID: "potion_health", Count: 1})
+	select {
+	case res := <-ch6:
+		if !res.Accepted || !res.Duplicate || res.Remaining != 2 || res.Revision != 7 || res.EventID != "consume:6" {
+			t.Fatalf("lost-response duplicate result = %+v", res)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no result after lost response retry")
+	}
+	if fake6.callCount() != 2 {
+		t.Fatalf("lost-response retry calls = %d, want2", fake6.callCount())
+	}
+	if _, accepted, duplicate, _, _, _, retried := c6.Stats(); accepted != 1 || duplicate != 1 || retried != 1 {
+		t.Fatalf("lost-response stats accepted=%d duplicate=%d retried=%d", accepted, duplicate, retried)
+	}
+	select {
+	case extra := <-ch6:
+		t.Fatalf("lost-response delivered twice: %+v", extra)
+	default:
 	}
 	_ = atomic.Int64{}
 }

@@ -43,23 +43,57 @@ func (w *World) ConsumeCounters() (confirmed, rejected int) {
 	return w.consumeConfirmed, w.consumeRejected
 }
 
+// ConsumeStale counts confirmations for an event no longer pending (late
+// duplicate after the entity left, or an unknown event id).
+func (w *World) ConsumeStale() int { return w.consumeStale }
+
+// dropPendingConsumesFor forgets every pending consumable of a removed body.
+func (w *World) dropPendingConsumesFor(netID uint16) {
+	for id, p := range w.pendingConsumes {
+		if p != nil && p.netID == netID {
+			delete(w.pendingConsumes, id)
+		}
+	}
+	delete(w.consumePre, netID)
+}
+
+// pendingConsumeSlotsFor reports which consumable slots have an unresolved
+// confirmation for the entity: snapshots must not clobber their optimistic
+// local reservation until the confirmation resolves.
+func (w *World) pendingConsumeSlotsFor(netID uint16) [2]bool {
+	var slots [2]bool
+	for _, p := range w.pendingConsumes {
+		if p != nil && p.netID == netID && p.slot >= 0 && p.slot < 2 {
+			slots[p.slot] = true
+		}
+	}
+	return slots
+}
+
 // ConfirmConsume resolves a pending consumption from Nakama: accepted applies
 // the potion effect once (potion_regen status or stamina restore); rejected
 // restores the local charge and cooldown and applies nothing.
 func (w *World) ConfirmConsume(eventID string, accepted, duplicate bool, tick uint32) bool {
+	return w.ConfirmConsumeWithRevision(eventID, accepted, duplicate, 0, tick)
+}
+
+// ConfirmConsumeWithRevision is ConfirmConsume plus Nakama's committed state
+// Revision. The revision becomes a floor: snapshots fetched before the
+// consume (lower revision) can no longer overwrite its authoritative counts.
+func (w *World) ConfirmConsumeWithRevision(eventID string, accepted, duplicate bool, revision int64, tick uint32) bool {
 	p := w.pendingConsumes[eventID]
 	if p == nil {
+		w.consumeStale++
 		return false
 	}
 	delete(w.pendingConsumes, eventID)
 	e := w.entities[p.netID]
 	if e == nil {
-		if !accepted {
-			w.consumeRejected++
-		} else {
-			w.consumeConfirmed++
-		}
+		w.consumeStale++
 		return false
+	}
+	if accepted && revision > 0 && revision > e.consumeRevisionFloor {
+		e.consumeRevisionFloor = revision
 	}
 	if !accepted {
 		if e.Combat != nil {

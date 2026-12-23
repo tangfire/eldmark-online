@@ -57,6 +57,7 @@ type ConsumeResult struct {
 	Accepted  bool
 	Duplicate bool
 	Remaining int
+	Revision  int64
 	Error     string
 }
 
@@ -171,9 +172,10 @@ func (c *Consumer) deliver(r ConsumeRequest) {
 		status, payload, err := c.postRPC(ConsumeRPCID, body)
 		if err == nil && status == http.StatusOK {
 			var out struct {
-				Applied   bool `json:"applied"`
-				Duplicate bool `json:"duplicate"`
-				Remaining int  `json:"remaining"`
+				Applied   bool  `json:"applied"`
+				Duplicate bool  `json:"duplicate"`
+				Remaining int   `json:"remaining"`
+				Revision  int64 `json:"revision"`
 			}
 			if jsonErr := json.Unmarshal([]byte(payload), &out); jsonErr == nil &&
 				(out.Applied || out.Duplicate) {
@@ -183,7 +185,7 @@ func (c *Consumer) deliver(r ConsumeRequest) {
 				}
 				if c.OnResult != nil {
 					c.OnResult(ConsumeResult{EventID: r.EventID, Accepted: true,
-						Duplicate: out.Duplicate, Remaining: out.Remaining})
+						Duplicate: out.Duplicate, Remaining: out.Remaining, Revision: out.Revision})
 				}
 				return
 			}

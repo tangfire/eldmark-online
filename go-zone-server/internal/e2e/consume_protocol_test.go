@@ -162,7 +162,7 @@ func startConsumeZone(t *testing.T, fake *consumeFakeNakama, onSnapshot func()) 
 	consumer := combatsnap.NewConsumer(srv.URL, "defaultkey", testKey, nil)
 	consumer.RetryBase = 5 * time.Millisecond
 	consumer.OnResult = func(res combatsnap.ConsumeResult) {
-		adapter.QueueConsumeResult(res.EventID, res.Accepted, res.Duplicate)
+		adapter.QueueConsumeResultRevision(res.EventID, res.Accepted, res.Duplicate, res.Revision)
 	}
 	world.SetConsumeSink(func(ev game.ConsumeEvent) {
 		consumer.Request(combatsnap.ConsumeRequest{

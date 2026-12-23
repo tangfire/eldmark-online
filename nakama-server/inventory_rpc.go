@@ -57,6 +57,13 @@ type inventoryOpRequest struct {
 	ExpectedUID   int64  `json:"expected_uid"`
 }
 
+func inventoryOpFingerprint(req inventoryOpRequest) string {
+	return requestFingerprint("inv", strconv.Itoa(req.Op),
+		strconv.Itoa(req.FromContainer), strconv.Itoa(req.FromSlot),
+		strconv.Itoa(req.ToContainer), strconv.Itoa(req.ToSlot),
+		strconv.Itoa(req.Count), strconv.FormatInt(req.ExpectedUID, 10))
+}
+
 func inventoryDuplicateResponse(st *CharacterState, req inventoryOpRequest) (string, error) {
 	out, err := json.Marshal(map[string]any{
 		"ok": true, "duplicate": true, "op": req.Op,
@@ -85,19 +92,30 @@ func rpcInventoryOp(io storageIO) nakamaRpcFunc {
 		if req.CharacterID == "" || req.Op < InventoryOpMove || req.Op > InventoryOpDestroy {
 			return "", mapProgressionErr(ErrBadRequest)
 		}
-		// Idempotent duplicate fast path (no write / no revision bump).
+		fp := inventoryOpFingerprint(req)
+		// Idempotent duplicate fast path (no write / no revision bump); a
+		// reused request_id with different parameters is a conflict.
 		if req.RequestID != "" {
-			if cur, found, pErr := peekCharacter(ctx, io, userID, req.CharacterID); pErr == nil && found &&
-				listHas(cur.InventoryRequests, req.RequestID) {
-				return inventoryDuplicateResponse(cur, req)
+			if cur, found, pErr := peekCharacter(ctx, io, userID, req.CharacterID); pErr == nil && found {
+				if seen, mismatch := cur.checkRequestKey("inv", req.RequestID, fp); seen {
+					if mismatch {
+						return "", mapProgressionErr(ErrIdempotencyConflict)
+					}
+					return inventoryDuplicateResponse(cur, req)
+				}
 			}
 		}
 		var newUID int64
 		var destroyed int
 		st, err := mutateCharacter(ctx, io, userID, req.CharacterID, false, func(s *CharacterState) error {
 			normalizeInventorySlots(s)
-			if req.RequestID != "" && listHas(s.InventoryRequests, req.RequestID) {
-				return errDuplicateInventoryRequest
+			if req.RequestID != "" {
+				if seen, mismatch := s.checkRequestKey("inv", req.RequestID, fp); seen {
+					if mismatch {
+						return ErrIdempotencyConflict
+					}
+					return errDuplicateInventoryRequest
+				}
 			}
 			switch req.Op {
 			case InventoryOpMove:
@@ -123,14 +141,20 @@ func rpcInventoryOp(io storageIO) nakamaRpcFunc {
 				return ErrBadRequest
 			}
 			if req.RequestID != "" {
-				s.InventoryRequestSeen(req.RequestID)
+				s.recordRequestKey("inv", req.RequestID, fp)
 			}
 			return nil
 		})
+		if errors.Is(err, ErrIdempotencyConflict) {
+			return "", mapProgressionErr(err)
+		}
 		if errors.Is(err, errDuplicateInventoryRequest) {
 			cur, found, pErr := peekCharacter(ctx, io, userID, req.CharacterID)
 			if pErr != nil || !found {
 				return "", mapProgressionErr(errCharacterNotFound)
+			}
+			if seen, mismatch := cur.checkRequestKey("inv", req.RequestID, fp); seen && mismatch {
+				return "", mapProgressionErr(ErrIdempotencyConflict)
 			}
 			return inventoryDuplicateResponse(cur, req)
 		}
@@ -227,6 +251,10 @@ func VerifyConsumeItem(r ConsumeItemRequest, key []byte) bool {
 	return hmac.Equal([]byte(SignConsumeItem(r, key)), []byte(r.Sig))
 }
 
+func consumeItemFingerprint(req ConsumeItemRequest) string {
+	return requestFingerprint("consume", req.UserID, req.CharacterID, req.ItemDefID, strconv.Itoa(req.Count))
+}
+
 func rpcZoneConsumeItem(io storageIO, ticketKey []byte) nakamaRpcFunc {
 	return func(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runtime.NakamaModule, payload string) (string, error) {
 		req := ConsumeItemRequest{}
@@ -250,25 +278,39 @@ func rpcZoneConsumeItem(io storageIO, ticketKey []byte) nakamaRpcFunc {
 		if !ok || def.Category != ItemCategoryConsumable {
 			return "", mapProgressionErr(ErrIllegalItem)
 		}
-		if cur, found, pErr := peekCharacter(ctx, io, req.UserID, req.CharacterID); pErr == nil && found &&
-			listHas(cur.ConsumedEvents, req.EventID) {
-			return consumeResponse(cur, req, false, true)
+		fp := consumeItemFingerprint(req)
+		if cur, found, pErr := peekCharacter(ctx, io, req.UserID, req.CharacterID); pErr == nil && found {
+			if seen, mismatch := cur.checkRequestKey("consume", req.EventID, fp); seen {
+				if mismatch {
+					return "", mapProgressionErr(ErrIdempotencyConflict)
+				}
+				return consumeResponse(cur, req, false, true)
+			}
 		}
 		st, err := mutateCharacter(ctx, io, req.UserID, req.CharacterID, false, func(s *CharacterState) error {
 			normalizeInventorySlots(s)
-			if listHas(s.ConsumedEvents, req.EventID) {
+			if seen, mismatch := s.checkRequestKey("consume", req.EventID, fp); seen {
+				if mismatch {
+					return ErrIdempotencyConflict
+				}
 				return errConsumeDuplicate
 			}
 			if _, err := s.RemoveItems(req.ItemDefID, 1, 0); err != nil {
 				return err
 			}
-			s.ConsumedEventSeen(req.EventID)
+			s.recordRequestKey("consume", req.EventID, fp)
 			return nil
 		})
+		if errors.Is(err, ErrIdempotencyConflict) {
+			return "", mapProgressionErr(err)
+		}
 		if errors.Is(err, errConsumeDuplicate) {
 			cur, found, pErr := peekCharacter(ctx, io, req.UserID, req.CharacterID)
 			if pErr != nil || !found {
 				return "", mapProgressionErr(errCharacterNotFound)
+			}
+			if seen, mismatch := cur.checkRequestKey("consume", req.EventID, fp); seen && mismatch {
+				return "", mapProgressionErr(ErrIdempotencyConflict)
 			}
 			return consumeResponse(cur, req, false, true)
 		}

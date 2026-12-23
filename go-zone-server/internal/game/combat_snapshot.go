@@ -36,6 +36,9 @@ func (w *World) ApplyCombatSnapshot(netID uint16, snap CombatSnapshot) bool {
 	if snap.Version < e.Stats.Version {
 		return false
 	}
+	if snap.Version < e.consumeRevisionFloor {
+		return false
+	}
 	if snap.Version == e.Stats.Version && e.Stats.Version > 0 {
 		return false
 	}
@@ -45,7 +48,15 @@ func (w *World) ApplyCombatSnapshot(netID uint16, snap CombatSnapshot) bool {
 		e.Stats.Level = 1
 	}
 	if e.Combat != nil {
+		pending := w.pendingConsumeSlotsFor(netID)
 		set := func(slot, n int) {
+			if pending[slot] {
+				// Keep the local reservation while Nakama's confirmation is
+				// unresolved: the snapshot may predate the consume or be the
+				// post-consume refresh; the next authoritative snapshot after
+				// confirmation reconciles it.
+				return
+			}
 			if n < 0 {
 				n = 0
 			}

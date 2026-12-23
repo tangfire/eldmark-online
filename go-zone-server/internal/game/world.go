@@ -127,6 +127,10 @@ type Entity struct {
 	// Stats is the authoritative combat snapshot (M6-4 §D/E): armor by class,
 	// per-type resistances (permille), outgoing damage scale and level.
 	Stats CombatStats
+	// consumeRevisionFloor is the Nakama Revision of the latest accepted
+	// consumable confirmation (M7-01 §C): an older snapshot fetched before
+	// the consume must not roll the consumable counts back.
+	consumeRevisionFloor int64
 	// Effects are the active server status effects (M6-4 §G), sorted by
 	// status id, at most CombatMaxEffectsPerEntity.
 	Effects []ActiveEffect
@@ -280,6 +284,7 @@ type World struct {
 	consumePre       map[uint16]consumePreState
 	consumeConfirmed int
 	consumeRejected  int
+	consumeStale     int
 
 	// FortressPersistence saves the fortress state after step 4b when set
 	// (M6-4 §L; nil = no persistence).
@@ -585,6 +590,10 @@ func (w *World) RemoveEntity(netID uint16, reason uint8) {
 	delete(w.history, netID)
 	delete(w.contributions, netID) // the life's ledger dies with the body
 	w.removeExtraRef(netID)
+	// A leaver/zone-switch body cannot receive a late consumable effect:
+	// drop its pending confirmations (the next zone's snapshot reconciles
+	// the authoritative item count).
+	w.dropPendingConsumesFor(netID)
 	// A removed body neither holds attack tokens nor keeps claims against
 	// it (a leaver/retired NPC must not leave stale entries in the table).
 	w.releaseNpcTokens(netID)

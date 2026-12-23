@@ -68,6 +68,7 @@ type consumeConfirmation struct {
 	eventID   string
 	accepted  bool
 	duplicate bool
+	revision  int64
 }
 
 // CombatSnapshotTarget is one online player the fetcher may refresh.
@@ -122,9 +123,15 @@ func (a *Adapter) applyPendingCombatSnapshots() {
 // QueueConsumeResult enqueues a Nakama consumption answer for the next Step;
 // safe to call from the consumer worker, never blocks.
 func (a *Adapter) QueueConsumeResult(eventID string, accepted, duplicate bool) {
+	a.QueueConsumeResultRevision(eventID, accepted, duplicate, 0)
+}
+
+// QueueConsumeResultRevision also carries Nakama's committed Revision so an
+// older in-flight snapshot cannot roll back the consumed counts.
+func (a *Adapter) QueueConsumeResultRevision(eventID string, accepted, duplicate bool, revision int64) {
 	a.consumeMu.Lock()
 	if len(a.consumeQueue) < maxPendingSnapshots {
-		a.consumeQueue = append(a.consumeQueue, consumeConfirmation{eventID, accepted, duplicate})
+		a.consumeQueue = append(a.consumeQueue, consumeConfirmation{eventID, accepted, duplicate, revision})
 	}
 	a.consumeMu.Unlock()
 }
@@ -139,7 +146,7 @@ func (a *Adapter) applyPendingConsumeResults(tick uint32) {
 	a.consumeQueue = nil
 	a.consumeMu.Unlock()
 	for _, c := range q {
-		a.world.ConfirmConsume(c.eventID, c.accepted, c.duplicate, tick)
+		a.world.ConfirmConsumeWithRevision(c.eventID, c.accepted, c.duplicate, c.revision, tick)
 	}
 }
 

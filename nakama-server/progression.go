@@ -190,13 +190,17 @@ type CharacterState struct {
 	Revision int64 `json:"revision,omitempty"`
 	// InventoryRequests/ConsumedEvents are bounded idempotency key lists for
 	// client inventory operations and signed zone consumptions (M6-4 §I).
-	InventoryRequests []string       `json:"inventory_requests,omitempty"`
-	ConsumedEvents    []string       `json:"consumed_events,omitempty"`
-	MerchantRequests  []string       `json:"merchant_requests,omitempty"`
-	Buyback           []BuybackEntry `json:"buyback,omitempty"`
-	BuybackSeq        int64          `json:"buyback_seq,omitempty"`
-	EconomyLog        []EconomyEntry `json:"economy_log,omitempty"`
-	UpdatedAt         int64          `json:"updated_at"`
+	InventoryRequests []string `json:"inventory_requests,omitempty"`
+	ConsumedEvents    []string `json:"consumed_events,omitempty"`
+	MerchantRequests  []string `json:"merchant_requests,omitempty"`
+	// RequestFingerprints maps "<scope>:<id>" to the canonical request
+	// parameters (M7-01 §C): a reused id with different parameters is
+	// rejected instead of returning a duplicate success.
+	RequestFingerprints map[string]string `json:"request_fingerprints,omitempty"`
+	Buyback             []BuybackEntry    `json:"buyback,omitempty"`
+	BuybackSeq          int64             `json:"buyback_seq,omitempty"`
+	EconomyLog          []EconomyEntry    `json:"economy_log,omitempty"`
+	UpdatedAt           int64             `json:"updated_at"`
 }
 
 // BuybackEntry is one sold stack remembered by the merchant (M6-4 §J): the
@@ -232,20 +236,21 @@ var (
 	ErrBadSignature    = errors.New("bad settle signature")
 	// Identity errors (M6-2A): explicit, never a silent overwrite of a
 	// persisted identity.
-	ErrNoRoom           = errors.New("no room in the bag")
-	ErrLocked           = errors.New("item cannot be removed")
-	ErrStaleItem        = errors.New("item stack is stale")
-	ErrBadRequest       = errors.New("invalid inventory request")
-	ErrInsufficientGold = errors.New("insufficient gold")
-	ErrNotSellable      = errors.New("item cannot be sold")
-	ErrBoundItem        = errors.New("bound item cannot be sold")
-	ErrMerchantItem     = errors.New("item is not sold by this merchant")
-	ErrBuybackNotFound  = errors.New("buyback entry not found")
-	ErrRealmInvalid     = errors.New("realm is not open for this world")
-	ErrRealmUnset       = errors.New("realm was never chosen for this character")
-	ErrRealmConflict    = errors.New("character realm differs from the request")
-	ErrNameConflict     = errors.New("character name differs from the request")
-	ErrNameUnset        = errors.New("character name was never chosen for this character")
+	ErrNoRoom              = errors.New("no room in the bag")
+	ErrLocked              = errors.New("item cannot be removed")
+	ErrStaleItem           = errors.New("item stack is stale")
+	ErrBadRequest          = errors.New("invalid inventory request")
+	ErrInsufficientGold    = errors.New("insufficient gold")
+	ErrNotSellable         = errors.New("item cannot be sold")
+	ErrBoundItem           = errors.New("bound item cannot be sold")
+	ErrMerchantItem        = errors.New("item is not sold by this merchant")
+	ErrBuybackNotFound     = errors.New("buyback entry not found")
+	ErrIdempotencyConflict = errors.New("request id reused with different parameters")
+	ErrRealmInvalid        = errors.New("realm is not open for this world")
+	ErrRealmUnset          = errors.New("realm was never chosen for this character")
+	ErrRealmConflict       = errors.New("character realm differs from the request")
+	ErrNameConflict        = errors.New("character name differs from the request")
+	ErrNameUnset           = errors.New("character name was never chosen for this character")
 )
 
 // NewCharacterState builds the default profile for a first read (creation
