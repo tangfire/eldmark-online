@@ -99,7 +99,16 @@ cd ../godot-client
 
 # 4) 最新版本负载矩阵（8/16/32/56/64 客户端 + arena/npc/fortress + 故障/弱网）
 bash scripts/m7_perf_matrix.sh
+
+# 5) 干净环境自检 / 黄金向量总门禁 / 性能基线对比 / CI
+bash scripts/m7_preflight.sh
+bash scripts/m7_golden_check.sh
+python scripts/m7_perf_compare.py --base <baseline-dir> --current <current-dir>
+# GitHub Actions: .github/workflows/ci.yml (ubuntu-latest + windows-latest:
+# preflight, golden, demo, zone/nakama vet+build+full tests, Linux plugin build+perf)
 ```
+
+跨平台/自动化补充：`scripts/m7_golden_check.sh` 跨两模块运行 26 项黄金/向量测试；`scripts/m7_perf_compare.py` 输出各报告高分辨率 p99/max/超预算/快照 Hz 并可选回归阈值；`TestOldSaveCompatibilityM7`、`TestFortressFileBackupRestoreDrill`、`TestFortressAsyncLongLifecycleRotations` 覆盖旧档、临时存储备份恢复与多轮异步换防。
 
 Linux/WSL：`go test -race` 在独立副本运行（见证据目录 `race-wsl.sh`）；Nakama 插件构建使用 `CGO_ENABLED=1 go build --trimpath --mod=vendor --buildmode=plugin -o backend.so`。
 

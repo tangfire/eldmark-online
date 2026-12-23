@@ -1,0 +1,73 @@
+name: Eldmark M7 CI
+
+# Cross-platform gate for the Eldmark Go Zone + Nakama runtime. The real
+# Nakama/PostgreSQL container and graphical Godot acceptance are intentionally
+# NOT run here (they require Docker/Godot/display); the offline demo, golden
+# vectors, Go tests and the Nakama plugin build are deterministic.
+on:
+  push:
+    branches: [m7/integration-delivery, m6/player-combat]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eldmark-m7-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    name: Go (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23.2"
+          cache-dependency-path: |
+            go-zone-server/go.sum
+            nakama-server/go.sum
+
+      - name: Clean-environment preflight
+        run: bash scripts/m7_preflight.sh
+
+      - name: Deterministic golden vectors
+        run: bash scripts/m7_golden_check.sh
+
+      - name: No-Docker demo (verifies required tests really ran)
+        run: bash scripts/m6_4_demo.sh
+
+      - name: Zone vet/build/full tests
+        run: |
+          cd go-zone-server
+          go vet ./...
+          go build ./...
+          go test -count=1 -timeout 600s ./...
+
+      - name: Nakama vet/full tests
+        run: |
+          cd nakama-server
+          go vet ./...
+          go test -count=1 -timeout 300s .
+
+      - name: Nakama plugin build (Linux, CGO)
+        if: runner.os == 'Linux'
+        run: |
+          cd nakama-server
+          CGO_ENABLED=1 go build --trimpath --mod=vendor --buildmode=plugin -o backend.so
+          ls -lh backend.so
+
+      - name: Performance matrix (Linux, bounded 5s windows)
+        if: runner.os == 'Linux'
+        run: bash scripts/m7_perf_matrix.sh

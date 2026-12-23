@@ -55,7 +55,7 @@ run_stage() {
 
 run_stage "1/4 Nakama production handlers (IN-MEMORY OCC store)" \
   nakama-server "$TMP_DIR/nakama.log" 180s \
-  'TestStarterKit|TestInventory|TestZoneConsume|TestMerchant|TestChainK|TestConsistency|TestFortressState|TestDailyPeriod|TestQuestPrerequisite|TestQuestDaily|TestCombatSnapshot' \
+  'TestStarterKit|TestInventory|TestZoneConsume|TestMerchant|TestChainK|TestConsistency|TestFortressState|TestOldSaveCompatibility|TestDailyPeriod|TestQuestPrerequisite|TestQuestDaily|TestCombatSnapshot' \
   . \
   TestStarterKitAndItemDefinitions \
   TestInventoryMoveMergeSplitDestroyEquipUnequip \
@@ -76,7 +76,8 @@ run_stage "1/4 Nakama production handlers (IN-MEMORY OCC store)" \
   TestConsistencyMultiCharacterAndSameNameIsolation \
   TestConsistencyConcurrentPurchasesAndIdempotency \
   TestFortressStateGoldenVector \
-  TestFortressStateHandlersLoadGetPutVersionConflictAndRestart
+  TestFortressStateHandlersLoadGetPutVersionConflictAndRestart \
+  TestOldSaveCompatibilityM7
 
 run_stage "2/4 Go Zone real UDP protocol + real cmd/go-zone process" \
   go-zone-server "$TMP_DIR/e2e.log" 240s \
@@ -93,7 +94,7 @@ run_stage "2/4 Go Zone real UDP protocol + real cmd/go-zone process" \
 
 run_stage "3/4 Go Zone rules/status/fortress persistence/replay/perf" \
   go-zone-server "$TMP_DIR/game.log" 240s \
-  'TestDodge|TestPlayerCombat|TestDamageFormula|TestStatus|TestBowSlowing|TestShieldBash|TestBowVolley|TestBowEvasive|TestShieldRush|TestShieldWall|TestPotionHealth|TestConsumeSnapshot|TestConsumeDisconnect|TestFortressUnix|TestFortressRecord|TestFortressRestore|TestFortressPersistence|TestFortressConcurrent|TestFortressAsync|TestWeakNetSeededReplay|TestLongLifecycleBowStatus|TestCombatPerfScenarios' \
+  'TestDodge|TestPlayerCombat|TestDamageFormula|TestStatus|TestBowSlowing|TestShieldBash|TestBowVolley|TestBowEvasive|TestShieldRush|TestShieldWall|TestPotionHealth|TestConsumeSnapshot|TestConsumeDisconnect|TestFortressUnix|TestFortressRecord|TestFortressRestore|TestFortressPersistence|TestFortressConcurrent|TestFortressAsync|TestFortressFileBackupRestoreDrill|TestWeakNetSeededReplay|TestLongLifecycleBowStatus|TestCombatPerfScenarios' \
   ./internal/game \
   TestDodgeGoldenTimingDirectionAndStamina \
   TestDodgeStaminaExhaustionAndCancelIntoAttack \
@@ -131,6 +132,7 @@ run_stage "3/4 Go Zone rules/status/fortress persistence/replay/perf" \
   TestFortressAsyncAmbiguousCommitRecoversWithoutOverwrite \
   TestFortressAsyncQueueBackpressureAndMultiFortress \
   TestFortressAsyncShutdownFlushAndTimeout \
+  TestFortressFileBackupRestoreDrill \
   TestWeakNetSeededReplayFirstDivergence \
   TestLongLifecycleBowStatusProjectileBounds \
   TestCombatPerfScenarios
