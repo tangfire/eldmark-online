@@ -301,7 +301,18 @@ func joinRealTicket(t *testing.T, fx *zoneFixture, ticket, name string) *bot {
 		t.Fatal(err)
 	}
 	if _, err := b.waitWelcome(3 * time.Second); err != nil {
-		t.Fatalf("welcome: %v", err)
+		ticketZone := ""
+		if parts := strings.Split(ticket, "."); len(parts) == 2 {
+			if raw, derr := base64.RawURLEncoding.DecodeString(parts[0]); derr == nil {
+				var c struct {
+					Zone string `json:"zone"`
+				}
+				if json.Unmarshal(raw, &c) == nil {
+					ticketZone = c.Zone
+				}
+			}
+		}
+		t.Fatalf("welcome: %v (ticket zone=%q)", err, ticketZone)
 	}
 	if err := b.ready(); err != nil {
 		t.Fatal(err)
@@ -355,6 +366,7 @@ func TestProgressionSettle(t *testing.T) {
 	joined := mustRPC(t, nakamaHTTP, token, "join_zone", map[string]any{
 		"character_id": progCharID(), "character_name": progCharName,
 	})
+	t.Logf("join_zone response zone_id=%v host=%v port=%v", joined["zone_id"], joined["host"], joined["port"])
 	ticket := joined["ticket"].(string)
 	if ticket == "" {
 		t.Fatal("join_zone returned no ticket")
