@@ -3,7 +3,6 @@ godot-client/.godot/
 godot-client/build/
 godot-client/.import/
 godot-client/export.cfg
-godot-client/export_presets.cfg
 
 # Go build/test artifacts
 **/bin/
