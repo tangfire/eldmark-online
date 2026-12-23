@@ -388,3 +388,54 @@ func chainJSON(t *testing.T, v any) string {
 	}
 	return string(raw)
 }
+
+// TestJoinZoneAllLostReturnsUnavailable: once the only registered zone has
+// missed 3 heartbeats the registry reports it lost; join_zone without an
+// explicit zone_id must return UNAVAILABLE (code 14) instead of falling
+// through with the zero zoneRecord and signing a ticket with zone="" (which
+// every real Zone rejects as wrong zone). A fresh heartbeat restores service.
+func TestJoinZoneAllLostReturnsUnavailable(t *testing.T) {
+	key := []byte("lost-zone-key")
+	store := newFakeStore()
+	cfg := zoneConfig{
+		ZoneID: "vado_gris", Host: "127.0.0.1", Port: 24700,
+		TicketKey: key, TTL: 30 * time.Second, Protocol: 2, SimVer: 1,
+	}
+	now := time.Unix(1_700_000_000, 0)
+	reg := newZoneRegistry(6 * time.Second)
+	reg.now = func() time.Time { return now }
+	reg.Upsert(zoneRecord{ZoneID: "vado_gris", Host: "127.0.0.1", Port: 24700,
+		Protocol: 2, MaxPlayers: 32, State: "live"})
+	fn := rpcJoinZone(cfg, reg, store)
+	ctx := invCtx("u-lost-zone")
+	join := func(extra map[string]any) (map[string]any, error) {
+		payload := map[string]any{"character_id": "char-lost", "character_name": "LostHero", "realm": 1}
+		for k, v := range extra {
+			payload[k] = v
+		}
+		return callRPC(t, fn, ctx, payload)
+	}
+	first, err := join(nil)
+	if err != nil {
+		t.Fatalf("live join: %v", err)
+	}
+	if claims := ticketClaimsOf(t, first["ticket"].(string)); claims["zone"] != "vado_gris" {
+		t.Fatalf("live ticket zone = %v", claims["zone"])
+	}
+	now = now.Add(7 * time.Second) // past 3 missed 2 s heartbeats
+	if _, err := join(nil); rpcCode(err) != 14 {
+		t.Fatalf("all-lost implicit join: code=%d err=%v, want 14", rpcCode(err), err)
+	}
+	if _, err := join(map[string]any{"zone_id": "vado_gris"}); rpcCode(err) != 14 {
+		t.Fatalf("all-lost explicit join: code=%d err=%v, want 14", rpcCode(err), err)
+	}
+	reg.Upsert(zoneRecord{ZoneID: "vado_gris", Host: "127.0.0.1", Port: 24700,
+		Protocol: 2, MaxPlayers: 32, State: "live"})
+	again, err := join(nil)
+	if err != nil {
+		t.Fatalf("re-registered join: %v", err)
+	}
+	if claims := ticketClaimsOf(t, again["ticket"].(string)); claims["zone"] != "vado_gris" {
+		t.Fatalf("re-registered ticket zone = %v", claims["zone"])
+	}
+}

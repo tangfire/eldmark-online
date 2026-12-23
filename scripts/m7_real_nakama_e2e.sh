@@ -201,7 +201,7 @@ start_player_zone() {
     -zone vado_gris -dummy=false -max-players 16 \
     -npc -npc-respawn 8s -npc-passive \
     -nakama-addr "127.0.0.1:$HTTP" -nakama-server-key "${NAKAMA_SERVER_KEY:-defaultkey}" \
-    -heartbeat 0s ) > "$OUT/zone-player.log" 2>&1 &
+    -heartbeat 2s ) > "$OUT/zone-player.log" 2>&1 &
   ZPID=$!
   for _ in $(seq 1 150); do
     if curl -fsS --max-time 1 "http://127.0.0.1:$MPORT/metrics" > "$OUT/metrics-player-zone.txt" 2>/dev/null \
@@ -261,7 +261,9 @@ fi
 note "$(grep -E 'REAL_ZONE_PHASE1_OK|real zone: two hero|kill #[0-9]|real_zone_m7_03_test.go' "$OUT/real-zone-phase1.log" | sed 's/^.*real_zone_m7_03_test.go:[0-9]*: //' | tr '\n' ' ')"
 curl -fsS --max-time 2 "http://127.0.0.1:$MPORT/metrics" > "$OUT/metrics-player-zone.txt" 2>/dev/null || true
 note "OK   player zone metrics: $(grep -E '^(tickfire_zone_sessions|game_attacks_started|game_hits_resolved|game_deaths|tickfire_zone_inputs_rejected) ' "$OUT/metrics-player-zone.txt" | tr '\n' ' ')"
-stop_zone
+# Keep the player zone (with its 2 s heartbeat) alive through L2/L3: L3's
+# join_zone must allocate the live vado_gris registry record; a stale/lost
+# registry now correctly returns UNAVAILABLE instead of an empty-zone ticket.
 
 # ---------------------------------------------------------------- L2 player
 note "== L2 player: real RPCs over HTTP against real PostgreSQL =="
@@ -290,6 +292,7 @@ if ! ( cd "$ROOT/go-zone-server" && \
   finish FAIL "progression-settle" 1 "real Nakama progression settle test failed (see run.log)"
 fi
 note "$(grep -E '^(--- PASS|    progression_test)' "$OUT/progression-settle.log" | tr '\n' ' ' || true)"
+stop_zone
 
 # ---------------------------------------------------------------- restart
 note "== PostgreSQL + Nakama restart on the SAME project volume =="

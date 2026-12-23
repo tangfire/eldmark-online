@@ -164,22 +164,21 @@ func rpcJoinZone(cfg zoneConfig, reg *zoneRegistry, io storageIO) nakamaRpcFunc 
 			return "", errZoneBadArgRPC
 		}
 
-		// Allocation: the registry wins when it knows usable zones; an empty
-		// request falls back to the static single-zone configuration whenever
-		// the registry cannot serve it (empty or all-lost) so single-zone
-		// scripts keep working. An explicit zone_id is strict: unknown/full/
-		// unavailable are hard errors (the switch must see a clear result).
+		// Allocation: the registry wins when it knows usable zones. An empty
+		// registry falls back to the static single-zone configuration so
+		// single-zone scripts keep working. A non-empty registry with no
+		// usable zone (all lost/full) must return UNAVAILABLE instead of
+		// signing an empty-zone ticket. An explicit zone_id is strict:
+		// unknown/full/unavailable are hard errors.
 		zoneID, host, port, protocol := cfg.ZoneID, cfg.Host, cfg.Port, cfg.Protocol
 		rec, found, allocErr := reg.Allocate(req.ZoneID)
-		if req.ZoneID != "" {
-			if allocErr != nil {
-				logger.Debug("join_zone allocation refused zone=%s err=%v", req.ZoneID, allocErr)
-				return "", mapZoneErr(allocErr)
-			}
-			if !found && req.ZoneID != cfg.ZoneID {
-				// Registry empty: only the statically configured zone can be honoured.
-				return "", errZoneUnknownRPC
-			}
+		if allocErr != nil {
+			logger.Debug("join_zone allocation refused zone=%s err=%v", req.ZoneID, allocErr)
+			return "", mapZoneErr(allocErr)
+		}
+		if req.ZoneID != "" && !found && req.ZoneID != cfg.ZoneID {
+			// Registry empty: only the statically configured zone can be honoured.
+			return "", errZoneUnknownRPC
 		}
 		if found {
 			zoneID, host, port, protocol = rec.ZoneID, rec.Host, rec.Port, rec.Protocol
