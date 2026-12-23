@@ -112,6 +112,18 @@ func InitModule(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runti
 	if err := initializer.RegisterRpc(rpcIdZoneConsume, rpcZoneConsumeItem(progIO, zoneCfg.TicketKey)); err != nil {
 		return err
 	}
+	// M7-01 §E: versioned Nakama Storage backend for the Go Zone fortress
+	// persistence (system-owned collection eldmark_fortress, OCC version).
+	fortressIO := &nkFortressStorage{nk: nk}
+	if err := initializer.RegisterRpc(rpcIdFortressStateLoad, rpcFortressStateLoad(fortressIO, zoneCfg.TicketKey)); err != nil {
+		return err
+	}
+	if err := initializer.RegisterRpc(rpcIdFortressStateGet, rpcFortressStateGet(fortressIO, zoneCfg.TicketKey)); err != nil {
+		return err
+	}
+	if err := initializer.RegisterRpc(rpcIdFortressStatePut, rpcFortressStatePut(fortressIO, zoneCfg.TicketKey)); err != nil {
+		return err
+	}
 	// M6-4 §J: authoritative merchant buy/sell/buyback (ingame gold only).
 	if err := initializer.RegisterRpc(rpcIdMerchantBuy, rpcMerchantBuy(progIO)); err != nil {
 		return err

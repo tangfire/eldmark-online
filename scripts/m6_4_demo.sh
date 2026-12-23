@@ -53,9 +53,9 @@ run_stage() {
   echo "  ($title: ${#required[@]} required tests executed and passed)"
 }
 
-run_stage "1/3 Nakama production handlers (IN-MEMORY OCC store)" \
+run_stage "1/4 Nakama production handlers (IN-MEMORY OCC store)" \
   nakama-server "$TMP_DIR/nakama.log" 180s \
-  'TestStarterKit|TestInventory|TestZoneConsume|TestMerchant|TestChainK|TestConsistency|TestDailyPeriod|TestQuestPrerequisite|TestQuestDaily|TestCombatSnapshot' \
+  'TestStarterKit|TestInventory|TestZoneConsume|TestMerchant|TestChainK|TestConsistency|TestFortressState|TestDailyPeriod|TestQuestPrerequisite|TestQuestDaily|TestCombatSnapshot' \
   . \
   TestStarterKitAndItemDefinitions \
   TestInventoryMoveMergeSplitDestroyEquipUnequip \
@@ -74,11 +74,13 @@ run_stage "1/3 Nakama production handlers (IN-MEMORY OCC store)" \
   TestConsistencyIdempotencyParameterMismatchRejected \
   TestConsistencyLostResponseRestartAndQuestDuplicate \
   TestConsistencyMultiCharacterAndSameNameIsolation \
-  TestConsistencyConcurrentPurchasesAndIdempotency
+  TestConsistencyConcurrentPurchasesAndIdempotency \
+  TestFortressStateGoldenVector \
+  TestFortressStateHandlersLoadGetPutVersionConflictAndRestart
 
-run_stage "2/3 Go Zone real UDP protocol + real cmd/go-zone process" \
+run_stage "2/4 Go Zone real UDP protocol + real cmd/go-zone process" \
   go-zone-server "$TMP_DIR/e2e.log" 240s \
-  'TestZoneProcessBowDemo|TestPartyBossProtocol|TestConsumeConfirmationProtocol|TestShieldBashProtocol|TestBowQuickAndChargedArrowProtocol|TestPlayerDodgeProtocol|TestCombatSnapshotProtocol' \
+  'TestZoneProcessBowDemo|TestPartyBossProtocol|TestConsumeConfirmationProtocol|TestShieldBashProtocol|TestBowQuickAndChargedArrowProtocol|TestPlayerDodgeProtocol|TestCombatSnapshotProtocol|TestZoneProcessFortressNakamaStorageWriteAndRestart' \
   ./internal/e2e \
   TestZoneProcessBowDemo \
   TestPartyBossProtocolSwordBowReconnectSecondLifeAndDefaultControl \
@@ -86,9 +88,10 @@ run_stage "2/3 Go Zone real UDP protocol + real cmd/go-zone process" \
   TestShieldBashProtocol \
   TestBowQuickAndChargedArrowProtocol \
   TestPlayerDodgeProtocol \
-  TestCombatSnapshotProtocolJoinRefreshAndIsolation
+  TestCombatSnapshotProtocolJoinRefreshAndIsolation \
+  TestZoneProcessFortressNakamaStorageWriteAndRestart
 
-run_stage "3/3 Go Zone rules/status/fortress persistence/replay/perf" \
+run_stage "3/4 Go Zone rules/status/fortress persistence/replay/perf" \
   go-zone-server "$TMP_DIR/game.log" 240s \
   'TestDodge|TestPlayerCombat|TestDamageFormula|TestStatus|TestBowSlowing|TestShieldBash|TestBowVolley|TestBowEvasive|TestShieldRush|TestShieldWall|TestPotionHealth|TestConsumeSnapshot|TestConsumeDisconnect|TestFortressUnix|TestFortressRecord|TestFortressRestore|TestFortressPersistence|TestFortressConcurrent|TestFortressAsync|TestWeakNetSeededReplay|TestLongLifecycleBowStatus|TestCombatPerfScenarios' \
   ./internal/game \
@@ -131,5 +134,13 @@ run_stage "3/3 Go Zone rules/status/fortress persistence/replay/perf" \
   TestWeakNetSeededReplayFirstDivergence \
   TestLongLifecycleBowStatusProjectileBounds \
   TestCombatPerfScenarios
+
+run_stage "4/4 Go Zone fortress Nakama store client (HTTP contract fake)" \
+  go-zone-server "$TMP_DIR/fortressstore.log" 120s \
+  'TestFortressStore|TestNakamaStore' \
+  ./internal/fortressstore \
+  TestFortressStoreGoldenVector \
+  TestNakamaStoreContractConflictRestartAndErrors \
+  TestNakamaStoreWithFortressPersistenceAsyncAndRestart
 
 echo "M6_4_DEMO_OK"

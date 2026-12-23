@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "key": "fortress-golden-key",
+  "zone_id": "vado_gris_a",
+  "fortress_id": "vado_gris_fort",
+  "ts": 1700000000,
+  "expected_version": 1,
+  "record": {
+    "schema": 1,
+    "owner": 2,
+    "phase": "consolidating",
+    "phase_ends_at_unix": 1700000010,
+    "captain_alive": false,
+    "captain_respawn_at_unix": null,
+    "gate_health": 2600,
+    "capture_realm": 0,
+    "capture_progress": 0,
+    "last_reset_at_unix": 1700000000
+  },
+  "record_hash": "cbfdb79a0f9e75656cdd6df62d0a2b6cf6627c3759b07bf7f92fb56e84d298a6",
+  "load_sig": "TIHCA3LMGp73Bhoyi4KB8iXR0xy1A6YptLiB7Zf3g_E",
+  "get_sig": "_za2deXZsBvqSRX0NEFsIKG0YdwAuRu7h8WOHx0forg",
+  "put_sig": "1pPqrhy3bbViMaAxjLFyPm2EQiT5MJN3LcL9vc09RWo",
+  "record_json": "{\"schema\":1,\"owner\":2,\"phase\":\"consolidating\",\"phase_ends_at_unix\":1700000010,\"captain_alive\":false,\"captain_respawn_at_unix\":null,\"gate_health\":2600,\"capture_realm\":0,\"capture_progress\":0,\"last_reset_at_unix\":1700000000}"
+}

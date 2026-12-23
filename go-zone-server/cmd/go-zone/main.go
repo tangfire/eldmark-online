@@ -23,6 +23,7 @@ import (
 	"github.com/tangfire/eldmark-online/go-zone-server/internal/auth"
 	"github.com/tangfire/eldmark-online/go-zone-server/internal/combatsnap"
 	"github.com/tangfire/eldmark-online/go-zone-server/internal/control"
+	"github.com/tangfire/eldmark-online/go-zone-server/internal/fortressstore"
 	"github.com/tangfire/eldmark-online/go-zone-server/internal/game"
 	"github.com/tangfire/eldmark-online/go-zone-server/internal/reward"
 	"github.com/tangfire/tickfire/testkit/netsim"
@@ -70,6 +71,8 @@ func main() {
 			"fortress defenders neither perceive nor attack and carry 100 HP (graphical E2E knob)")
 		fortressState = flag.String("fortress-state", "",
 			"path of the fortress persistence JSON file (empty = memory only, M6-4 §L)")
+		fortressStore = flag.String("fortress-store", "file",
+			"fortress persistence backend: file (with -fortress-state), memory, or nakama (versioned Nakama Storage via -nakama-addr)")
 		nakamaAddr = flag.String("nakama-addr", "",
 			"Nakama HTTP base for combat reward settlement, e.g. 127.0.0.1:8450 (empty = off)")
 		nakamaServerKey = flag.String("nakama-server-key", nakamaKeyFromEnv(),
@@ -153,23 +156,42 @@ func main() {
 		def.PassiveDefenders = *fortPassiveGarrison
 		world.AddFortress(def, game.VadoFortressLayout(), 0)
 		world.SetRespawnTable(game.VadoRespawnTable())
-		if *fortressState != "" {
-			store := game.NewFileFortressStore(*fortressState)
+		var store game.FortressStore
+		var backend string
+		switch *fortressStore {
+		case "nakama":
+			if *nakamaAddr == "" {
+				log.Error("fortress-store=nakama needs -nakama-addr (persistence disabled)")
+			} else {
+				store = fortressstore.NewNakamaStore("http://"+*nakamaAddr,
+					*nakamaServerKey, []byte(*ticketKey), *zoneID, log)
+				backend = "nakama:" + *nakamaAddr
+			}
+		case "memory":
+			store = game.NewMemoryFortressStore()
+			backend = "memory"
+		default: // file
+			if *fortressState != "" {
+				store = game.NewFileFortressStore(*fortressState)
+				backend = "file:" + *fortressState
+			}
+		}
+		if store != nil {
 			persistence := game.NewFortressPersistence(world, store, nil)
 			if err := persistence.Load(0); err != nil {
-				log.Error("fortress persistence load failed (writes blocked until reload)", "path", *fortressState, "err", err)
+				log.Error("fortress persistence load failed (writes blocked until reload)", "backend", backend, "err", err)
 			}
 			fortressPersistence = persistence
 			world.SetFortressPersistence(persistence)
 			defer func() {
 				if err := persistence.Flush(world.Tick); err != nil {
-					log.Error("fortress persistence flush failed", "path", *fortressState, "err", err)
+					log.Error("fortress persistence flush failed", "backend", backend, "err", err)
 				}
 				if err := persistence.Close(); err != nil {
-					log.Error("fortress persistence close failed", "path", *fortressState, "err", err)
+					log.Error("fortress persistence close failed", "backend", backend, "err", err)
 				}
 			}()
-			log.Info("fortress persistence enabled", "path", *fortressState)
+			log.Info("fortress persistence enabled", "backend", backend)
 		}
 		log.Info("fortress slice enabled", "id", def.ID, "gate", def.GateHealth,
 			"capture_s", def.CaptureSeconds)
