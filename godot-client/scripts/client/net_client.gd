@@ -1337,7 +1337,13 @@ func _deliver_combat_event(event: NetMessages.EntityEvent, is_own: bool) -> void
 		_track_status(event)
 	if event.event == NetMessages.EntityEvent.Kind.LOADOUT:
 		if event.net_id == _net_id:
-			_apply_own_loadout(event)
+			# The original ENet LOADOUT carries slot order (weapon_1/weapon_2),
+			# not the active slot, and the protocol-7 own state already gives
+			# the prediction the authoritative active/alt pair. Only the Go
+			# bridge's synthesized own LOADOUT (weapon_1 = inferred active
+			# weapon) is applied to the local prediction.
+			if _transport is GoZoneTransport:
+				_apply_own_loadout(event)
 		else:
 			_remote_world.on_loadout(event)
 	elif event.event == NetMessages.EntityEvent.Kind.LEVEL_UP:

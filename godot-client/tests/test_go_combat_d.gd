@@ -155,6 +155,25 @@ func _whole(tick: int, records: Array) -> PackedByteArray:
 	return out
 
 
+func _whole_own(tick: int, health: int, max_health: int, flags: int,
+		respawn_tick: int, records: Array) -> PackedByteArray:
+	var out := PackedByteArray()
+	GoProtocol.write_header(out, GoProtocol.MSG_SNAPSHOT, 9, 1, 0)
+	var fixed := PackedByteArray()
+	fixed.resize(4 + 4 + 1 + 2 + 1 + 45)
+	fixed.encode_u32(0, tick)
+	fixed.encode_u32(4, tick - 1)
+	fixed.encode_u8(40, flags)
+	fixed.encode_u16(47, health)
+	fixed.encode_u16(49, max_health)
+	fixed.encode_u32(53, respawn_tick)
+	out.append_array(fixed)
+	out.append(records.size())
+	for r: PackedByteArray in records:
+		out.append_array(r)
+	return out
+
+
 func _events_of(spy: Spy, kind: int) -> Array:
 	var out: Array = []
 	for bytes: PackedByteArray in spy.packets:
@@ -456,6 +475,9 @@ func test_own_loadout_and_go_prediction_preservation() -> void:
 	var client := NetClient.new()
 	client._character = character
 	client._net_id = 5
+	# Go mode: the own LOADOUT is the transport's inferred bridge event.
+	var go_transport := Spy.new()
+	client._transport = go_transport
 	var bow_weapon: int = CombatCatalog.weapon_id(&"bow")
 	character.combat.ability_ready[0] = 999
 	var loadout := NetMessages.EntityEvent.loadout(5, 100, 0, bow_weapon, 0, 0)
@@ -502,4 +524,59 @@ func test_own_loadout_and_go_prediction_preservation() -> void:
 	assert_eq(server_light.action, CombatState.Action.LIGHT, "server LIGHT kept")
 	assert_eq(server_light.action_tick, 70)
 	client.free()
+	go_transport.free()
 	print("own loadout + Go prediction preservation: weapon/cooldown/stamina/non-LIGHT action")
+
+## M7-02 §C offline replay: authoritative own health/heal/death/respawn blocks
+## reach the original Snapshot consumers unchanged (HUD health bar / healing
+## ghost / death screen), and session reset (disconnect or zone switch) clears
+## transient projectile/weapon/health bookkeeping.
+func test_own_health_heal_death_respawn_snapshot_and_reset_cleanup() -> void:
+	var spy := _connect_spy()
+	spy._own_net_id = 7
+	var alive_flags: int = GoProtocol.ENT_FLAG_PLAYER | GoProtocol.ENT_FLAG_GROUNDED
+	spy._handle_datagram(_whole_own(20, 40, 100, GoProtocol.STATE_GROUNDED, 0,
+			[_record(7, 40, alive_flags, 0), _record(42, 300, 0, 0)]))
+	var snap: NetMessages.Snapshot = NetMessages.Snapshot.decode(spy.packets.back())
+	assert_true(snap != null, "damaged snapshot decodes")
+	assert_eq(snap.health, 40, "authoritative health reaches the HUD")
+	assert_eq(snap.max_health, 100, "authoritative max health reaches the HUD")
+	assert_false(snap.is_dead(), "alive snapshot is not dead")
+	assert_eq(snap.respawn_tick, 0, "alive snapshot has no respawn tick")
+
+	spy._handle_datagram(_whole_own(21, 75, 100, GoProtocol.STATE_GROUNDED, 0,
+			[_record(7, 75, alive_flags, 0)]))
+	snap = NetMessages.Snapshot.decode(spy.packets.back())
+	assert_eq(snap.health, 75, "healed health is authoritative, not extrapolated")
+
+	spy._handle_datagram(_whole_own(22, 0, 100, GoProtocol.STATE_DEAD, 9999, []))
+	snap = NetMessages.Snapshot.decode(spy.packets.back())
+	assert_true(snap.is_dead(), "dead flag reaches the death screen")
+	assert_eq(snap.health, 0, "dead snapshot carries zero health")
+	assert_eq(snap.respawn_tick, 9999, "respawn tick reaches the death countdown")
+
+	spy._handle_datagram(_whole_own(23, 100, 100, GoProtocol.STATE_GROUNDED, 0,
+			[_record(7, 100, alive_flags, 0)]))
+	snap = NetMessages.Snapshot.decode(spy.packets.back())
+	assert_false(snap.is_dead(), "respawned snapshot clears DEAD")
+	assert_eq(snap.health, 100, "respawned health is full")
+	assert_eq(snap.respawn_tick, 0, "respawn tick clears after respawn")
+
+	# Disconnect / zone switch uses _reset_session: transient Go bridge state
+	# must not leak into the next zone/session.
+	spy._max_health_by_net[42] = 300
+	spy._weapon_by_net[42] = CombatCatalog.weapon_id(&"bow")
+	spy._own_weapon_catalog_id = CombatCatalog.weapon_id(&"bow")
+	spy._own_alt_weapon_catalog_id = CombatCatalog.weapon_id(&"sword_shield")
+	spy._projectile_ids[60000] = true
+	spy._last_entities[42] = {"dead": false, "realm": 1}
+	spy._last_own = {"net_id": 7}
+	spy._reset_session()
+	assert_true(spy._max_health_by_net.is_empty(), "max health cache cleared")
+	assert_true(spy._weapon_by_net.is_empty(), "inferred weapons cleared")
+	assert_true(spy._projectile_ids.is_empty(), "transient projectile ids cleared")
+	assert_true(spy._last_entities.is_empty(), "last entity cache cleared")
+	assert_true(spy._last_own.is_empty(), "last own state cleared")
+	assert_eq(spy._own_weapon_catalog_id, 0, "own inferred weapon cleared")
+	assert_eq(spy._own_alt_weapon_catalog_id, 0, "own alt weapon cleared")
+	spy.free()
