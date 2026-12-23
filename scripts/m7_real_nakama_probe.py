@@ -60,7 +60,11 @@ class Nakama:
         self.token = body["token"]
 
     def rpc(self, rpc_id: str, payload: dict):
-        body = json.dumps(json.dumps(payload)).encode()
+        return self.rpc_raw(rpc_id, json.dumps(payload))
+
+    def rpc_raw(self, rpc_id: str, inner_text: str):
+        """Send an exact inner JSON payload string (needed for signed RawMessage bytes)."""
+        body = json.dumps(inner_text).encode()
         req = urllib.request.Request(
             self.base + "/v2/rpc/" + rpc_id, data=body,
             headers={"Content-Type": "application/json",
@@ -104,10 +108,17 @@ def put(n: Nakama, key: bytes, fid: str, record: dict, expected: int, tamper_sig
     sig = put_sig(fid, expected, ts, raw, key)
     if tamper_sig:
         sig = "tampered"
-    status, body = n.rpc("fortress_state_put", {
-        "fortress_id": fid, "record": record, "expected_version": expected,
-        "ts": ts, "sig": sig,
-    })
+    # Embed the exact signed record bytes: the production handler unmarshals
+    # record into json.RawMessage and verifies sha256 over those bytes. A
+    # default json.dumps(payload) would add spaces and break the signature.
+    payload_text = (
+        '{"fortress_id":' + json.dumps(fid) +
+        ',"record":' + raw.decode() +
+        ',"expected_version":' + str(expected) +
+        ',"ts":' + str(ts) +
+        ',"sig":' + json.dumps(sig) + '}'
+    )
+    status, body = n.rpc_raw("fortress_state_put", payload_text)
     return status, body
 
 
