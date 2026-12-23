@@ -1,6 +1,6 @@
 # 面试指南：TickFire + Eldmark Online（Nakama + Go Dedicated Zone）
 
-> 本指南已按 2026-12-23 M7-01 状态更新；旧的 M3/M4 数值/“未迁移”描述已失效，以本文件与 `M7_CAREER_DELIVERY_CN.md`、`M7_01_SOURCE_READING_CN.md`、`architecture/PLAYER_COMBAT*.md`、`test-results/m7-01/20261223-145819/SUMMARY.md` 为准。只描述实际实现与实测证据；Docker 阻塞的真实容器/双图形验收标为 BLOCKED，不伪造。
+> 本指南已按 2026-12-23 M7-03 状态更新；旧的 M3/M4/M7-01 数值/“未迁移”描述已失效，以本文件与 `M7_CAREER_DELIVERY_CN.md`、`M7_01_SOURCE_READING_CN.md`、`architecture/PLAYER_COMBAT*.md`、`architecture/SIMULATION.md`、`test-results/m7-03/20261223-224424/SUMMARY.md` 为准。只描述实际实现与实测证据；本机 Docker 阻塞的真实双图形验收标为 BLOCKED/NOT RUN；真实 PostgreSQL/Nakama 已由 GitHub Actions 实库 job 验证（含独立 Zone + 双 UDP 客户端），不伪造。
 
 ## 1. 三分钟与十分钟路线
 
@@ -13,6 +13,10 @@ cd D:/FedLab04/eldmark-nakama-migration
 bash wt-integration/scripts/m6_4_demo.sh          # 期望 M6_4_DEMO_OK
 # Windows PowerShell:
 powershell -NoProfile -ExecutionPolicy Bypass -File wt-integration\scripts\m6_4_demo.ps1
+# M7-03 本机真实 Godot 传输（无 Docker/Nakama）：独立 Zone + Godot headless GoZoneTransport
+bash wt-integration/scripts/m7_local_godot_zone.sh
+# 干净检出先准备 Terrain3D 1.0.2 原生库（SHA256 校验）：
+bash wt-integration/scripts/prepare_terrain3d.sh --source=/path/to/Terrain3D_v1.0.2-stable
 ```
 
 ## 2. 架构与职责边界（被问到就这么讲）
@@ -32,16 +36,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File wt-integration\scripts\m6_4_
 4. **Go↔Godot 动作机一致性？** 760 tick 黄金轨迹逐字段对比、31 条伤害向量、投射物量化/连续碰撞一致；`M6_4_SOURCE_READING_CN.md` 有真实调用链/状态图/时序。
 5. **Go 冻结协议下客户端怎么显示战斗？** 技能 HIT 16384+/状态 32768+ 直通 `CombatSource`；权威 HIT 推断武器 LOADOUT；箭矢复用 SPAWN/DESPAWN 合成 PROJECTILE 事件并显示 quick/drawn/volley 样式；`bow_slowing_shot` 合成 slowed STATUS；OwnState 缺失字段用客户端预测保留并明确标为预测/估计；真实权威显示需协议扩展（`TICKFIRE_GAP_APPENDIX_M7.md`）。
 6. **负载数字怎么读？** 区分纯逻辑、真实 UDP 同进程夹具、真实独立进程、图形观察者；区分高分辨率 `game_tick` 与 TickFire `time.Now`（Windows 亚毫秒零样本）及批均值；报告样本/零样本/超预算/CPU/内存/GC/网络/实体/快照完整率；不推算生产容量。
-7. **为什么 Docker 阻塞不算完成？** 真实容器/PostgreSQL 与双图形验收必须真实运行；本轮完成生产处理器+内存替身/HTTP 契约 fake/真实 `cmd/go-zone` 进程/Godot headless/WSL `-race`/插件构建，并明确 BLOCKED，未用替身冒充。
+7. **为什么 Docker 阻塞不算完成？** 真实容器/PostgreSQL 与双图形验收必须真实运行；M7-03 已在 GitHub Actions ubuntu-latest 真实运行隔离 PostgreSQL+Nakama+当前插件+独立 `cmd/go-zone`+两个真实 UDP 客户端（真实登录/装备/票据/战斗/3 击杀/真实 KillRewardSink 自动结算/任务/重启读回），并修复 `join_zone` 全失联空 zone 票 bug（返回 UNAVAILABLE 码14）；本机 Docker 仍 rc=124，真实双图形双窗口仍 **BLOCKED/NOT RUN**，本机 Godot headless 传输探针/离线回放/headless 全量不冒充真实图形。
+8. **M7-03 性能诊断结论？** 保留 `over_budget_zero` 严格断言。自然 16/32/64 60s 与自然 16 610s 诊断 PASS（over=0）；持续 NPC（6 Hollow Guard HP12000 北院主连通区）16/32 PASS、64 FAIL（over 2 + control_drops 768）。64 诊断 1024 慢环把 4 个超预算 tick 1045/2406/3432/3575 对齐到 activity 17.38–26.04ms，其中逐客户端 UDP Send 循环 15.70–23.71ms（1024–1856 次，单次 max 0.09–0.21ms），adapter 0.6–1.4ms、snapshot prep 0.2–0.4ms、gap≤0.2ms；tick3432 26.04ms↔TickFire 26.16ms。根因是箭矢 SPAWN/DESPAWN/HIT 事件 O(clients×events) 广播；未改冻结 TickFire/协议、未放宽断言，建议 16/32 并发或后续协议级批量/合并评审。
+9. **导航失败分类/回放？** `findPath` 分类 start/goal_snap、search_budget、unreachable、path_too_long；`/debug/nav-failures` 64 环 + counters；`TestNavFailureReplay` 在真实 Vado 几何重放并核对原因/展开数，用无界 BFS 验证可达性：自然 610s 61/61 goal_snap 为目标高于地面 0.65–1.51m（跳跃），吸附地板后 61/61 可达；unreachable/budget 全指向 keep 塔楼内部 60 格孤立分量（one-sided 墙，玩家可出不可进），非可达路径误拒；验收夹具已移到北院主连通区。
 
-## 4. 当前实测数据（可引用；截至 M7-01）
+## 4. 当前实测数据（可引用；截至 M7-03）
 
-- 演示：`scripts/m6_4_demo.sh` 输出 `M6_4_DEMO_OK`；新检出 `core.autocrlf=true/false` 均通过。
-- Go Zone：`go test ./...` 全绿（game 约 6s、e2e 约 3min 含真实进程/负载/弱网）；Nakama `go test .` 全绿（约 3.5s）。
-- Godot headless：`test_go_` 30、`test_projectile_world` 8、`test_combat_feedback` 32、`test_combat_animation` 34、`test_net_client` 35、`test_status_icons` 6、`test_ability_input` 2、`test_hud_combat` 37 全绿。
-- Linux：WSL OracleLinux_9_1 副本 `go test -race` 全绿；Nakama 插件构建 `backend.so` 约 23 MB。
-- 负载（同进程夹具，8–64 客户端，5s 窗口）：全部 `over_budget=0`，快照 ~30.0–30.1Hz/客户端，窗口快照交付比 1.000；64 客户端 courtyard 高分辨率 tick p50/p95/p99/max=68.7/146.9/381.0/498.8µs，arena 64=500.8/739.5/1178.7/1711.6µs；具体表格与样本/零样本/CPU/内存见 `M7_CAREER_DELIVERY_CN.md` §4。
-- 真实图形客户端/真实 Nakama 容器：**BLOCKED**（Docker rc=124），无本机 M7 截图；`godot-client/docs/screenshots/` 是上游参考图，不能配新功能说明。
+- 演示：`scripts/m6_4_demo.sh` / PowerShell 输出 `M6_4_DEMO_OK`；新检出 `core.autocrlf=true/false` 均通过；M7-03 本机 Godot headless `GoZoneTransport` ↔ 独立 Zone 真实 UDP 探针 rc0（`WELCOME zone=vado_gris`、`SPAWN`、`snapshot_tick=464/snapshot_updates=76/events=1`）。
+- Terrain3D：清单 `terrain3d_bins.sha256` + `prepare_terrain3d.sh`；全新完整检出缺库/错版本/损坏非零清晰；合法 1.0.2 恢复后 `--import` rc0、Terrain3D 7/7、vado_gris 8/8、世界场景启动 rc0；不提交二进制。
+- 真实实库：GitHub Actions run `51368401828` @ `1217d07` Real job **SUCCESS**（真实 PG/Nakama/插件/独立 Zone/双真实 UDP 客户端 L2b 完整战斗→3 击杀→奖励 XP140/G14+40/2→daily_patrol 领奖→重启读回+新票；并修复 `join_zone` 全失联空 zone 票 bug→UNAVAILABLE 码14+单测）。M7-02 run `51338219303` @ `edf19da` 三 job SUCCESS。
+- Go Zone/Nakama 全量、WSL race、插件、Godot 受影响回归/最终门禁：见 `test-results/m7-03/20261223-224424/SUMMARY.md`；M7-02 Godot 全量 8 分片 3613/3613 PASS（0 失败/0 重复/0 跳过）。
+- 负载（M7-03 固定机器/提交，独立进程，60s 窗口）：自然 16/32/64 全 PASS（over=0，p99 721/1056/1686µs）；自然 16 610s 诊断 PASS（over=0，p99 727µs/max 5939µs）；持续 NPC（6×HP12000 北院主连通区，alive/engaged=100%）16/32 PASS、64 FAIL（over 2 + control_drops 768；p99 1661µs/max 8498µs）；64 有界诊断（1024 环）对齐 4 个超预算到 Send 循环 15.7–23.7ms（1024–1856 次 UDP Send），业务指标 30Hz/events_dropped=0。
+- 真实图形客户端：**BLOCKED/NOT RUN**（本机 Docker rc=124），无本机 M7 图形截图；`godot-client/docs/screenshots/` 是上游参考图，不能配新功能说明。
 
 ## 5. 源码阅读路线
 

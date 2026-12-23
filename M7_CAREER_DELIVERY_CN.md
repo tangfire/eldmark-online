@@ -1,6 +1,6 @@
-# M7-01 校招交付材料（3 分钟 / 10 分钟路线、架构时序、性能、简历与面试问答）
+# M7-03 校招交付材料（3 分钟 / 10 分钟路线、架构时序、性能、简历与面试问答）
 
-> 所有数字/结论来自本仓库实际代码、测试与本地证据（`test-results/m7-01/20261223-145819/`、`test-results/m6-4-night/20261222-185948/`）。不虚构线上部署、用户规模或个人经历。真实 Nakama/PostgreSQL 容器与双图形客户端因本机 Docker 无响应（`timeout 15 docker version` rc=124）未运行，明确标为 BLOCKED；离线层次（Go 逻辑/真实 UDP/真实 `cmd/go-zone` 进程/Nakama 生产处理器+内存存储替身/Godot headless/WSL Linux `-race`/Nakama 插件构建）均有实际结果。
+> 所有数字/结论来自本仓库实际代码、测试与本地证据（M7-01/M7-02/M7-03：`test-results/m7-03/20261223-224424/`、`test-results/m7-02/20261223-172237/`、`test-results/m7-01/20261223-145819/`、`test-results/m6-4-night/20261222-185948/`）。不虚构线上部署、用户规模或个人经历。真实 Nakama/PostgreSQL 实库验收已在 GitHub Actions ubuntu-latest 实际通过（含 M7-03 独立 `cmd/go-zone` + 两个真实 UDP 客户端 L2b 完整战斗/奖励/任务/重启读回）；本机 Docker 仍无响应（`timeout 10 docker version` rc=124），真实双图形 original/control 双窗口仍未运行，明确标为 **BLOCKED / NOT RUN**；离线层次（Go 逻辑/真实 UDP/真实 `cmd/go-zone` 进程/Nakama 生产处理器+内存存储替身/Godot headless/本机 Godot headless↔独立 Zone 真实传输/WSL Linux `-race`/Nakama 插件构建/干净检出 Terrain3D 准备）均有实际结果。
 
 ## 1. 三分钟面试讲解路线
 
@@ -10,7 +10,8 @@
    - **60Hz tick 不碰 IO**：奖励结算、权威快照/消耗品确认、堡垒持久化全部有界后台 worker；堡垒持久化把不可变快照合并、失败指数退避、版本冲突保护、限时 Flush/Close；注入 50ms 存储延迟后单 tick 仍 ~µs（同步基线 50.6965ms）。
    - **权威与一致性**：客户端只发意图；Nakama 单对象 OCC + Revision + 幂等键指纹（同 ID 换参数拒绝）；消耗品“本地预留→确认→生效/拒绝回滚”，消费 revision 成为快照下限，旧快照不能回写已扣药数量；奖励/任务重复提交不双发。
 4. **可验证性**（40s）：Go 逻辑黄金向量（31 条伤害向量、760 tick Go↔Godot 动作机轨迹）、真实 UDP/真实 `cmd/go-zone` 进程演示（普通箭/满蓄力/墙遮挡、组队 Boss 两命/增援/重连）、Nakama 生产处理器一致性测试、Godot headless 战斗表现桥接测试、WSL Linux `-race`、Nakama 插件构建、8–64 客户端真实 UDP 压测。
-5. **诚实边界**（20s）：Docker 不可用导致真实数据库与双图形联机未验收；冻结 TickFire v0.5.1 缺 STATUS/HEAL/投射物/OwnState 字段，Godot 侧箭矢/武器/状态/预测是兼容桥接/估计并已文档化；性能为同进程夹具，不宣称生产容量。
+5. **M7-03 工程收口**（30s）：Terrain3D 1.0.2 以 SHA256 清单+准备脚本在全新检出验证；真实 GitHub Actions 实库 job 跑通独立 Zone 进程+两个真实 UDP 客户端经真实登录/装备/票据/战斗/击杀/任务/重启读回，并修复 `join_zone` 全失联时签发空 zone 票的真实控制面 bug（返回 UNAVAILABLE 码14）；用有界 tick 诊断把 64 客户端超预算定位到事件突发时逐客户端 UDP Send 循环（15.7–23.7ms）并保持严格 FAIL 记录；导航失败全量回放证实只有“跳跃目标吸附失败（落地后可达）”和“keep 塔楼内部 60 格孤立分量”两类；本机 Godot headless `GoZoneTransport` 连接独立 Zone 真实 UDP 校验通过。
+6. **诚实边界**（20s）：本机 Docker 不可用导致真实双图形 original/control 双窗口未验收（GitHub Actions 实库与本机 headless 传输不等同真实图形联机）；持续 NPC 64 客户端严格 `over_budget_zero` FAIL（已定位发送循环瓶颈，未改冻结协议/未放宽断言，建议 16/32 并发）；冻结 TickFire v0.5.1 缺 STATUS/HEAL/投射物/OwnState 字段，Godot 侧箭矢/武器/状态/预测是兼容桥接/估计并已文档化；不宣称生产容量。
 
 ## 2. 十分钟详细项目演示路线
 
@@ -21,6 +22,10 @@ cd D:/FedLab04/eldmark-nakama-migration/wt-integration
 bash scripts/m6_4_demo.sh          # 输出 M6_4_DEMO_OK
 # 或 Windows PowerShell：
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\m6_4_demo.ps1
+# M7-03 本机真实客户端传输（无 Docker/Nakama）：独立 Zone + Godot headless GoZoneTransport
+bash scripts/m7_local_godot_zone.sh
+# Terrain3D 1.0.2 原生库（干净检出首次需要）：
+bash scripts/prepare_terrain3d.sh --source=/path/to/Terrain3D_v1.0.2-stable && bash scripts/prepare_terrain3d.sh --check
 ```
 
 脚本分 4 段并逐项校验必需测试真实执行（过滤器零匹配/缺文件/失败都会非零）：
@@ -164,8 +169,33 @@ sequenceDiagram
 - 逻辑层 `TestCombatPerfScenarios`（同进程纯规则，非网络）：9 个场景（空场、堡垒巡逻 5NPC+2P、4NPC 追击、4NPC 近战、3P Boss、2P Boss 增援、弓齐射+减速、剑盾+弓 Boss、混合 arena+fortress）全部 `over_budget=0`；例如混合场景单 tick p50/p95/p99/max=27.2/63.4/103.9/581.5 µs，batch-100 avg 33.86 µs/tick。
 - 弱网/故障：`TestSnapshotImpairRecovery` 56 客户端 RTT60ms±40ms、8% 丢包、4% 重复，roster 收敛 56+dummy，6476 帧中 1918 丢帧/1735 分片被恢复，set 违规 0；`TestWeakNetSeededReplayFirstDivergence` 1700 tick 同种子重放一致（丢 164/延迟 168/重复 102），首次偏差可精确定位；堡垒 50ms 慢写场景 `World.Step` p99 3.1µs / max 15.4µs（同步基线 50.6965ms），持续失败 120 tick 仅 3 次写尝试（同步基线 120）。
 
+### 4.1 M7-03 固定机器独立进程/持续 NPC/诊断结果（Windows 10.0.26100，i7-13650HX 14C/20T，Go 1.23.2）
+
+每轮独立 `cmd/go-zone` + 独立 `cmd/m7-loadbot`（真实 UDP、窗口起止 `/debug/window/reset` 对齐双时钟）；自然场景 `-npc -fortress -fortress-store file -join-loadout mixed -acceptance-control`；持续 NPC 场景 `-dummy=false -load-npcs 6 -load-npc-hp 12000 -load-npc-respawn 4s -load-npc-radius 3.5`（北院连通区 `(0,10.2,-11)`）+ bot `-aim=nearest`。严格 `over_budget_zero` 未放宽、失败原始数据保留。
+
+| 场景 | 判定 | game_tick p50/p95/p99/max (µs) | TickFire p50/p95/p99/max (µs) | 超预算 | NPC 存活/交战与战斗（窗口） |
+|---|---|---|---|---|---|
+| 自然 16 60s | **PASS** | 325.3/557.6/721.1/1420.0 | 537/1144/1664/2670 | 0 | NPC avg 3.07 alive_frac 1.0；攻击 586/命中 68/死亡 11/重生 8；30Hz/0 dropped |
+| 自然 32 60s | **PASS** | 557.4/861.3/1055.6/2450.6 | 1080/2248/3277/5275 | 0 | NPC avg 1.97；攻击 1201/命中 77/死亡 7/重生 7；30Hz/0 dropped |
+| 自然 64 60s | **PASS** | 1018.6/1472.0/1685.8/2735.3 | 2874/5905/7387/12011 | 0 | NPC avg 0.98 alive_frac 0.333；攻击 2398/命中 159/死亡 2/重生 2；30Hz/0 dropped |
+| 自然 16 610s（诊断 -tick-diag 6ms） | **PASS** | 372.4/596.8/727.4/5939.3 | 563/1183/1629/6681 | 0 | NPC 死 5/生 0，玩家死 31/生 32；攻击 6064/命中 433；30Hz；窗口慢 tick 2 条（5.8/5.6ms 阶段） |
+| 持续 NPC 16 60s | **PASS** | 302.5/543.4/5195.8/7682.6 | 551/1510/6012/8154 | 0 | live_npcs=6 全程，alive_frac=1.0，engaged_frac=1.0；NPC 死/生 0/0，玩家死/生 54/56；攻击 580/命中 365 |
+| 持续 NPC 32 60s | **PASS** | 516.7/833.2/5618.7/7783.5 | 1078/2863/6554/11956 | 0 | live_npcs=6，alive/engaged 1.0；NPC 死/生 6/5，玩家 68/62；攻击 1160/命中 646 |
+| 持续 NPC 64 60s | **FAIL**（over=2, control_drops=768） | 960.9/1351.3/1660.7/8497.6 | 2880/6568/8645/17436 | 2 | live_npcs=6，alive/engaged 1.0；NPC 死/生 11/11，玩家 65/66；攻击 2337/命中 1079；30Hz/events_dropped 0 |
+| 持续 NPC 64 诊断（1024 慢环） | **FAIL**（over=4） | 987.8/1456.6/1770.7/7378.7 | 3039/7134/9947/26160 | 4 | 4 个超预算 tick 1045/2406/3432/3575 ↔ diag activity 18.71/22.77/26.04/17.38ms，send 16.61/20.33/23.71/15.70ms（1024–1856 calls），adapter 0.61–1.38ms，snap 0.22–0.37ms，gap≤0.20ms；tick3432 26.04ms↔26.16ms |
+
+导航失败分类/回放（`/debug/nav-failures` 64 环 + `TestNavFailureReplay` 无界 BFS）：自然 610s 61/61 goal_snap 全部目标高于地面 0.65–1.51m（跳跃），吸附地板后 61/61 可达；自然 16 的 45 条 unreachable 与持续 NPC 的 search_budget 记录经无界 BFS 证实为 keep 塔楼内部 60 格孤立分量（one-sided 墙），非可达路径误拒；npc16/32/64 goal_snap 吸附后 53/53、60/60、62/62 可达。
+
+持续 NPC 16 610s soak（无诊断正常模式）：**FAIL（严格 over_budget_zero=1/36600，0.0027%）**——game p50/p95/p99/max=312.7/571.7/4844.2/26268.5µs，TickFire p50/p95/p99/max=549/1552/6009/26243µs，30.00Hz、events 210752 全 ack/0 dropped、快照 292800；NPC 6/6 全程存活+交战（alive/engaged=1.0），NPC 死/生 26/26，玩家 528/527，攻击 6017/命中 3855；CPU 7.42% 单核、goroutine 8→8、heap 4.82MB、GC 1062/pause 56.68ms；单次 26ms 尖峰发生在无诊断正常测量轮、不归因 GC/宿主/调度；未放宽断言、未复测到绿。
+
 ## 5. 脱敏验收摘要
 
+- **M7-03 最新层次**：
+  - Terrain3D 1.0.2：清单+`prepare_terrain3d.sh`；全新完整检出缺库/错版本/损坏非零清晰，合法来源恢复后 `--import` rc=0、Terrain3D 7/7、vado_gris 8/8、世界场景启动 rc=0；不提交第三方二进制。
+  - GitHub Actions 真实实库（`1217d07` @ run `51368401828` Real job SUCCESS）：真实 PostgreSQL 12.2 + Nakama 3.26 + 当前提交插件 + 独立 `cmd/go-zone` + 两真实 UDP 客户端 L2b（真实登录/真实 starter 背包装备/真实票据/真实 3 击杀/真实 KillRewardSink 自动签名结算+任务/重启读回+新票）；修复 `join_zone` 全失联空 zone 票 bug（UNAVAILABLE 码14）并加单测。
+  - 本机真实 Godot headless `GoZoneTransport`/`NetClient` ↔ 独立 `cmd/go-zone`（正常 HMAC 票据）PASS：`WELCOME zone=vado_gris`、`SPAWN`、`snapshot_tick=464`、`snapshot_updates=76`、`events=1`。
+  - 性能/诊断：自然 16/32/64 60s 与自然 16 610s 诊断 PASS（over=0）；持续 NPC 16/32 PASS；64 FAIL（over 2 / control_drops 768）且诊断同 tick 对齐到逐客户端 UDP Send 循环 15.7–23.7ms；未放宽断言/未改协议；导航回放全部验证；详见 §4.1 与 `test-results/m7-03/20261223-224424/SUMMARY.md`。
+  - 阻塞：真实双图形 original/control 双窗口与截图 **BLOCKED/NOT RUN**（本机 Docker rc=124）；持续 NPC 64 严格断言 FAIL；Godot 其他平台未全量。
 - **离线真实进程**：真实 `cmd/go-zone` 进程（UDP + 真实 VadoArena 碰撞）演示普通箭 launch47→hit51→despawn51 amount60；满蓄力 launch167→hit170 amount180；北墙遮挡 launch237→despawn255 reason4 无命中。真实进程 `-fortress-store=nakama` 首次启动经异步 worker 写版本1、重启后 loaded=1 且不重复写。
 - **Nakama 生产处理器**：`go test .` 全绿（内存 OCC 替身，非真实 DB）；覆盖身份/进度/背包装备/消耗确认/商人/任务/聊天/组队/权威快照/奖励幂等/堡垒版本化 Storage 契约与坏签名/过期/冲突负例。
 - **Godot headless**：`test_go_` 30/30；`test_projectile_world` 8、`test_combat_feedback` 32、`test_combat_animation` 34、`test_net_client` 35、`test_status_icons` 6、`test_ability_input` 2、`test_hud_combat` 37 全绿。覆盖技能 HIT 16384+/状态 32768+、武器 LOADOUT 推断、箭矢 quick/drawn/volley 样式与回收、slowed 状态、Go 模式预测保留、重置清理。
@@ -186,7 +216,8 @@ sequenceDiagram
 > - 设计 Nakama 权威存档链路：签名 `zone_combat_snapshot`（等级/装备/护甲/消耗品 + Revision 版本护栏）、`zone_consume_item` 确认/回滚与幂等指纹、商人 OCC 买卖回购、奖励/任务幂等；对丢失响应、重复确认、乱序快照、旧实例写入与重启恢复编写故障注入测试。
 > - 将堡垒持久化从同步文件 IO 改为有界异步 worker：不可变快照、按堡垒合并、失败指数退避、版本冲突保护、限时 Flush/Close；注入 50ms 存储延迟时 tick p99 3.1µs（同步基线 50.7ms），120 tick 失败仅 3 次写尝试。
 > - 在冻结 TickFire v0.5.1 协议下补齐 Godot 可见战斗桥接：技能/状态 HIT ID 直通、权威 HIT 推断武器 LOADOUT、箭矢 SPAWN/DESPAWN→ProjectileWorld（quick/drawn/volley 样式）、`bow_slowing_shot` 状态合成；用真实 UDP 8–64 客户端压测与 Godot headless 套件验证。
-> - 说明：开发由本人设定目标、审阅代码与验收边界，AI 助手参与编码/测试/文档起草；真实 Nakama 容器/数据库与双图形联机验收因本机 Docker 不可用明确未完成。
+> - **M7-03 补充**：建立 Terrain3D 1.0.2 SHA256 清单与可复现准备脚本并在干净检出验证；扩充 GitHub Actions 实库验收为独立 Zone+双真实 UDP 客户端完整战斗→奖励→任务→重启读回，并修复 `join_zone` 全失联返回空 zone 票据的控制面 bug；实现有界同 tick 诊断（阶段/发送/gap/GC/实体）与导航失败分类/回放（无界 BFS 验证），将 64 客户端超预算定位到事件突发时逐客户端 UDP Send 循环 15.7–23.7ms；用真实 Godot headless `GoZoneTransport` 与独立 Zone 的 UDP 票据校验传输验证本地链路。
+> - 说明：开发由本人设定目标、审阅代码与验收边界，AI 助手参与编码/测试/文档起草；本机 Docker 仍不可用，真实双图形联机验收明确未完成（GitHub Actions 实库与本地 headless 传输不等同真实图形联机）；持续 NPC 64 客户端严格断言如实记录 FAIL。
 
 ## 8. 高频面试问题与深入追问
 
@@ -216,3 +247,15 @@ sequenceDiagram
 
 7. **如果继续做，下一步是什么？**
    - 恢复 Docker 后跑 `scripts/m7_real_nakama_e2e.sh` + 既有双图形 E2E，验证真实 DB 落库/重启/堡垒 Nakama Storage；补 TickFire 兼容扩展设计评审（不私改框架）；补完整 Godot 全量回归与长时间稳定性/内存 profile；扩展原版内容（护甲/词缀/任务目标/市场等）。
+
+9. **M7-03 的 64 客户端超预算怎么定位，为什么没“优化到绿”？**
+   - 答：保留 `over_budget_zero` 原断言，另开 `-tick-diag -tick-diag-slow 6ms -tick-diag-max-slow 1024` 诊断（与正常性能测量分开）。1024 环保留全部 608 条慢 tick；4 个超预算 tick 1045/2406/3432/3575 与 diag 中 activity>=16.67ms 的 4 条一一对应：activity 17.38–26.04ms，其中 Send 循环 15.70–23.71ms（1024–1856 次 UDP Send，单次 max 0.09–0.21ms），adapter 0.61–1.38ms、snapshot prep 0.22–0.37ms、gap≤0.20ms；tick3432 的 26.04ms 与 TickFire max 26.16ms 对齐。根因是箭矢 SPAWN/DESPAWN 与 HIT 事件按 O(clients×events) 广播到 64 客户端；GC/锁/调度没有直接归因证据。修它需要改冻结的 TickFire 传输/事件复制协议或客户端事件语义，不属于可安全小改；因此保留修前数据、按实记录 FAIL，运营建议 16/32 并发（16/32 持续 NPC 均 PASS）。追问“业务有没有受影响？”→ 30.00Hz、events_dropped=0、NPC 6/6 全程存活/交战，但 control queue 非关键 ACK/control 丢弃 768/1472，因此严格判定与业务影响分开报告。
+
+10. **导航失败如何避免“看 counters 猜”？**
+   - 答：`findPath` 返回失败原因与展开数，World 保留 64 条记录（tick/from/to/realm/reason/expansions/gate_blocked），同时输出 counters；`TestNavFailureReplay` 用这些真实采样在真实 Vado 几何上重放：先核对原因/展开数完全一致，再解释 goal_snap（目标高于地面 0.65–1.51m，超过 0.62 同层容差，吸附地板层后 61/61 可达），并对 unreachable/budget 用同一图上的无界 BFS 判断连通分量——证实全部指向 keep 塔楼内部 60 格孤立分量（one-sided 墙，内部可走出外部不可进），不是搜索预算误拒的短路径。还发现验收夹具把 2/6 NPC 生成在该孤立 room 内，已把夹具移到北院主连通区，未改正式地图玩法。
+
+11. **`join_zone` 在实库测试里暴露了什么 bug？**
+   - 答：真实 L2b 测试后约 29s，前面 Zone 的心跳记录过期（3×2s=6s TTL），注册表存在但全部 `lost`；`Allocate("")` 返回 `found=true, err=errZoneUnavailable`，旧代码只在显式 zone_id 时检查错误，空请求则用零值 `zoneRecord` 把 `zoneID` 覆盖为空字符串，签出 `zone=""` 的票，于是 L3 进程内 Zone 以 `auth: wrong zone` 拒绝。修复：非空注册表且无可用 Zone 时返回 UNAVAILABLE（码14）；仅真正空注册表才回退静态配置；新增 `TestJoinZoneAllLostReturnsUnavailable`（live→过期 7s→隐式/显式都码14→重新心跳恢复），真实实库重跑 PASS。这是实库+真实进程测试比单测更能暴露的状态机缺陷。
+
+12. **Clean checkout 的 Terrain3D 依赖怎么做到可复现又不提交二进制？**
+   - 答：核对上游官方 `v1.0.2-stable` 与 `plugin.cfg=1.0.2`，跟踪 `terrain3d_bins.sha256`（平台/相对路径/SHA256，6 个 win/linux/macos 二进制），`prepare_terrain3d.sh --source=<合法1.0.2目录>` 先校验版本+全部 SHA256 再复制并复验，`--check` 供 preflight/CI 使用；缺源/错版本/文件损坏/缺文件全部非零且不写半成品，保持 `.gitignore **/bin/` 不变。全新完整检出无 `.godot`/bin 实测：缺库 Godot 导入 rc=139、Terrain3D 测试明确报缺 GDExtension；合法来源准备后 import rc=0、Terrain3D 7/7、vado_gris 8/8、真实世界场景启动 rc=0；离线 Go 演示缺 Godot/DLL 仍可运行（仅 WARN）。
