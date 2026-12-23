@@ -12,7 +12,7 @@
 | 已验证功能基线 | `m6/player-combat` = `dd1fd92242c44f5990190d8dbe7c99d17ddf4c02`（未改） |
 | M7-01 最终提交 | `b758e8d2784b889f8702275d2f182c3477f494e9` |
 | M7-02 分支提交 | 见 `git log --oneline b758e8d..HEAD`：A `7430c39`/`cb287a8`；B `f67512b`/`805e173`/`b797f86`/`ba4673b`/`8c9964e`/`eeaffb3`/`edf19da`；C `aeae60b`/`9cfef47`；D `3ddcd6a`；端口/超时修复与文档交付见最终 HEAD |
-| 差异统计 | `git rev-list --count main..HEAD`、`git diff --shortstat main...HEAD`（最终数字见 SUMMARY；`3ddcd6a` 时 175 commits / 321 files / +109836 / -974，M7-02 文档与脚本提交后略有增加） |
+| 差异统计 | 截至 `36940bf`：`176` 提交、`322` 文件、`+109996 / -975` 行（`git rev-list --count main..HEAD` / `git diff --shortstat main...HEAD`）；最终交付提交后数字见 `SUMMARY.md` |
 | TickFire | `github.com/tangfire/tickfire v0.5.1`（module 依赖，无 replace/go.work；框架未修改） |
 | 运行时版本 | Go 1.23.2（zone）/ 1.23.5（nakama-server go.mod）；Nakama 3.26.0 插件；PostgreSQL 12.2-alpine；Godot 4.7.2；协议 DRAFT v1 + v3 SPAWN（ticket pv2） |
 

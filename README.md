@@ -2,7 +2,7 @@
 
 > 当前开发分支：`m7/integration-delivery`（基线 `m6/player-combat` `dd1fd92`；`main` 仍为 `ccf08f4`，未合并）。
 > 运行时依赖：TickFire `github.com/tangfire/tickfire v0.5.1`（未修改 TickFire / `eldmark-original` / `nakama-template-original`）。
-> 最新验证：GitHub Actions 的 **真实 PostgreSQL + Nakama + 当前提交插件 + 独立 Go Zone** 集成任务已实际成功（https://github.com/tangfire/eldmark-online/actions/runs/51338219303 @ `edf19da`；后续提交同样成功）；Windows/Linux Go matrix、Golden、preflight、PowerShell 入口、Nakama 全模块与插件构建均通过。本机 Docker 仍不可用（`timeout 15 docker version` rc=124），本机真实容器/双图形验收未运行，未用替身冒充。
+> 最新验证：GitHub Actions 的 **真实 PostgreSQL + Nakama + 当前提交插件 + 独立 Go Zone** 集成任务已实际成功（https://github.com/tangfire/eldmark-online/actions/runs/51338219303 @ `edf19da`；后续提交同样成功）；Windows/Linux Go matrix、Golden、preflight、PowerShell 入口、Nakama 全模块与插件构建均通过；**完整 Godot 回归 8 分片 3613/3613 PASS**（0 失败/0 重复/0 跳过，`C-godot-final`）。本机 Docker 仍不可用（`timeout 15 docker version` rc=124），本机真实容器/双图形验收未运行，未用替身冒充。
 
 ## 1. 项目是什么
 
