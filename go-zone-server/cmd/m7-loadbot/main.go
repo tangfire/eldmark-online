@@ -1,0 +1,640 @@
+// M7-02 §D: standalone load-bot process for the indirect Zone soak.
+//
+// It speaks the real TickFire v0.5.1 wire protocol over UDP, mints its own
+// short-lived join tickets with the shared acceptance key (the Zone verifier
+// still checks signature/expiry/zone/realm/nonce), joins sequentially, and
+// drives every client at ~60 Hz with a mixed sword/bow action pattern
+// (primary, heavy/charged hold, dodge, shield abilities, bow volley/slowing/
+// evasive, aoE status paths) while auto-acknowledging every event.
+//
+// The bot process reports its own window counters plus Zone /metrics
+// snapshots taken at the exact measurement-window boundaries.
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"math"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/tangfire/eldmark-online/go-zone-server/internal/auth"
+	"github.com/tangfire/eldmark-online/go-zone-server/internal/game"
+	"github.com/tangfire/tickfire/protocol"
+)
+
+type client struct {
+	idx      int
+	conn     *net.UDPConn
+	autoAck  bool
+	closed   chan struct{}
+	closeOne sync.Once
+
+	mu        sync.Mutex
+	sessionID uint64
+	seq       uint32
+	welcomes  []protocol.Welcome
+	rejects   []protocol.Reject
+	events    []protocol.Event
+	asm       *protocol.SnapshotAssembler
+	lastSnap  protocol.Snapshot
+	haveSnap  bool
+	ownID     uint16
+	bytesIn   uint64
+	packetsIn uint64
+
+	snapTotal atomic.Uint64
+	snapWin   atomic.Uint64
+	evTotal   [7]atomic.Uint64 // indexed by mapped event kind (hit=1..respawn=4, spawn=5, despawn=6)
+	evWin     [7]atomic.Uint64
+	bytesWin  atomic.Uint64
+	pktsWin   atomic.Uint64
+}
+
+func kindIndex(k uint8) int {
+	switch k {
+	case protocol.EventHit:
+		return 1
+	case protocol.EventDeath:
+		return 2
+	case protocol.EventKill:
+		return 3
+	case protocol.EventRespawn:
+		return 4
+	case protocol.EventSpawn:
+		return 5
+	case protocol.EventDespawn:
+		return 6
+	}
+	return 0
+}
+
+var measureOn atomic.Bool
+
+func (c *client) close() {
+	c.closeOne.Do(func() {
+		close(c.closed)
+		_ = c.conn.Close()
+	})
+}
+
+func (c *client) send(data []byte) error {
+	_, err := c.conn.Write(data)
+	return err
+}
+
+func (c *client) nextHeader(t uint8) protocol.Header {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.seq++
+	return protocol.Header{
+		Magic: protocol.Magic, Version: protocol.Version, Type: t,
+		SessionID: c.sessionID, Sequence: c.seq,
+	}
+}
+
+func (c *client) recvLoop() {
+	buf := make([]byte, 2048)
+	for {
+		select {
+		case <-c.closed:
+			return
+		default:
+		}
+		_ = c.conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+		n, err := c.conn.Read(buf)
+		if err != nil {
+			continue
+		}
+		c.mu.Lock()
+		c.bytesIn += uint64(n)
+		c.packetsIn++
+		c.mu.Unlock()
+		if measureOn.Load() {
+			c.bytesWin.Add(uint64(n))
+			c.pktsWin.Add(1)
+		}
+		hdr, err := protocol.DecodeHeader(buf[:n])
+		if err != nil {
+			continue
+		}
+		c.mu.Lock()
+		switch hdr.Type {
+		case protocol.MsgWelcome:
+			if _, w, err := protocol.DecodeWelcome(buf[:n]); err == nil {
+				c.sessionID = hdr.SessionID
+				c.welcomes = append(c.welcomes, w)
+			}
+		case protocol.MsgReject:
+			if _, r, err := protocol.DecodeReject(buf[:n]); err == nil {
+				c.rejects = append(c.rejects, r)
+			}
+		case protocol.MsgSnapshot:
+			if _, s, err := protocol.DecodeSnapshot(buf[:n]); err == nil {
+				c.asm.Expire(s.ServerTick)
+				if f, ok := c.asm.Push(s); ok {
+					c.acceptFrame(f)
+				}
+			}
+		case protocol.MsgSnapshotPart:
+			if _, p, err := protocol.DecodeSnapshotPart(buf[:n]); err == nil {
+				c.asm.Expire(p.Snap.ServerTick)
+				if f, ok := c.asm.PushPart(p); ok {
+					c.acceptFrame(f)
+				}
+			}
+		case protocol.MsgEvent:
+			if _, e, err := protocol.DecodeEvent(buf[:n]); err == nil {
+				c.events = append(c.events, e)
+				if len(c.events) > 512 {
+					c.events = c.events[len(c.events)-512:]
+				}
+				ki := kindIndex(e.Kind)
+				if ki > 0 {
+					c.evTotal[ki].Add(1)
+					if measureOn.Load() {
+						c.evWin[ki].Add(1)
+					}
+				}
+				if e.Kind == protocol.EventSpawn && e.Flags&protocol.SpawnFlagSelf != 0 {
+					c.ownID = e.Target
+				}
+				if c.autoAck {
+					c.seq++
+					ack, err := protocol.EncodeEventAck(protocol.Header{
+						Magic: protocol.Magic, Version: protocol.Version,
+						Type: protocol.MsgEventAck, SessionID: c.sessionID,
+						Sequence: c.seq,
+					}, protocol.EventAck{Seq: e.Seq})
+					if err == nil {
+						_, _ = c.conn.Write(ack)
+					}
+				}
+			}
+		}
+		c.mu.Unlock()
+	}
+}
+
+func (c *client) acceptFrame(f protocol.AssembledFrame) {
+	c.lastSnap = f.Snapshot
+	c.haveSnap = true
+	c.snapTotal.Add(1)
+	if measureOn.Load() {
+		c.snapWin.Add(1)
+	}
+}
+
+func (c *client) ready() error {
+	data, err := protocol.EncodeReady(c.nextHeader(protocol.MsgReady))
+	if err != nil {
+		return err
+	}
+	return c.send(data)
+}
+
+func (c *client) waitWelcome(timeout time.Duration) (protocol.Welcome, error) {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		c.mu.Lock()
+		if len(c.welcomes) > 0 {
+			w := c.welcomes[0]
+			c.mu.Unlock()
+			return w, nil
+		}
+		if len(c.rejects) > 0 {
+			r := c.rejects[0]
+			c.mu.Unlock()
+			return protocol.Welcome{}, fmt.Errorf("rejected code=%d reason=%s", r.Code, r.Reason)
+		}
+		c.mu.Unlock()
+		time.Sleep(3 * time.Millisecond)
+	}
+	return protocol.Welcome{}, fmt.Errorf("timeout waiting for welcome")
+}
+
+func (c *client) waitSnapshot(timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		c.mu.Lock()
+		ok := c.haveSnap
+		c.mu.Unlock()
+		if ok {
+			return nil
+		}
+		time.Sleep(3 * time.Millisecond)
+	}
+	return fmt.Errorf("timeout waiting for first snapshot")
+}
+
+func quantizeYaw(yaw float64) uint16 {
+	tau := 2 * math.Pi
+	y := math.Mod(yaw, tau)
+	if y < 0 {
+		y += tau
+	}
+	return uint16(int(math.Round(y/tau*65536)) % 65536)
+}
+
+func quantizePitch(pitch float64) int16 {
+	return int16(math.Round(pitch / (math.Pi / 2) * 32767))
+}
+
+func (c *client) drive(stop <-chan struct{}, idx int) {
+	prevTick, prevButtons := uint32(0), uint16(0)
+	var prevMoveX, prevMoveY int8
+	nextTick := uint32(0)
+	sword := idx%2 == 0
+	for {
+		select {
+		case <-stop:
+			return
+		default:
+		}
+		c.mu.Lock()
+		have := c.haveSnap
+		snap := c.lastSnap
+		c.mu.Unlock()
+		if !have {
+			time.Sleep(4 * time.Millisecond)
+			continue
+		}
+		snapTick := snap.ServerTick
+		if nextTick == 0 {
+			nextTick = snapTick + 8
+		}
+		if nextTick > snapTick+25 {
+			time.Sleep(2 * time.Millisecond)
+			continue
+		}
+		tick := nextTick
+		nextTick++
+		rel := (int(tick) + idx*29) % 240
+		own := game.Vec3{X: float64(snap.Own.X), Y: float64(snap.Own.Y), Z: float64(snap.Own.Z)}
+		target := game.VadoDummyPos().Add(game.Vec3{Y: 0.9})
+		yaw, pitch := game.AimLookFor(own, target, false)
+		aimYaw, aimPitch := quantizeYaw(yaw), quantizePitch(pitch)
+
+		var moveX, moveY int8
+		switch {
+		case rel < 45:
+			moveY = 100
+		case rel < 90:
+			moveY = -100
+		case rel < 120:
+			moveX = -90
+		default:
+			moveX = 90
+		}
+		var buttons uint16
+		if sword {
+			switch {
+			case rel < 8:
+				buttons = protocol.BtnPrimary // light tap
+			case rel >= 40 && rel < 85:
+				buttons = protocol.BtnPrimary // heavy charge hold
+			case rel == 100:
+				buttons = protocol.BtnDodge
+			case rel >= 115 && rel < 118:
+				buttons = protocol.BtnAbility1 // shield_bash
+			case rel >= 135 && rel < 138:
+				buttons = protocol.BtnAbility2 // shield_rush
+			case rel >= 155 && rel < 175:
+				buttons = protocol.BtnAbility3 // shield_wall
+			case rel == 200 || rel == 201:
+				buttons = protocol.BtnJump
+			}
+		} else {
+			switch {
+			case rel < 3:
+				buttons = protocol.BtnPrimary // quick arrow
+			case rel >= 40 && rel < 100:
+				buttons = protocol.BtnPrimary // charged bow_drawn
+			case rel >= 120 && rel < 123:
+				buttons = protocol.BtnAbility1 // bow_volley
+			case rel >= 145 && rel < 148:
+				buttons = protocol.BtnAbility2 // bow_slowing_shot
+			case rel >= 170 && rel < 173:
+				buttons = protocol.BtnAbility3 // bow_evasive_shot
+			case rel == 200:
+				buttons = protocol.BtnDodge
+			case rel == 220 || rel == 221:
+				buttons = protocol.BtnJump
+			}
+		}
+		if rel >= 225 && rel < 235 {
+			buttons = protocol.BtnBlock
+		}
+		inputs := []protocol.Input{{Tick: tick, MoveX: moveX, MoveY: moveY, Yaw: aimYaw, Pitch: aimPitch, Buttons: buttons}}
+		if prevTick > 0 && prevTick < tick {
+			inputs = append([]protocol.Input{{Tick: prevTick, MoveX: prevMoveX, MoveY: prevMoveY,
+				Yaw: aimYaw, Pitch: aimPitch, Buttons: prevButtons}}, inputs...)
+		}
+		data, err := protocol.EncodeInputBatch(c.nextHeader(protocol.MsgInputBatch), protocol.InputBatch{
+			AckSnapshotTick: snapTick, Inputs: inputs,
+		})
+		if err != nil {
+			return
+		}
+		_ = c.send(data)
+		prevTick, prevButtons, prevMoveX, prevMoveY = tick, buttons, moveX, moveY
+		time.Sleep(16 * time.Millisecond)
+	}
+}
+
+type reportClient struct {
+	SnapshotsWindow uint64 `json:"snapshots_window"`
+	SnapshotsTotal  uint64 `json:"snapshots_total"`
+	BytesWindow     uint64 `json:"bytes_window"`
+	PacketsWindow   uint64 `json:"packets_window"`
+}
+
+type report struct {
+	Timestamp   string   `json:"timestamp"`
+	GoVersion   string   `json:"go_version"`
+	OS          string   `json:"os"`
+	Arch        string   `json:"arch"`
+	NumCPU      int      `json:"num_cpu"`
+	GOMAXPROCS  int      `json:"gomaxprocs"`
+	Addr        string   `json:"addr"`
+	Zone        string   `json:"zone"`
+	Clients     int      `json:"clients"`
+	Connected   int      `json:"clients_connected"`
+	Failed      int      `json:"clients_failed"`
+	Failures    []string `json:"failures,omitempty"`
+	WarmupSec   float64  `json:"warmup_s"`
+	DurationSec float64  `json:"duration_s"`
+	WindowSec   float64  `json:"window_s"`
+	Window      struct {
+		Snapshots           uint64            `json:"snapshots_received"`
+		SnapshotHzPerClient float64           `json:"snapshot_hz_per_client"`
+		MinPerClient        uint64            `json:"snapshots_min_per_client"`
+		MaxPerClient        uint64            `json:"snapshots_max_per_client"`
+		ZeroClientCount     int               `json:"zero_snapshot_clients"`
+		BytesIn             uint64            `json:"bytes_in"`
+		PacketsIn           uint64            `json:"packets_in"`
+		Events              map[string]uint64 `json:"events"`
+	} `json:"window"`
+	Total struct {
+		Snapshots uint64            `json:"snapshots_received"`
+		Events    map[string]uint64 `json:"events"`
+		BytesIn   uint64            `json:"bytes_in"`
+		PacketsIn uint64            `json:"packets_in"`
+	} `json:"total"`
+	BotProcess struct {
+		Goroutines   int    `json:"goroutines"`
+		HeapAlloc    uint64 `json:"heap_alloc_bytes"`
+		HeapSys      uint64 `json:"heap_sys_bytes"`
+		TotalAlloc   uint64 `json:"total_alloc_bytes"`
+		NumGC        uint32 `json:"num_gc"`
+		GCPauseTotal uint64 `json:"gc_pause_total_ns"`
+	} `json:"bot_process"`
+	MetricsStart string `json:"metrics_start_file,omitempty"`
+	MetricsEnd   string `json:"metrics_end_file,omitempty"`
+	MetricsErr   string `json:"metrics_error,omitempty"`
+}
+
+func eventMap(get func(int) uint64) map[string]uint64 {
+	names := map[int]string{1: "hit", 2: "death", 3: "kill", 4: "respawn", 5: "spawn", 6: "despawn"}
+	out := map[string]uint64{}
+	for i, n := range names {
+		if v := get(i); v > 0 {
+			out[n] = v
+		}
+	}
+	return out
+}
+
+func fetchMetrics(url, path string) error {
+	if url == "" {
+		return nil
+	}
+	hc := &http.Client{Timeout: 3 * time.Second}
+	resp, err := hc.Get(url)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, body, 0o644)
+}
+
+func main() {
+	var (
+		addr        = flag.String("addr", "127.0.0.1:24700", "Zone UDP address")
+		zoneID      = flag.String("zone", "vado_gris", "zone id")
+		ticketKey   = flag.String("ticket-key", "m7-load-key", "shared join ticket key")
+		clientsN    = flag.Int("clients", 16, "concurrent clients")
+		warmup      = flag.Duration("warmup", 15*time.Second, "warm-up before measurement")
+		duration    = flag.Duration("duration", 60*time.Second, "measured window")
+		reportPath  = flag.String("report", "", "JSON report path")
+		metricsURL  = flag.String("metrics-url", "", "Zone /metrics URL captured at window boundaries")
+		outDir      = flag.String("out-dir", ".", "directory for metrics snapshots")
+		joinTimeout = flag.Duration("join-timeout", 10*time.Second, "welcome/snapshot timeout per client")
+		resetURL    = flag.String("window-reset-url", "", "acceptance Zone POST /debug/window/reset URL")
+	)
+	flag.Parse()
+	if *clientsN < 1 || *clientsN > 64 {
+		fmt.Fprintln(os.Stderr, "clients must be in [1,64]")
+		os.Exit(2)
+	}
+	udpAddr, err := net.ResolveUDPAddr("udp", *addr)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "resolve:", err)
+		os.Exit(2)
+	}
+	key := []byte(*ticketKey)
+	start := time.Now()
+	clients := make([]*client, 0, *clientsN)
+	rep := report{
+		Timestamp: start.UTC().Format(time.RFC3339), GoVersion: runtime.Version(),
+		OS: runtime.GOOS, Arch: runtime.GOARCH, NumCPU: runtime.NumCPU(),
+		GOMAXPROCS: runtime.GOMAXPROCS(0), Addr: *addr, Zone: *zoneID, Clients: *clientsN,
+		WarmupSec: warmup.Seconds(), DurationSec: duration.Seconds(),
+		MetricsStart: filepath.Join(*outDir, "zone-metrics-start.txt"),
+		MetricsEnd:   filepath.Join(*outDir, "zone-metrics-end.txt"),
+	}
+	for i := 0; i < *clientsN; i++ {
+		conn, err := net.DialUDP("udp", nil, udpAddr)
+		if err != nil {
+			rep.Failures = append(rep.Failures, fmt.Sprintf("client %d dial: %v", i, err))
+			continue
+		}
+		c := &client{idx: i, conn: conn, autoAck: true, closed: make(chan struct{}),
+			asm: protocol.NewSnapshotAssembler()}
+		clients = append(clients, c)
+		go c.recvLoop()
+		now := time.Now().Unix()
+		nonce := fmt.Sprintf("m7load-%d-%d", i, start.UnixNano())
+		tok, err := auth.Sign(auth.Claims{
+			UserID: fmt.Sprintf("u-load-%02d", i), CharacterID: fmt.Sprintf("c-load-%02d", i),
+			CharacterName: fmt.Sprintf("Load%02d", i), ZoneID: *zoneID,
+			IssuedAt: now, ExpiresAt: now + 120, Nonce: nonce,
+			Protocol: auth.ProtocolVersion, Realm: 1, CharRef: fmt.Sprintf("cr_load_%02d", i),
+		}, key)
+		if err != nil {
+			rep.Failures = append(rep.Failures, fmt.Sprintf("client %d sign: %v", i, err))
+			c.close()
+			continue
+		}
+		hdr := c.nextHeader(protocol.MsgAuth)
+		data, err := protocol.EncodeAuth(hdr, protocol.Auth{Ticket: []byte(tok), ClientNonce: 1})
+		if err == nil {
+			err = c.send(data)
+		}
+		if err != nil {
+			rep.Failures = append(rep.Failures, fmt.Sprintf("client %d auth send: %v", i, err))
+			c.close()
+			continue
+		}
+		if _, err := c.waitWelcome(*joinTimeout); err != nil {
+			rep.Failures = append(rep.Failures, fmt.Sprintf("client %d %v", i, err))
+			c.close()
+			continue
+		}
+		if err := c.ready(); err != nil {
+			rep.Failures = append(rep.Failures, fmt.Sprintf("client %d ready: %v", i, err))
+			c.close()
+			continue
+		}
+		if err := c.waitSnapshot(*joinTimeout); err != nil {
+			rep.Failures = append(rep.Failures, fmt.Sprintf("client %d %v", i, err))
+			c.close()
+			continue
+		}
+		rep.Connected++
+	}
+	rep.Failed = len(rep.Failures)
+	if rep.Connected != *clientsN {
+		_ = writeReport(*reportPath, rep)
+		fmt.Fprintf(os.Stderr, "only %d/%d clients joined (%v)\n", rep.Connected, *clientsN, rep.Failures)
+		os.Exit(1)
+	}
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for i, c := range clients {
+		wg.Add(1)
+		go func(i int, c *client) {
+			defer wg.Done()
+			c.drive(stop, i)
+		}(i, c)
+	}
+	time.Sleep(*warmup)
+	if *resetURL != "" {
+		ring := int(duration.Seconds()*60*1.15) + 240
+		rc := &http.Client{Timeout: 3 * time.Second}
+		req, rerr := http.NewRequest(http.MethodPost, fmt.Sprintf("%s?ticks=%d", *resetURL, ring), nil)
+		if rerr == nil {
+			if resp, err := rc.Do(req); err == nil {
+				_, _ = io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
+				if resp.StatusCode != http.StatusOK {
+					rep.MetricsErr = fmt.Sprintf("window reset status %d", resp.StatusCode)
+				}
+			} else if rep.MetricsErr == "" {
+				rep.MetricsErr = err.Error()
+			}
+		}
+	}
+	measureOn.Store(true)
+	if err := fetchMetrics(*metricsURL, rep.MetricsStart); err != nil {
+		rep.MetricsErr = err.Error()
+	}
+	winStart := time.Now()
+	time.Sleep(*duration)
+	winEnd := time.Now()
+	measureOn.Store(false)
+	if err := fetchMetrics(*metricsURL, rep.MetricsEnd); err != nil && rep.MetricsErr == "" {
+		rep.MetricsErr = err.Error()
+	}
+	close(stop)
+	wg.Wait()
+
+	rep.WindowSec = winEnd.Sub(winStart).Seconds()
+	var minS, maxS uint64 = ^uint64(0), 0
+	var totalSnap, totalBytes, totalPkts uint64
+	var winEv, totEv [7]uint64
+	for _, c := range clients {
+		s := c.snapWin.Load()
+		totalSnap += s
+		totalBytes += c.bytesWin.Load()
+		totalPkts += c.pktsWin.Load()
+		if s < minS {
+			minS = s
+		}
+		if s > maxS {
+			maxS = s
+		}
+		if s == 0 {
+			rep.Window.ZeroClientCount++
+		}
+		for k := 0; k < 7; k++ {
+			winEv[k] += c.evWin[k].Load()
+			totEv[k] += c.evTotal[k].Load()
+		}
+	}
+	if minS == ^uint64(0) {
+		minS = 0
+	}
+	rep.Window.Snapshots = totalSnap
+	rep.Window.MinPerClient = minS
+	rep.Window.MaxPerClient = maxS
+	rep.Window.BytesIn = totalBytes
+	rep.Window.PacketsIn = totalPkts
+	rep.Window.Events = eventMap(func(k int) uint64 { return winEv[k] })
+	if rep.WindowSec > 0 {
+		rep.Window.SnapshotHzPerClient = float64(totalSnap) / rep.WindowSec / float64(rep.Connected)
+	}
+	var allSnap, allBytes, allPkts uint64
+	for _, c := range clients {
+		c.mu.Lock()
+		allBytes += c.bytesIn
+		allPkts += c.packetsIn
+		c.mu.Unlock()
+		allSnap += c.snapTotal.Load()
+	}
+	rep.Total.Snapshots = allSnap
+	rep.Total.BytesIn = allBytes
+	rep.Total.PacketsIn = allPkts
+	rep.Total.Events = eventMap(func(k int) uint64 { return totEv[k] })
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	rep.BotProcess.Goroutines = runtime.NumGoroutine()
+	rep.BotProcess.HeapAlloc = ms.HeapAlloc
+	rep.BotProcess.HeapSys = ms.HeapSys
+	rep.BotProcess.TotalAlloc = ms.TotalAlloc
+	rep.BotProcess.NumGC = ms.NumGC
+	rep.BotProcess.GCPauseTotal = ms.PauseTotalNs
+	if err := writeReport(*reportPath, rep); err != nil {
+		fmt.Fprintln(os.Stderr, "write report:", err)
+		os.Exit(1)
+	}
+	for _, c := range clients {
+		c.close()
+	}
+	fmt.Printf("LOADBOT_OK clients=%d window=%.1fs snap_hz=%.1f snapshots=%d events=%v\n",
+		rep.Connected, rep.WindowSec, rep.Window.SnapshotHzPerClient, rep.Window.Snapshots, rep.Window.Events)
+}
+
+func writeReport(path string, rep report) error {
+	if path == "" {
+		return nil
+	}
+	raw, err := json.MarshalIndent(rep, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(raw, '\n'), 0o644)
+}

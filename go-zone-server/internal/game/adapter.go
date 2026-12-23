@@ -316,6 +316,10 @@ func (a *Adapter) Step(tick uint32, inputs map[zone.EntityID]protocol.Input, rew
 // clock): valid sample count, zero-clock samples, mean, p50/p95/p99, max.
 func (a *Adapter) TickTiming() TickTiming { return a.tickTiming.snapshot() }
 
+// ResetTickTiming clears the high-resolution tick ring/counters and sizes it
+// for a measurement window (acceptance-only window reset).
+func (a *Adapter) ResetTickTiming(n int) { a.tickTiming.resetWindow(n) }
+
 // SetNpcDebug enables publishing the NPC debug snapshot every tick.
 func (a *Adapter) SetNpcDebug(on bool) { a.npcDebug.Store(on) }
 

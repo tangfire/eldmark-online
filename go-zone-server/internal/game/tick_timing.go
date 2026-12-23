@@ -54,6 +54,22 @@ func (t *tickTiming) observe(ns int64) {
 	t.mu.Unlock()
 }
 
+// resetWindow resizes and clears the ring/counters so a measurement window
+// starts clean (used by the acceptance-only /debug/window/reset endpoint).
+func (t *tickTiming) resetWindow(n int) {
+	if n <= 0 {
+		n = TickTimingWindow
+	}
+	t.mu.Lock()
+	t.ring = make([]int64, n)
+	t.idx = 0
+	t.count = 0
+	t.zeros = 0
+	t.total = 0
+	t.max = 0
+	t.mu.Unlock()
+}
+
 func (t *tickTiming) snapshot() TickTiming {
 	t.mu.Lock()
 	defer t.mu.Unlock()

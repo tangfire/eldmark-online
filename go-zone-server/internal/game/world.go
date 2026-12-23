@@ -252,6 +252,16 @@ type World struct {
 	navSearchNanos atomic.Uint64
 	navSearchMax   atomic.Uint64
 	navSearchZero  atomic.Uint64
+	// M7-02 live gauges + projectile/status counters for standalone /metrics.
+	liveEntities      atomic.Uint64
+	liveNpcs          atomic.Uint64
+	liveProjectiles   atomic.Uint64
+	liveStatusEffects atomic.Uint64
+	projFired         atomic.Uint64
+	projImpact        atomic.Uint64
+	projExpired       atomic.Uint64
+	projPeak          atomic.Uint64
+	statusApplied     atomic.Uint64
 
 	// Reinforcements (M6-3C §E): living and dead adds called by a boss,
 	// keyed by the fortress they belong to ("" for a standalone boss) and a
@@ -314,6 +324,37 @@ func (w *World) HitsResolved() uint64   { return w.hitsResolved.Load() }
 func (w *World) HitsRejected() uint64   { return w.hitsRejected.Load() }
 func (w *World) Deaths() uint64         { return w.deaths.Load() }
 func (w *World) Respawns() uint64       { return w.respawns.Load() }
+
+// M7-02 standalone /metrics gauges (updated once per Step on the tick
+// goroutine; HTTP readers only load atomics).
+func (w *World) LiveEntities() uint64        { return w.liveEntities.Load() }
+func (w *World) LiveNpcs() uint64            { return w.liveNpcs.Load() }
+func (w *World) LiveProjectileCount() uint64 { return w.liveProjectiles.Load() }
+func (w *World) LiveStatusEffects() uint64   { return w.liveStatusEffects.Load() }
+func (w *World) ProjectilesFired() uint64    { return w.projFired.Load() }
+func (w *World) ProjectilesImpact() uint64   { return w.projImpact.Load() }
+func (w *World) ProjectilesExpired() uint64  { return w.projExpired.Load() }
+func (w *World) ProjectilesPeak() uint64     { return w.projPeak.Load() }
+func (w *World) StatusesApplied() uint64     { return w.statusApplied.Load() }
+
+func (w *World) publishLiveStats() {
+	var npcs, effects uint64
+	for _, e := range w.entities {
+		if e.Type == EntityNpc {
+			npcs++
+		}
+		effects += uint64(len(e.Effects))
+	}
+	w.liveEntities.Store(uint64(len(w.entities)))
+	w.liveNpcs.Store(npcs)
+	w.liveProjectiles.Store(uint64(len(w.projectiles)))
+	w.liveStatusEffects.Store(effects)
+	w.projFired.Store(uint64(w.projectileCounters.Fired))
+	w.projImpact.Store(uint64(w.projectileCounters.Impact))
+	w.projExpired.Store(uint64(w.projectileCounters.Expired))
+	w.projPeak.Store(uint64(w.projectileCounters.Peak))
+	w.statusApplied.Store(uint64(w.statusCounters.Applied))
+}
 
 // PatrolStuck counts bounded-recovery events: a patrolling NPC that could
 // not advance for MAX_STUCK checks skipped the unreachable point (M6-3A).
@@ -754,6 +795,7 @@ func (w *World) Step(tick uint32, inputs map[uint16]Input) {
 	if len(w.fortOrder) > 0 {
 		w.Arena.GateState = w.gateBlocker()
 	}
+	w.publishLiveStats()
 }
 
 // debugPlayerInput prints the input/combat state Combat.Step is about to

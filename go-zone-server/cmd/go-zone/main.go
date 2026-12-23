@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -87,6 +88,10 @@ func main() {
 			"publish NPC brain states every tick at /debug/npcs (acceptance harness, M6-3B)")
 		runID = flag.String("run-id", os.Getenv("ZONE_RUN_ID"),
 			"acceptance run id exported by /status and /metrics (default env ZONE_RUN_ID)")
+		joinLoadout = flag.String("join-loadout", "",
+			"M7-02 local acceptance fixture (no Nakama): assign joining players sword|bow|mixed weapons")
+		acceptanceControl = flag.Bool("acceptance-control", false,
+			"M7-02 local load harness: expose POST /debug/window/reset to align tick measurement windows")
 	)
 	flag.Parse()
 
@@ -206,6 +211,40 @@ func main() {
 	// on the tick goroutine).
 	// Declared before the sink closure: the party path reads the roster
 	// snapshot the heartbeat response syncs (assigned further down).
+	// M7-02 local acceptance fixture: without Nakama (Docker blocked) the
+	// standalone load harness can still exercise melee and bow/projectile/
+	// status paths through the same authoritative snapshot application as
+	// production. Never active unless -join-loadout is explicitly set.
+	if *nakamaAddr == "" && *joinLoadout != "" {
+		mode := *joinLoadout
+		if mode != "sword" && mode != "bow" && mode != "mixed" {
+			log.Error("join-loadout must be sword, bow or mixed", "value", mode)
+			os.Exit(2)
+		}
+		joinSeq := 0
+		adapter.SetCombatSnapshotHook(func(t game.CombatSnapshotTarget) {
+			weapon := uint16(0)
+			switch mode {
+			case "sword":
+				weapon = game.WeaponIDSwordShield
+			case "bow":
+				weapon = game.WeaponIDBow
+			case "mixed":
+				if joinSeq%2 == 1 {
+					weapon = game.WeaponIDBow
+				} else {
+					weapon = game.WeaponIDSwordShield
+				}
+				joinSeq++
+			}
+			adapter.QueueCombatSnapshot(t.NetID, game.CombatSnapshot{
+				PrimaryWeapon: int(weapon), Consumables: [2]int{3, 2},
+				Stats: game.DefaultCombatStats(), Version: 0,
+			})
+		})
+		log.Info("acceptance join loadout fixture enabled", "mode", mode)
+	}
+
 	var reporter *control.Reporter
 	if *nakamaAddr != "" {
 		settler := reward.NewSettler("http://"+*nakamaAddr, *nakamaServerKey,
@@ -482,6 +521,16 @@ func main() {
 			fmt.Fprintf(w, "game_hits_resolved %d\n", adapter.World().HitsResolved())
 			fmt.Fprintf(w, "game_hits_rejected %d\n", adapter.World().HitsRejected())
 			fmt.Fprintf(w, "game_deaths %d\n", adapter.World().Deaths())
+			fmt.Fprintf(w, "game_respawns %d\n", adapter.World().Respawns())
+			fmt.Fprintf(w, "game_live_entities %d\n", adapter.World().LiveEntities())
+			fmt.Fprintf(w, "game_live_npcs %d\n", adapter.World().LiveNpcs())
+			fmt.Fprintf(w, "game_live_projectiles %d\n", adapter.World().LiveProjectileCount())
+			fmt.Fprintf(w, "game_live_status_effects %d\n", adapter.World().LiveStatusEffects())
+			fmt.Fprintf(w, "game_projectiles_fired %d\n", adapter.World().ProjectilesFired())
+			fmt.Fprintf(w, "game_projectiles_impact %d\n", adapter.World().ProjectilesImpact())
+			fmt.Fprintf(w, "game_projectiles_expired %d\n", adapter.World().ProjectilesExpired())
+			fmt.Fprintf(w, "game_projectiles_peak %d\n", adapter.World().ProjectilesPeak())
+			fmt.Fprintf(w, "game_status_applied %d\n", adapter.World().StatusesApplied())
 			// M6-3A: bounded patrol recovery events (unreachable point skipped)
 			fmt.Fprintf(w, "game_patrol_stuck %d\n", adapter.World().PatrolStuck())
 			// M6-3B: navigation counters (searches, failures, replans,
@@ -510,6 +559,16 @@ func main() {
 			fmt.Fprintf(w, "game_tick_p95_us %.2f\n", tt.P95Us)
 			fmt.Fprintf(w, "game_tick_p99_us %.2f\n", tt.P99Us)
 			fmt.Fprintf(w, "game_tick_max_us %.2f\n", tt.MaxUs)
+			var ms runtime.MemStats
+			runtime.ReadMemStats(&ms)
+			fmt.Fprintf(w, "process_cpu_seconds %.6f\n", processCPUTime().Seconds())
+			fmt.Fprintf(w, "process_goroutines %d\n", runtime.NumGoroutine())
+			fmt.Fprintf(w, "process_heap_alloc_bytes %d\n", ms.HeapAlloc)
+			fmt.Fprintf(w, "process_heap_inuse_bytes %d\n", ms.HeapInuse)
+			fmt.Fprintf(w, "process_heap_sys_bytes %d\n", ms.HeapSys)
+			fmt.Fprintf(w, "process_total_alloc_bytes %d\n", ms.TotalAlloc)
+			fmt.Fprintf(w, "process_num_gc %d\n", ms.NumGC)
+			fmt.Fprintf(w, "process_gc_pause_total_ns %d\n", ms.PauseTotalNs)
 			if fortressPersistence != nil {
 				fs := fortressPersistence.Stats()
 				fmt.Fprintf(w, "game_fortress_persist_loaded %d\n", fs.Loaded)
@@ -534,6 +593,29 @@ func main() {
 				fmt.Fprintf(w, "game_fortress_persist_peak_in_flight %d\n", fs.PeakInFlight)
 			}
 		})
+		// M7-02 local load harness: align both tick percentile rings with the
+		// bot measurement window (never registered unless explicitly enabled).
+		if *acceptanceControl {
+			mux.HandleFunc("/debug/window/reset", func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost {
+					http.Error(w, "POST required", http.StatusMethodNotAllowed)
+					return
+				}
+				n := 0
+				if v := r.URL.Query().Get("ticks"); v != "" {
+					if parsed, err := strconv.Atoi(v); err == nil && parsed > 0 && parsed <= 1_000_000 {
+						n = parsed
+					}
+				}
+				if n == 0 {
+					n = 8192
+				}
+				metricsSet.SetTickWindow(n)
+				adapter.ResetTickTiming(n)
+				w.WriteHeader(http.StatusOK)
+				_, _ = fmt.Fprintf(w, "reset ticks=%d\n", n)
+			})
+		}
 		// M6-1: JSON capacity/tick snapshot for scripts and tests
 		// (requirement8: record every zone's tick, sessions and capacity).
 		if *npcDebug {
