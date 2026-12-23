@@ -48,6 +48,25 @@ jobs:
       - name: No-Docker demo (verifies required tests really ran)
         run: bash scripts/m6_4_demo.sh
 
+      - name: Windows PowerShell entry self-test (WSL-first, no bash, spaces, exit code)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\m7_ps_entry_selftest.ps1
+
+      - name: Windows PowerShell demo from non-project directory (clean checkout)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $script = (Resolve-Path "scripts\m6_4_demo.ps1").Path
+          Push-Location $env:RUNNER_TEMP
+          try {
+            powershell -NoProfile -ExecutionPolicy Bypass -File $script
+            $rc = $LASTEXITCODE
+            if ($rc -ne 0) { throw "PowerShell demo failed with rc=$rc" }
+          } finally {
+            Pop-Location
+          }
+
       - name: Zone vet/build/full tests
         run: |
           cd go-zone-server
@@ -55,11 +74,11 @@ jobs:
           go build ./...
           go test -count=1 -timeout 600s ./...
 
-      - name: Nakama vet/full tests
+      - name: Nakama vet/full tests (whole module)
         run: |
           cd nakama-server
           go vet ./...
-          go test -count=1 -timeout 300s .
+          go test -count=1 -timeout 300s ./...
 
       - name: Nakama plugin build (Linux, CGO)
         if: runner.os == 'Linux'
