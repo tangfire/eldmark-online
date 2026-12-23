@@ -302,16 +302,26 @@ func realZoneRespawnCount(b *bot, target uint16) int {
 	return n
 }
 
-// realZoneWaitRespawn waits until the bandit's RESPAWN event count exceeds
-// before (cmd/go-zone's bandit respawns the same body with RESPAWN, not a new
-// SPAWN), keeping the given bots alive with neutral inputs.
-func realZoneWaitRespawn(t *testing.T, watcher *bot, target uint16, before int, timeout time.Duration, idle ...*bot) {
+// realZoneWaitNextBandit waits for the bandit's next life after a death.
+// cmd/go-zone respawns the same body (RESPAWN event, same net id) when the
+// spawner clock is within the corpse window, and spawns a fresh body (SPAWN
+// event, new net id) when the clock is longer (the acceptance run uses an
+// 8 s respawn > 5 s corpse window, so a new SPAWN is expected). It keeps the
+// given bots alive with neutral inputs and returns the new target net id.
+func realZoneWaitNextBandit(t *testing.T, watcher *bot, oldTarget uint16, beforeSpawns, beforeRespawns int,
+	timeout time.Duration, idle ...*bot) uint16 {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	lastKeep := time.Now()
 	for time.Now().Before(deadline) {
-		if realZoneRespawnCount(watcher, target) > before {
-			return
+		ev, count, ok := realZoneLatestSpawn(t, watcher, "Bandit Swordsman")
+		if ok && count > beforeSpawns {
+			t.Logf("bandit respawn: new SPAWN id=%d count=%d", ev.Target, count)
+			return ev.Target
+		}
+		if realZoneRespawnCount(watcher, oldTarget) > beforeRespawns {
+			t.Logf("bandit respawn: same-body RESPAWN id=%d", oldTarget)
+			return oldTarget
 		}
 		if time.Since(lastKeep) > 250*time.Millisecond {
 			keepAliveTick(watcher)
@@ -322,7 +332,8 @@ func realZoneWaitRespawn(t *testing.T, watcher *bot, target uint16, before int, 
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("never saw respawn of bandit %d within %s", target, timeout)
+	t.Fatalf("never saw next bandit life after id %d within %s", oldTarget, timeout)
+	return 0
 }
 
 func realZoneKillBandit(t *testing.T, attacker, idle *bot, target uint16) {
@@ -434,15 +445,16 @@ func TestRealZoneProgression(t *testing.T) {
 	t.Logf("bandit initial spawn count=%d id=%d", count, target)
 
 	// Kill 1 by heroA (idle heroB keeps alive).
+	spawns, respawns := count, realZoneRespawnCount(heroA, target)
 	realZoneKillBandit(t, heroA, heroB, target)
 	t.Logf("kill #1 by heroA complete")
-	respawns := realZoneRespawnCount(heroA, target)
-	realZoneWaitRespawn(t, heroA, target, respawns, 16*time.Second, heroB)
+	target = realZoneWaitNextBandit(t, heroA, target, spawns, respawns, 16*time.Second, heroB)
 	// Kill 2 by heroB after respawn.
+	_, spawns, _ = realZoneLatestSpawn(t, heroA, "Bandit Swordsman")
+	respawns = realZoneRespawnCount(heroA, target)
 	realZoneKillBandit(t, heroB, heroA, target)
 	t.Logf("kill #2 by heroB complete")
-	respawns = realZoneRespawnCount(heroA, target)
-	realZoneWaitRespawn(t, heroA, target, respawns, 16*time.Second, heroB)
+	target = realZoneWaitNextBandit(t, heroA, target, spawns, respawns, 16*time.Second, heroB)
 	// Kill 3 by heroA (daily_patrol needs 2 kills on the same character).
 	realZoneKillBandit(t, heroA, heroB, target)
 	t.Logf("kill #3 by heroA complete")
