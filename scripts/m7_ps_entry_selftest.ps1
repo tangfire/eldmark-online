@@ -77,9 +77,6 @@ exit 0
 function Invoke-Case {
     param([string]$Name, [string]$Ps1, [hashtable]$Env, [int]$ExpectExit, [string[]]$MustContain = @(), [string[]]$MustNotContain = @())
     Restore-Env
-    foreach ($kv in $Env.GetEnumerator()) {
-        if ($kv.Key -eq "ProgramFilesX86") { ${env:ProgramFiles(x86)} = $kv.Value } else { Set-Item -Path ("env:" + $kv.Key) -Value $kv.Value }
-    }
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $powershellExe
     $psi.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $Ps1 + '"'
@@ -87,6 +84,11 @@ function Invoke-Case {
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.CreateNoWindow = $true
+    foreach ($kv in $Env.GetEnumerator()) {
+        $envName = $kv.Key
+        if ($envName -eq "ProgramFilesX86") { $envName = "ProgramFiles(x86)" }
+        $psi.EnvironmentVariables[$envName] = [string]$kv.Value
+    }
     $proc = [System.Diagnostics.Process]::Start($psi)
     $outTask = $proc.StandardOutput.ReadToEndAsync()
     $errTask = $proc.StandardError.ReadToEndAsync()
@@ -154,7 +156,7 @@ func main() {
 
     $fx = New-Fixture "fixture"
     $fxPs1 = Join-Path $fx "m6_4_demo.ps1"
-    $baseEnv = @{ ProgramFiles = $emptyDir; ProgramFilesX86 = $emptyDir; LocalAppData = $emptyDir; M7_STUB_MODE = "wsl" }
+    $baseEnv = @{ ProgramFiles = $emptyDir; ProgramFilesX86 = $emptyDir; LocalAppData = $emptyDir; M7_PS_TEST_NO_STANDARD_DIRS = "1"; M7_STUB_MODE = "wsl" }
 
     # 1) WSL bash first on PATH, real git.exe later: must pick Git Bash.
     $e = $baseEnv.Clone()
@@ -168,12 +170,12 @@ func main() {
     # 2) WSL bash on PATH, no git.exe, no standard Git install: clear error, no WSL execution.
     $e = $baseEnv.Clone()
     $e["Path"] = "$wslDir;$systemRoot\System32;$systemRoot"
-    Invoke-Case "wsl-only-rejected" $fxPs1 $e 2 @("Git Bash (Git for Windows) not found") @("FIXTURE_MARKER")
+    $null = Invoke-Case "wsl-only-rejected" $fxPs1 $e 2 @("Git Bash (Git for Windows) not found") @("FIXTURE_MARKER")
 
     # 3) No bash/git anywhere: clear error and exit code.
     $e = $baseEnv.Clone()
     $e["Path"] = $emptyDir
-    Invoke-Case "no-bash" $fxPs1 $e 2 @("Git Bash (Git for Windows) not found") @("FIXTURE_MARKER")
+    $null = Invoke-Case "no-bash" $fxPs1 $e 2 @("Git Bash (Git for Windows) not found") @("FIXTURE_MARKER")
 
     # 4) Git for Windows installation path contains spaces (directory junction).
     $spaceRoot = Join-Path $tmp "Git Install With Space"
@@ -192,20 +194,20 @@ func main() {
     $e = $baseEnv.Clone()
     $e["M7_STUB_MODE"] = "gitbash"
     $e["Path"] = "$onlyBashDir;$systemRoot\System32;$systemRoot"
-    Invoke-Case "only-git-bash-on-path" $fxPs1 $e 0 @("Using Git Bash:", "FIXTURE_MARKER OK")
+    $null = Invoke-Case "only-git-bash-on-path" $fxPs1 $e 0 @("Using Git Bash:", "FIXTURE_MARKER OK")
 
     # 6) Child process non-zero exit code must be propagated.
     $e = $baseEnv.Clone()
     $e["Path"] = "$gitRoot\cmd;$systemRoot\System32;$systemRoot"
     $e["M7_FIXTURE_EXIT"] = "7"
-    Invoke-Case "child-nonzero-exit" $fxPs1 $e 7 @("FIXTURE_MARKER OK")
+    $null = Invoke-Case "child-nonzero-exit" $fxPs1 $e 7 @("FIXTURE_MARKER OK")
 
     # 7) Launch from a non-project current directory via absolute path.
     $e = $baseEnv.Clone()
     $e["Path"] = "$gitRoot\cmd;$systemRoot\System32;$systemRoot"
     Push-Location $tmp
     try {
-        Invoke-Case "non-project-cwd" $fxPs1 $e 0 @("FIXTURE_MARKER OK")
+        $null = Invoke-Case "non-project-cwd" $fxPs1 $e 0 @("FIXTURE_MARKER OK")
     } finally { Pop-Location }
 } finally {
     Restore-Env

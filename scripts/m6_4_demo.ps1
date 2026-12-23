@@ -42,15 +42,18 @@ function Get-GitBashCandidates {
             $list.Add($bashCmd.Source)
         }
     }
-    # 3) Standard Git for Windows install locations.
-    if ($env:ProgramFiles) {
-        $list.Add((Join-Path $env:ProgramFiles "Git\bin\bash.exe"))
-    }
-    if (${env:ProgramFiles(x86)}) {
-        $list.Add((Join-Path ${env:ProgramFiles(x86)} "Git\bin\bash.exe"))
-    }
-    if ($env:LOCALAPPDATA) {
-        $list.Add((Join-Path $env:LOCALAPPDATA "Programs\Git\bin\bash.exe"))
+    # 3) Standard Git for Windows install locations. The env switch below is
+    #    only a selftest seam (simulate a host without any Git for Windows).
+    if (-not $env:M7_PS_TEST_NO_STANDARD_DIRS) {
+        if ($env:ProgramFiles) {
+            $list.Add((Join-Path $env:ProgramFiles "Git\bin\bash.exe"))
+        }
+        if (${env:ProgramFiles(x86)}) {
+            $list.Add((Join-Path ${env:ProgramFiles(x86)} "Git\bin\bash.exe"))
+        }
+        if ($env:LOCALAPPDATA) {
+            $list.Add((Join-Path $env:LOCALAPPDATA "Programs\Git\bin\bash.exe"))
+        }
     }
     return $list
 }
