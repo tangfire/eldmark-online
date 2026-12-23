@@ -23,6 +23,7 @@ LOAD_NPC_RADIUS="${M7_LOAD_NPC_RADIUS:-3.5}"
 LOAD_AIM="${M7_LOAD_AIM:-dummy}"
 LOAD_DIAG="${M7_LOAD_DIAG:-0}"
 LOAD_DIAG_SLOW="${M7_LOAD_DIAG_SLOW:-8ms}"
+LOAD_DIAG_MAX="${M7_LOAD_DIAG_MAX:-256}"
 LOAD_SAMPLE="${M7_LOAD_SAMPLE_INTERVAL:-1s}"
 SCEN="$OUT/$LABEL"
 BIN="$OUT/_bin"
@@ -74,7 +75,7 @@ else
   ZONE_ARGS+=( -npc -fortress -fortress-store file -fortress-state "$SCEN/fortress-state.json" )
 fi
 if [ "$LOAD_DIAG" = "1" ]; then
-  ZONE_ARGS+=( -tick-diag -tick-diag-slow "$LOAD_DIAG_SLOW" )
+  ZONE_ARGS+=( -tick-diag -tick-diag-slow "$LOAD_DIAG_SLOW" -tick-diag-max-slow "$LOAD_DIAG_MAX" )
 fi
 "$BIN/go-zone$EXE" "${ZONE_ARGS[@]}" > "$SCEN/zone.log" 2>&1 &
 ZPID=$!

@@ -8,6 +8,47 @@ import (
 	"testing"
 )
 
+// navNodesConnected is an unbounded BFS over the same snapped-node graph the
+// A* uses (same layer masks, gate flags and realm filtering). It answers
+// whether a path exists at all, independent of NpcNavMaxExpansions.
+func navNodesConnected(ng *navGrid, start, goal navNode, realm int, gate *GateBlocker) bool {
+	if start == goal {
+		return true
+	}
+	blockedGate := gateBlocksRealm(realm, gate)
+	seen := map[navNode]bool{start: true}
+	queue := []navNode{start}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for d, dir := range navDirs {
+			mask, egate := ng.layerMask(int(cur.gx), int(cur.gz), int(cur.li), d)
+			if mask == 0 {
+				continue
+			}
+			nx, nz := int(cur.gx)+dir[0], int(cur.gz)+dir[1]
+			layers := ng.cell(nx, nz).layers
+			for ti := range layers {
+				if mask&(1<<uint(ti)) == 0 {
+					continue
+				}
+				if blockedGate && (layers[ti].gate || egate&(1<<uint(ti)) != 0) {
+					continue
+				}
+				nd := navNode{int32(nx), int32(nz), int8(ti)}
+				if nd == goal {
+					return true
+				}
+				if !seen[nd] {
+					seen[nd] = true
+					queue = append(queue, nd)
+				}
+			}
+		}
+	}
+	return false
+}
+
 // M7-03 §C replay: load navigation failure records captured from a real zone
 // (/debug/nav-failures) and replay them on the real Vado geometry. The test
 // is gated by M7_NAV_REPLAY=<path> so normal test runs are unaffected; it
@@ -53,6 +94,11 @@ func TestNavFailureReplay(t *testing.T) {
 		adjustedStartSnapFail   int
 		verticalDeltas          []float64
 		unreachable             int
+		unreachableIsolated     int
+		unreachableConnected    int
+		budget                  int
+		budgetReachable         int
+		budgetIsolated          int
 		replayMismatch          int
 	}
 	var sum summary
@@ -138,14 +184,42 @@ func TestNavFailureReplay(t *testing.T) {
 					i, rec.Tick, rec.From.X, rec.From.Y, rec.From.Z, rec.To.X, rec.To.Y, rec.To.Z,
 					bestLayerY, bestDist, bestDelta, withinTol, gateBlocked, bestLayerY, reached2, reason2, len(path2))
 			}
-		} else if rec.Reason == "unreachable" {
-			sum.unreachable++
-			ng.mu.Lock()
-			layers := append([]navLayer(nil), ng.cell(int(math.Floor(rec.To.X)), int(math.Floor(rec.To.Z))).layers...)
-			ng.mu.Unlock()
-			if i < 100 && sum.unreachable <= 6 {
-				t.Logf("replay-unreachable tick=%d from=(%.2f,%.2f,%.2f) to=(%.2f,%.2f,%.2f) goalCellLayers=%d expansions=%d",
-					rec.Tick, rec.From.X, rec.From.Y, rec.From.Z, rec.To.X, rec.To.Y, rec.To.Z, len(layers), rec.Expansions)
+		} else if rec.Reason == "unreachable" || rec.Reason == "search_budget_exhausted" {
+			// Verify the recorded reason against the actual nav graph with an
+			// unbounded BFS (same snapped endpoints/edges/gate): budget means
+			// the goal is connected but A* stopped at 4096 expansions;
+			// unreachable means the endpoints are in different components.
+			start, okS := ng.snapNode(rec.From, NpcNavStartSnap, rec.Realm, gate)
+			goal, okG := ng.snapNode(rec.To, NpcNavGoalSnap, rec.Realm, gate)
+			connected := false
+			if okS && okG {
+				ng.mu.Lock()
+				connected = navNodesConnected(ng, start, goal, rec.Realm, gate)
+				ng.mu.Unlock()
+			}
+			if rec.Reason == "unreachable" {
+				sum.unreachable++
+				if connected {
+					sum.unreachableConnected++
+					t.Errorf("record %d tick=%d reason=unreachable but unbounded BFS found a path", i, rec.Tick)
+				} else {
+					sum.unreachableIsolated++
+				}
+				if i < 100 && sum.unreachable <= 6 {
+					t.Logf("replay-unreachable tick=%d from=(%.2f,%.2f,%.2f) to=(%.2f,%.2f,%.2f) connected=%v expansions=%d",
+						rec.Tick, rec.From.X, rec.From.Y, rec.From.Z, rec.To.X, rec.To.Y, rec.To.Z, connected, rec.Expansions)
+				}
+			} else {
+				sum.budget++
+				if connected {
+					sum.budgetReachable++
+				} else {
+					sum.budgetIsolated++
+				}
+				if i < 100 && sum.budget <= 6 {
+					t.Logf("replay-budget tick=%d from=(%.2f,%.2f,%.2f) to=(%.2f,%.2f,%.2f) connected=%v expansions=%d",
+						rec.Tick, rec.From.X, rec.From.Y, rec.From.Z, rec.To.X, rec.To.Y, rec.To.Z, connected, rec.Expansions)
+				}
 			}
 		}
 	}
@@ -163,6 +237,8 @@ func TestNavFailureReplay(t *testing.T) {
 		sum.total, sum.matched, sum.replayMismatch, sum.goalSnap, sum.goalSnapVertical, sum.goalSnapNoLayer,
 		sum.goalSnapWithinTolerance, sum.goalSnapGateBlocked, sum.adjustedReachable, sum.adjustedUnreachable,
 		sum.adjustedStartSnapFail, minDelta, median, maxDelta, sum.unreachable)
+	t.Logf("NAV_REPLAY_REACHABILITY unreachableIsolated=%d unreachableConnected=%d budget=%d budgetReachable=%d budgetIsolated=%d",
+		sum.unreachableIsolated, sum.unreachableConnected, sum.budget, sum.budgetReachable, sum.budgetIsolated)
 	if sum.replayMismatch != 0 {
 		t.Fatalf("replay mismatches = %d", sum.replayMismatch)
 	}
