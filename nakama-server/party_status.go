@@ -375,8 +375,14 @@ func startPartyStatusTicker(ctx context.Context, deps partyStatusDeps) (stop fun
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	partyStatusCancel = cancel
+	// done lets stop() wait for the single ticker goroutine to leave its
+	// select loop: cancelling the context alone is asynchronous, so a tick
+	// already in progress could still push one frame after stop returned
+	// (flaky TestPartyStatusTickerLifecycle: frames continued after stop).
+	done := make(chan struct{})
 
 	go func() {
+		defer close(done)
 		// the grid ticker: phase resolution + retries; the FRAME and
 		// FETCH cadence stay deps.every (see lastPull below)
 		ticker := time.NewTicker(partywire.StatusGrid(deps.every))
@@ -488,6 +494,9 @@ func startPartyStatusTicker(ctx context.Context, deps partyStatusDeps) (stop fun
 			partyStatusCancel = nil
 		}
 		partyStatusMu.Unlock()
+		// Wait for the loop to exit so no frame can be pushed after stop
+		// returns; idempotent callers re-enter after done is already closed.
+		<-done
 	}, true
 }
 
