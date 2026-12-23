@@ -16,6 +16,14 @@ CLIENTS="${M7_LOAD_CLIENTS:-16}"
 WARMUP="${M7_LOAD_WARMUP:-15s}"
 DURATION="${M7_LOAD_DURATION:-60s}"
 TICKET_KEY="${M7_LOAD_TICKET_KEY:-m7-standalone-key}"
+LOAD_NPCS="${M7_LOAD_NPCS:-0}"
+LOAD_NPC_HP="${M7_LOAD_NPC_HP:-4000}"
+LOAD_NPC_RESPAWN="${M7_LOAD_NPC_RESPAWN:-4s}"
+LOAD_NPC_RADIUS="${M7_LOAD_NPC_RADIUS:-3.5}"
+LOAD_AIM="${M7_LOAD_AIM:-dummy}"
+LOAD_DIAG="${M7_LOAD_DIAG:-0}"
+LOAD_DIAG_SLOW="${M7_LOAD_DIAG_SLOW:-8ms}"
+LOAD_SAMPLE="${M7_LOAD_SAMPLE_INTERVAL:-1s}"
 SCEN="$OUT/$LABEL"
 BIN="$OUT/_bin"
 mkdir -p "$SCEN" "$BIN"
@@ -50,13 +58,25 @@ PY
 read -r ZPORT MPORT <<< "$(printf '%s' "$PORTS" | tr -d '\r')"
 
 rm -f "$SCEN/fortress-state.json" "$SCEN/zone-metrics-start.txt" "$SCEN/zone-metrics-end.txt" \
-      "$SCEN/bot.json" "$SCEN/summary.json"
-"$BIN/go-zone$EXE" \
-  -addr "127.0.0.1:$ZPORT" -metrics "127.0.0.1:$MPORT" \
-  -ticket-key "$TICKET_KEY" -zone vado_gris -max-players 64 \
-  -npc -fortress -fortress-store file -fortress-state "$SCEN/fortress-state.json" \
-  -join-loadout mixed -acceptance-control -run-id "$LABEL" \
-  > "$SCEN/zone.log" 2>&1 &
+      "$SCEN/bot.json" "$SCEN/summary.json" "$SCEN/nav-failures.json" "$SCEN/zone-tick-diag.json"
+ZONE_ARGS=(
+  -addr "127.0.0.1:$ZPORT" -metrics "127.0.0.1:$MPORT"
+  -ticket-key "$TICKET_KEY" -zone vado_gris -max-players 64
+  -join-loadout mixed -acceptance-control -run-id "$LABEL"
+)
+if [ "$LOAD_NPCS" -gt 0 ]; then
+  # M7-03 sustained NPC load fixture: explicit test configuration recorded in
+  # the report; bots use -aim=nearest to fight these NPCs directly.
+  ZONE_ARGS+=( -dummy=false -load-npcs "$LOAD_NPCS" -load-npc-hp "$LOAD_NPC_HP"
+    -load-npc-respawn "$LOAD_NPC_RESPAWN" -load-npc-radius "$LOAD_NPC_RADIUS" )
+else
+  # M7-02 natural kill scenario (bandit + fortress), unchanged.
+  ZONE_ARGS+=( -npc -fortress -fortress-store file -fortress-state "$SCEN/fortress-state.json" )
+fi
+if [ "$LOAD_DIAG" = "1" ]; then
+  ZONE_ARGS+=( -tick-diag -tick-diag-slow "$LOAD_DIAG_SLOW" )
+fi
+"$BIN/go-zone$EXE" "${ZONE_ARGS[@]}" > "$SCEN/zone.log" 2>&1 &
 ZPID=$!
 cleanup() {
   if kill -0 "$ZPID" 2>/dev/null; then
@@ -76,14 +96,25 @@ for _ in $(seq 1 150); do
 done
 [ "$UP" = "1" ] || { echo "zone metrics did not come up" >&2; tail -20 "$SCEN/zone.log" >&2; exit 1; }
 
-"$BIN/m7-loadbot$EXE" \
-  -addr "127.0.0.1:$ZPORT" -zone vado_gris -ticket-key "$TICKET_KEY" \
-  -clients "$CLIENTS" -warmup "$WARMUP" -duration "$DURATION" \
-  -report "$SCEN/bot.json" \
-  -metrics-url "http://127.0.0.1:$MPORT/metrics" \
-  -window-reset-url "http://127.0.0.1:$MPORT/debug/window/reset" \
-  -out-dir "$SCEN" > "$SCEN/bot.log" 2>&1
+BOT_ARGS=(
+  -addr "127.0.0.1:$ZPORT" -zone vado_gris -ticket-key "$TICKET_KEY"
+  -clients "$CLIENTS" -warmup "$WARMUP" -duration "$DURATION"
+  -report "$SCEN/bot.json" -aim "$LOAD_AIM" -sample-interval "$LOAD_SAMPLE"
+  -metrics-url "http://127.0.0.1:$MPORT/metrics"
+  -window-reset-url "http://127.0.0.1:$MPORT/debug/window/reset"
+  -out-dir "$SCEN"
+)
+if [ "$LOAD_DIAG" = "1" ]; then
+  BOT_ARGS+=( -diag-url "http://127.0.0.1:$MPORT/debug/tick-diag" -diag-out "$SCEN/zone-tick-diag.json" )
+fi
+set +e
+"$BIN/m7-loadbot$EXE" "${BOT_ARGS[@]}" > "$SCEN/bot.log" 2>&1
 BOTRC=$?
+set -e
+curl -fsS --max-time 2 "http://127.0.0.1:$MPORT/debug/nav-failures" > "$SCEN/nav-failures.json" 2>/dev/null || true
+if [ "$LOAD_DIAG" = "1" ] && [ ! -s "$SCEN/zone-tick-diag.json" ]; then
+  curl -fsS --max-time 2 "http://127.0.0.1:$MPORT/debug/tick-diag" > "$SCEN/zone-tick-diag.json" 2>/dev/null || true
+fi
 cleanup
 trap - EXIT
 if [ "$BOTRC" -ne 0 ]; then
@@ -91,7 +122,11 @@ if [ "$BOTRC" -ne 0 ]; then
   tail -5 "$SCEN/bot.log" >&2
   exit "$BOTRC"
 fi
-[ -s "$SCEN/fortress-state.json" ] || { echo "fortress state file missing/empty" >&2; exit 1; }
+if [ "$LOAD_NPCS" -le 0 ]; then
+  [ -s "$SCEN/fortress-state.json" ] || { echo "fortress state file missing/empty" >&2; exit 1; }
+fi
 
-"$PY" "$ROOT/scripts/m7_standalone_summary.py" --scenario "$SCEN" --clients "$CLIENTS" \
-  --label "$LABEL" | tee "$SCEN/summary.txt"
+SUMMARY_ARGS=(--scenario "$SCEN" --clients "$CLIENTS" --label "$LABEL")
+if [ "$LOAD_NPCS" -gt 0 ]; then SUMMARY_ARGS+=(--require-npc-load); fi
+if [ "$LOAD_NPCS" -gt 0 ]; then SUMMARY_ARGS+=(--npc-config "npcs=$LOAD_NPCS hp=$LOAD_NPC_HP respawn=$LOAD_NPC_RESPAWN radius=$LOAD_NPC_RADIUS"); fi
+"$PY" "$ROOT/scripts/m7_standalone_summary.py" "${SUMMARY_ARGS[@]}" | tee "$SCEN/summary.txt"

@@ -669,19 +669,54 @@ func navHeuristic(ax, az, bx, bz int32) float64 {
 	return (dx + dz - 2*diag + diag*math.Sqrt2) * NpcNavCellSize
 }
 
+// NavFailReason classifies why a bounded navigation search did not reach its
+// goal (M7-03 §C: observed failure classification, not inferred from totals).
+type NavFailReason uint8
+
+const (
+	NavFailNone NavFailReason = iota
+	NavFailNoGeometry
+	NavFailStartSnap
+	NavFailGoalSnap
+	NavFailBudget
+	NavFailUnreachable
+	NavFailPathTooLong
+)
+
+func (r NavFailReason) String() string {
+	switch r {
+	case NavFailNone:
+		return "ok"
+	case NavFailNoGeometry:
+		return "no_geometry"
+	case NavFailStartSnap:
+		return "start_snap_failed"
+	case NavFailGoalSnap:
+		return "goal_snap_failed"
+	case NavFailBudget:
+		return "search_budget_exhausted"
+	case NavFailUnreachable:
+		return "unreachable"
+	case NavFailPathTooLong:
+		return "path_too_long"
+	}
+	return "unknown"
+}
+
 // findPath runs the bounded A* from the snapped start to the snapped goal.
 // Returns the path of cell centers (start first) and whether the goal node
 // was reached; when it was not, the path ends at the explored node closest
 // to the goal (the original navmesh returns the reachable point closest to
-// the destination too).
-func (n *navGrid) findPath(from, to Vec3, realm int, gate *GateBlocker) ([]Vec3, bool) {
+// the destination too). The failure reason and expansions are returned for
+// the M7-03 diagnostics (counters/ring) without changing the path contract.
+func (n *navGrid) findPath(from, to Vec3, realm int, gate *GateBlocker) ([]Vec3, bool, NavFailReason, int) {
 	start, okS := n.snapNode(from, NpcNavStartSnap, realm, gate)
 	if !okS {
-		return nil, false
+		return nil, false, NavFailStartSnap, 0
 	}
 	goal, okG := n.snapNode(to, NpcNavGoalSnap, realm, gate)
 	if !okG {
-		return nil, false
+		return nil, false, NavFailGoalSnap, 0
 	}
 	blockedGate := gateBlocksRealm(realm, gate)
 
@@ -774,8 +809,16 @@ func (n *navGrid) findPath(from, to Vec3, realm int, gate *GateBlocker) ([]Vec3,
 	for i := bestIdx; i >= 0; i = parent[i] {
 		chain = append(chain, i)
 	}
+	reason := NavFailNone
+	if !reached {
+		if expansions >= NpcNavMaxExpansions {
+			reason = NavFailBudget
+		} else {
+			reason = NavFailUnreachable
+		}
+	}
 	if len(chain) > NpcNavMaxPathNodes {
-		return nil, false
+		return nil, false, NavFailPathTooLong, expansions
 	}
 	path := make([]Vec3, 0, len(chain))
 	for i := len(chain) - 1; i >= 0; i-- {
@@ -784,7 +827,7 @@ func (n *navGrid) findPath(from, to Vec3, realm int, gate *GateBlocker) ([]Vec3,
 		y := n.cell(int(nd.gx), int(nd.gz)).layers[nd.li].y
 		path = append(path, Vec3{X: cx, Y: y, Z: cz})
 	}
-	return path, reached
+	return path, reached, reason, expansions
 }
 
 // --- straight-line walk check + smoothing ------------------------------------
@@ -902,7 +945,7 @@ func (w *World) NavPath(from, to Vec3, realm int) []Vec3 {
 	gate := w.gateBlocker()
 	ng.mu.Lock()
 	start := monotonicNanos()
-	path, reached := ng.findPath(from, to, realm, gate)
+	path, reached, reason, expansions := ng.findPath(from, to, realm, gate)
 	if len(path) > 0 {
 		path = ng.smooth(path, realm, gate)
 	}
@@ -924,6 +967,23 @@ func (w *World) NavPath(from, to Vec3, realm int) []Vec3 {
 	}
 	if !reached {
 		w.navFailures.Add(1)
+		switch reason {
+		case NavFailStartSnap:
+			w.navFailStart.Add(1)
+		case NavFailGoalSnap:
+			w.navFailGoal.Add(1)
+		case NavFailBudget:
+			w.navFailBudget.Add(1)
+		case NavFailUnreachable:
+			w.navFailUnreachable.Add(1)
+		case NavFailPathTooLong:
+			w.navFailPathLen.Add(1)
+		}
+		w.recordNavFailure(NavFailureRecord{
+			Tick: w.Tick, From: from, To: to, Realm: realm,
+			Reason: reason.String(), Expansions: expansions,
+			GateBlocked: gateBlocksRealm(realm, gate),
+		})
 	}
 	return path
 }

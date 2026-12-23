@@ -1122,6 +1122,9 @@ func (b *NpcBrain) arriveHome(tick uint32, yaw float64, self *Entity) {
 // and rests (then resumes its patrol after the rest), otherwise it goes
 // home (beginReturn -> RETURN).
 func (b *NpcBrain) loseTarget(tick uint32, self *Entity, w *World) {
+	if w != nil {
+		w.npcTargetLost.Add(1)
+	}
 	w.releaseNpcTokens(b.NetID)
 	b.targetID = 0
 	b.tokenTarget = 0

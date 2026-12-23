@@ -400,6 +400,11 @@ func (w *World) applyPulseDamage(target *Entity, sourceID uint16, st *StatusDef,
 			target.Npc.onDeath(tick, w)
 		}
 		w.deaths.Add(1)
+		if target.Type == EntityNpc {
+			w.npcDeaths.Add(1)
+		} else if target.Type == EntityPlayer {
+			w.playerDeaths.Add(1)
+		}
 		w.emit(EventBody{Tick: tick, Kind: protocol.EventDeath, Target: target.NetID, Killer: sourceID})
 		if sourceID != 0 {
 			w.emit(EventBody{Tick: tick, Kind: protocol.EventKill, Target: target.NetID, Killer: sourceID})

@@ -47,6 +47,8 @@ type Adapter struct {
 	// millisecond ticks as zero samples on Windows hosts whose time.Now
 	// has ~0.5 ms granularity.
 	tickTiming tickTiming
+	// M7-03 bounded tick diagnostics (nil = disabled, production path unchanged).
+	diag *TickDiagnostics
 	// Combat snapshot integration (M6-4 §E): Join notifies the background
 	// fetcher (non-blocking), the fetched snapshots queue here and Step
 	// applies them to the matching player before advancing the world.
@@ -291,6 +293,9 @@ func (a *Adapter) Leave(entity zone.EntityID, reason uint8) {
 // parameters the combat resolver reads and advances the world one tick.
 func (a *Adapter) Step(tick uint32, inputs map[zone.EntityID]protocol.Input, rewind map[zone.EntityID]zone.RewindParams) {
 	start := monotonicNanos()
+	if a.diag != nil {
+		a.diag.BeginAdapterStep(tick, start)
+	}
 	a.applyPendingCombatSnapshots()
 	a.applyPendingConsumeResults(tick)
 	converted := make(map[uint16]Input, len(inputs))
@@ -309,7 +314,11 @@ func (a *Adapter) Step(tick uint32, inputs map[zone.EntityID]protocol.Input, rew
 	if a.npcDebug.Load() {
 		a.npcDebugSnap.Store(a.world.NpcDebugSnapshot(tick))
 	}
-	a.tickTiming.observe(monotonicNanos() - start)
+	end := monotonicNanos()
+	a.tickTiming.observe(end - start)
+	if a.diag != nil {
+		a.diag.EndAdapterStep(tick, start, end)
+	}
 }
 
 // TickTiming returns the adapter Step wall-time statistics (high-resolution
@@ -319,6 +328,9 @@ func (a *Adapter) TickTiming() TickTiming { return a.tickTiming.snapshot() }
 // ResetTickTiming clears the high-resolution tick ring/counters and sizes it
 // for a measurement window (acceptance-only window reset).
 func (a *Adapter) ResetTickTiming(n int) { a.tickTiming.resetWindow(n) }
+
+// SetTickDiagnostics enables bounded per-tick diagnostics (nil disables).
+func (a *Adapter) SetTickDiagnostics(d *TickDiagnostics) { a.diag = d }
 
 // SetNpcDebug enables publishing the NPC debug snapshot every tick.
 func (a *Adapter) SetNpcDebug(on bool) { a.npcDebug.Store(on) }
@@ -398,13 +410,17 @@ func (a *Adapter) publishChatSnapshot(tick uint32) {
 
 // DrainEvents returns world events in wire form (Seq left for the actor).
 func (a *Adapter) DrainEvents() []protocol.Event {
+	start := monotonicNanos()
 	bodies := a.world.DrainEvents()
-	if len(bodies) == 0 {
-		return nil
+	var out []protocol.Event
+	if len(bodies) > 0 {
+		out = make([]protocol.Event, 0, len(bodies))
+		for _, b := range bodies {
+			out = append(out, eventFromBody(b))
+		}
 	}
-	out := make([]protocol.Event, 0, len(bodies))
-	for _, b := range bodies {
-		out = append(out, eventFromBody(b))
+	if a.diag != nil {
+		a.diag.ObserveDrain(start, monotonicNanos(), len(out))
 	}
 	return out
 }
@@ -424,16 +440,28 @@ func eventFromBody(b EventBody) protocol.Event {
 
 // OwnState is the recipient's authoritative snapshot state.
 func (a *Adapter) OwnState(entity zone.EntityID, tick uint32) (protocol.OwnState, bool) {
+	start := monotonicNanos()
 	e := a.world.Entity(uint16(entity))
-	if e == nil {
-		return protocol.OwnState{}, false
+	var out protocol.OwnState
+	ok := false
+	if e != nil {
+		out = a.world.BuildOwnState(e, tick)
+		ok = true
 	}
-	return a.world.BuildOwnState(e, tick), true
+	if a.diag != nil {
+		a.diag.ObserveOwnState(tick, start, monotonicNanos())
+	}
+	return out, ok
 }
 
 // EntityRecords lists the other entities the recipient can see.
 func (a *Adapter) EntityRecords(entity zone.EntityID) []protocol.EntityRecord {
-	return a.world.EntityRecords(uint16(entity))
+	start := monotonicNanos()
+	out := a.world.EntityRecords(uint16(entity))
+	if a.diag != nil {
+		a.diag.ObserveEntityRecords(start, monotonicNanos(), len(out))
+	}
+	return out
 }
 
 // World exposes the underlying simulation (tests and metrics use it).

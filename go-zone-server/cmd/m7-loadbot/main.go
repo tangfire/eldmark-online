@@ -22,6 +22,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -248,7 +250,7 @@ func quantizePitch(pitch float64) int16 {
 	return int16(math.Round(pitch / (math.Pi / 2) * 32767))
 }
 
-func (c *client) drive(stop <-chan struct{}, idx int) {
+func (c *client) drive(stop <-chan struct{}, idx int, aimNearest bool) {
 	prevTick, prevButtons := uint32(0), uint16(0)
 	var prevMoveX, prevMoveY int8
 	nextTick := uint32(0)
@@ -280,19 +282,52 @@ func (c *client) drive(stop <-chan struct{}, idx int) {
 		rel := (int(tick) + idx*29) % 240
 		own := game.Vec3{X: float64(snap.Own.X), Y: float64(snap.Own.Y), Z: float64(snap.Own.Z)}
 		target := game.VadoDummyPos().Add(game.Vec3{Y: 0.9})
+		targetDist := -1.0
+		if aimNearest {
+			best := math.Inf(1)
+			found := false
+			for _, e := range snap.Entities {
+				if e.Flags&protocol.EntFlagPlayer != 0 {
+					continue
+				}
+				dx, dy, dz := float64(e.X)-own.X, float64(e.Y)-own.Y, float64(e.Z)-own.Z
+				d2 := dx*dx + dy*dy + dz*dz
+				if d2 < best {
+					best = d2
+					target = game.Vec3{X: float64(e.X), Y: float64(e.Y) + 0.9, Z: float64(e.Z)}
+					found = true
+				}
+			}
+			if found {
+				targetDist = math.Sqrt(best)
+			}
+		}
 		yaw, pitch := game.AimLookFor(own, target, false)
 		aimYaw, aimPitch := quantizeYaw(yaw), quantizePitch(pitch)
 
 		var moveX, moveY int8
-		switch {
-		case rel < 45:
-			moveY = 100
-		case rel < 90:
-			moveY = -100
-		case rel < 120:
-			moveX = -90
-		default:
-			moveX = 90
+		if aimNearest && targetDist >= 0 {
+			switch {
+			case targetDist > 2.2:
+				moveY = 110
+				moveX = int8((idx%3 - 1) * 25)
+			case targetDist < 1.5:
+				moveY = -70
+				moveX = 60
+			default:
+				moveX = 90
+			}
+		} else {
+			switch {
+			case rel < 45:
+				moveY = 100
+			case rel < 90:
+				moveY = -100
+			case rel < 120:
+				moveX = -90
+			default:
+				moveX = 90
+			}
 		}
 		var buttons uint16
 		if sword {
@@ -350,6 +385,94 @@ func (c *client) drive(stop <-chan struct{}, idx int) {
 	}
 }
 
+type worldSample struct {
+	Sec               float64 `json:"sec"`
+	Tick              int64   `json:"tick"`
+	Sessions          int64   `json:"sessions"`
+	LiveEntities      int64   `json:"live_entities"`
+	LiveNpcs          int64   `json:"live_npcs"`
+	NpcsEngaged       int64   `json:"npcs_engaged"`
+	LiveProjectiles   int64   `json:"live_projectiles"`
+	LiveStatuses      int64   `json:"live_status_effects"`
+	Attacks           int64   `json:"attacks"`
+	Hits              int64   `json:"hits"`
+	Deaths            int64   `json:"deaths"`
+	NpcDeaths         int64   `json:"npc_deaths"`
+	PlayerDeaths      int64   `json:"player_deaths"`
+	Respawns          int64   `json:"respawns"`
+	NpcRespawns       int64   `json:"npc_respawns"`
+	PlayerRespawns    int64   `json:"player_respawns"`
+	NpcReinforcements int64   `json:"npc_reinforcements"`
+	NpcTargetLost     int64   `json:"npc_target_lost"`
+	NavSearches       int64   `json:"nav_searches"`
+	NavFailures       int64   `json:"nav_failures"`
+	NavStalls         int64   `json:"nav_stalls"`
+	NavFailStart      int64   `json:"nav_fail_start_snap"`
+	NavFailGoal       int64   `json:"nav_fail_goal_snap"`
+	NavFailBudget     int64   `json:"nav_fail_budget"`
+	NavFailUnreach    int64   `json:"nav_fail_unreachable"`
+	NavFailPathLen    int64   `json:"nav_fail_path_too_long"`
+}
+
+func fetchMetricsMap(url string) (map[string]int64, error) {
+	hc := &http.Client{Timeout: 1500 * time.Millisecond}
+	resp, err := hc.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]int64{}
+	for _, line := range strings.Split(string(body), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		parts := strings.Fields(line)
+		if len(parts) < 2 {
+			continue
+		}
+		if v, err := strconv.ParseInt(parts[1], 10, 64); err == nil {
+			out[parts[0]] = v
+		}
+	}
+	return out, nil
+}
+
+func buildWorldSample(sec float64, m map[string]int64) worldSample {
+	return worldSample{
+		Sec: sec, Tick: m["tickfire_zone_ticks"], Sessions: m["tickfire_zone_sessions"],
+		LiveEntities: m["game_live_entities"], LiveNpcs: m["game_live_npcs"],
+		NpcsEngaged: m["game_live_npcs_engaged"], LiveProjectiles: m["game_live_projectiles"],
+		LiveStatuses: m["game_live_status_effects"],
+		Attacks:      m["game_attacks_started"], Hits: m["game_hits_resolved"], Deaths: m["game_deaths"],
+		NpcDeaths: m["game_npc_deaths"], PlayerDeaths: m["game_player_deaths"], Respawns: m["game_respawns"],
+		NpcRespawns: m["game_npc_respawns"], PlayerRespawns: m["game_player_respawns"],
+		NpcReinforcements: m["game_npc_reinforcements"], NpcTargetLost: m["game_npc_target_lost"],
+		NavSearches: m["game_nav_searches"], NavFailures: m["game_nav_failures"], NavStalls: m["game_nav_stalls"],
+		NavFailStart: m["game_nav_fail_start_snap"], NavFailGoal: m["game_nav_fail_goal_snap"],
+		NavFailBudget: m["game_nav_fail_budget"], NavFailUnreach: m["game_nav_fail_unreachable"],
+		NavFailPathLen: m["game_nav_fail_path_too_long"],
+	}
+}
+
+func maxSnapshotTick(clients []*client) uint64 {
+	var max uint64
+	for _, c := range clients {
+		c.mu.Lock()
+		if c.haveSnap {
+			if t := uint64(c.lastSnap.ServerTick); t > max {
+				max = t
+			}
+		}
+		c.mu.Unlock()
+	}
+	return max
+}
+
 type reportClient struct {
 	SnapshotsWindow uint64 `json:"snapshots_window"`
 	SnapshotsTotal  uint64 `json:"snapshots_total"`
@@ -379,6 +502,8 @@ type report struct {
 		MinPerClient        uint64            `json:"snapshots_min_per_client"`
 		MaxPerClient        uint64            `json:"snapshots_max_per_client"`
 		ZeroClientCount     int               `json:"zero_snapshot_clients"`
+		FirstServerTick     uint64            `json:"first_server_tick"`
+		LastServerTick      uint64            `json:"last_server_tick"`
 		BytesIn             uint64            `json:"bytes_in"`
 		PacketsIn           uint64            `json:"packets_in"`
 		Events              map[string]uint64 `json:"events"`
@@ -397,9 +522,11 @@ type report struct {
 		NumGC        uint32 `json:"num_gc"`
 		GCPauseTotal uint64 `json:"gc_pause_total_ns"`
 	} `json:"bot_process"`
-	MetricsStart string `json:"metrics_start_file,omitempty"`
-	MetricsEnd   string `json:"metrics_end_file,omitempty"`
-	MetricsErr   string `json:"metrics_error,omitempty"`
+	MetricsStart string        `json:"metrics_start_file,omitempty"`
+	MetricsEnd   string        `json:"metrics_end_file,omitempty"`
+	MetricsErr   string        `json:"metrics_error,omitempty"`
+	DiagFile     string        `json:"diag_file,omitempty"`
+	WorldSeries  []worldSample `json:"world_series,omitempty"`
 }
 
 func eventMap(get func(int) uint64) map[string]uint64 {
@@ -443,6 +570,10 @@ func main() {
 		outDir      = flag.String("out-dir", ".", "directory for metrics snapshots")
 		joinTimeout = flag.Duration("join-timeout", 10*time.Second, "welcome/snapshot timeout per client")
 		resetURL    = flag.String("window-reset-url", "", "acceptance Zone POST /debug/window/reset URL")
+		aimMode     = flag.String("aim", "dummy", "target selection: dummy (legacy) or nearest (nearest non-player snapshot entity)")
+		diagURL     = flag.String("diag-url", "", "optional Zone GET /debug/tick-diag URL fetched at window end")
+		diagOut     = flag.String("diag-out", "", "output path for the diagnostic JSON")
+		sampleEvery = flag.Duration("sample-interval", time.Second, "world metrics time-series interval during the window (0 disables)")
 	)
 	flag.Parse()
 	if *clientsN < 1 || *clientsN > 64 {
@@ -524,11 +655,12 @@ func main() {
 
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
+	aimNearest := *aimMode == "nearest"
 	for i, c := range clients {
 		wg.Add(1)
 		go func(i int, c *client) {
 			defer wg.Done()
-			c.drive(stop, i)
+			c.drive(stop, i, aimNearest)
 		}(i, c)
 	}
 	time.Sleep(*warmup)
@@ -552,12 +684,65 @@ func main() {
 	if err := fetchMetrics(*metricsURL, rep.MetricsStart); err != nil {
 		rep.MetricsErr = err.Error()
 	}
+	rep.Window.FirstServerTick = maxSnapshotTick(clients)
 	winStart := time.Now()
+	stopSampler := make(chan struct{})
+	var sampleMu sync.Mutex
+	samples := make([]worldSample, 0, 128)
+	var swg sync.WaitGroup
+	if *metricsURL != "" && *sampleEvery > 0 {
+		swg.Add(1)
+		go func() {
+			defer swg.Done()
+			take := func() {
+				m, err := fetchMetricsMap(*metricsURL)
+				if err != nil {
+					return
+				}
+				s := buildWorldSample(time.Since(winStart).Seconds(), m)
+				sampleMu.Lock()
+				if len(samples) < 2000 {
+					samples = append(samples, s)
+				}
+				sampleMu.Unlock()
+			}
+			take()
+			ticker := time.NewTicker(*sampleEvery)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stopSampler:
+					return
+				case <-ticker.C:
+					take()
+				}
+			}
+		}()
+	}
 	time.Sleep(*duration)
+	close(stopSampler)
+	swg.Wait()
 	winEnd := time.Now()
 	measureOn.Store(false)
+	rep.Window.LastServerTick = maxSnapshotTick(clients)
+	sampleMu.Lock()
+	rep.WorldSeries = append([]worldSample(nil), samples...)
+	sampleMu.Unlock()
 	if err := fetchMetrics(*metricsURL, rep.MetricsEnd); err != nil && rep.MetricsErr == "" {
 		rep.MetricsErr = err.Error()
+	}
+	if *diagURL != "" {
+		outPath := *diagOut
+		if outPath == "" {
+			outPath = filepath.Join(*outDir, "zone-tick-diag.json")
+		}
+		if err := fetchMetrics(*diagURL, outPath); err != nil {
+			if rep.MetricsErr == "" {
+				rep.MetricsErr = "diag: " + err.Error()
+			}
+		} else {
+			rep.DiagFile = outPath
+		}
 	}
 	close(stop)
 	wg.Wait()

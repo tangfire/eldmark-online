@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"sync"
 	"sync/atomic"
 
 	"github.com/tangfire/tickfire/protocol"
@@ -252,6 +253,25 @@ type World struct {
 	navSearchNanos atomic.Uint64
 	navSearchMax   atomic.Uint64
 	navSearchZero  atomic.Uint64
+	// M7-03 navigation failure classification + recent failure ring.
+	navFailStart       atomic.Uint64
+	navFailGoal        atomic.Uint64
+	navFailBudget      atomic.Uint64
+	navFailUnreachable atomic.Uint64
+	navFailPathLen     atomic.Uint64
+	navFailMu          sync.Mutex
+	navFailRing        []NavFailureRecord
+	// M7-03 NPC load / combat accounting.
+	npcEngaged        atomic.Uint64
+	npcCombatTicks    atomic.Uint64
+	npcDeaths         atomic.Uint64
+	playerDeaths      atomic.Uint64
+	npcRespawns       atomic.Uint64
+	playerRespawns    atomic.Uint64
+	npcReinforcements atomic.Uint64
+	npcTargetLost     atomic.Uint64
+	// M7-03 bounded tick diagnostics (nil = zero overhead normal path).
+	diag *TickDiagnostics
 	// M7-02 live gauges + projectile/status counters for standalone /metrics.
 	liveEntities      atomic.Uint64
 	liveNpcs          atomic.Uint64
@@ -338,15 +358,22 @@ func (w *World) ProjectilesPeak() uint64     { return w.projPeak.Load() }
 func (w *World) StatusesApplied() uint64     { return w.statusApplied.Load() }
 
 func (w *World) publishLiveStats() {
-	var npcs, effects uint64
+	var npcs, engaged, effects uint64
 	for _, e := range w.entities {
 		if e.Type == EntityNpc {
 			npcs++
+			if !e.Dead && e.Npc != nil && e.Npc.State == NpcCombat {
+				engaged++
+			}
 		}
 		effects += uint64(len(e.Effects))
 	}
 	w.liveEntities.Store(uint64(len(w.entities)))
 	w.liveNpcs.Store(npcs)
+	w.npcEngaged.Store(engaged)
+	if engaged > 0 {
+		w.npcCombatTicks.Add(1)
+	}
 	w.liveProjectiles.Store(uint64(len(w.projectiles)))
 	w.liveStatusEffects.Store(effects)
 	w.projFired.Store(uint64(w.projectileCounters.Fired))
@@ -389,6 +416,60 @@ func (w *World) NavSearchMaxNanos() uint64 { return w.navSearchMax.Load() }
 // (below the clock resolution): a non-zero value means the clock is too
 // coarse for the timer in use, not that the search was free.
 func (w *World) NavSearchZeroSamples() uint64 { return w.navSearchZero.Load() }
+
+// M7-03 navigation failure classification counters (same meaning as
+// NavFailures, split by the actual findPath reason).
+func (w *World) NavFailStartSnap() uint64   { return w.navFailStart.Load() }
+func (w *World) NavFailGoalSnap() uint64    { return w.navFailGoal.Load() }
+func (w *World) NavFailBudget() uint64      { return w.navFailBudget.Load() }
+func (w *World) NavFailUnreachable() uint64 { return w.navFailUnreachable.Load() }
+func (w *World) NavFailPathLen() uint64     { return w.navFailPathLen.Load() }
+
+// NavFailureRecord is one bounded navigation failure event for replay.
+type NavFailureRecord struct {
+	Tick        uint32 `json:"tick"`
+	From        Vec3   `json:"from"`
+	To          Vec3   `json:"to"`
+	Realm       int    `json:"realm"`
+	Reason      string `json:"reason"`
+	Expansions  int    `json:"expansions"`
+	GateBlocked bool   `json:"gate_blocked"`
+}
+
+const navFailureRingCap = 64
+
+func (w *World) recordNavFailure(r NavFailureRecord) {
+	w.navFailMu.Lock()
+	defer w.navFailMu.Unlock()
+	if len(w.navFailRing) < navFailureRingCap {
+		w.navFailRing = append(w.navFailRing, r)
+		return
+	}
+	copy(w.navFailRing, w.navFailRing[1:])
+	w.navFailRing[len(w.navFailRing)-1] = r
+}
+
+// NavFailureLog returns a copy of the recent navigation failures (bounded).
+func (w *World) NavFailureLog() []NavFailureRecord {
+	w.navFailMu.Lock()
+	defer w.navFailMu.Unlock()
+	out := make([]NavFailureRecord, len(w.navFailRing))
+	copy(out, w.navFailRing)
+	return out
+}
+
+// M7-03 NPC load / combat counters.
+func (w *World) LiveNpcsEngaged() uint64   { return w.npcEngaged.Load() }
+func (w *World) NpcCombatTicks() uint64    { return w.npcCombatTicks.Load() }
+func (w *World) NpcDeaths() uint64         { return w.npcDeaths.Load() }
+func (w *World) PlayerDeaths() uint64      { return w.playerDeaths.Load() }
+func (w *World) NpcRespawns() uint64       { return w.npcRespawns.Load() }
+func (w *World) PlayerRespawns() uint64    { return w.playerRespawns.Load() }
+func (w *World) NpcReinforcements() uint64 { return w.npcReinforcements.Load() }
+func (w *World) NpcTargetLost() uint64     { return w.npcTargetLost.Load() }
+
+// SetTickDiagnostics enables bounded per-tick diagnostics (nil disables).
+func (w *World) SetTickDiagnostics(d *TickDiagnostics) { w.diag = d }
 
 // NpcDebugState is one NPC's brain state published for the acceptance
 // harness (M6-3B; /debug/npcs, opt-in): the server-side proof of which
@@ -556,6 +637,7 @@ func (w *World) requestReinforcements(caller *Entity, defID string, count int, t
 		e := w.spawnNpcInternal("Hollow Guard", def, pos, angle+math.Pi, tick, caller.Side, seed)
 		w.extras[fortID] = append(w.extras[fortID], e.NetID)
 		w.reinforcementTotal++
+		w.npcReinforcements.Add(1)
 		created++
 		// The spawner alerts the add with the caller's target (if still valid).
 		e.Npc.receiveAlert(caller.Npc.targetID, tick, e, w)
@@ -703,10 +785,18 @@ func (w *World) DrainEvents() []EventBody {
 // the input applied this tick (players only; entities absent are neutral).
 func (w *World) Step(tick uint32, inputs map[uint16]Input) {
 	w.Tick = tick
+	diag := w.diag
+	if diag != nil {
+		diag.BeginWorld(tick, uint64(len(inputs)), w.navSearches.Load(), w.navFailures.Load(),
+			w.navStalls.Load(), w.navSearchNanos.Load())
+	}
 
 	// 0. NPC brains think and push their synthetic inputs (upstream step 0:
 	// run_npc_brains pushes into the NPC input queue).
 	w.stepNpcInputs(tick, inputs)
+	if diag != nil {
+		diag.WorldPhase(DiagPhaseNpcInputs)
+	}
 
 	// 1. Movement + action machine, ascending net id (deterministic order).
 	for _, id := range w.order {
@@ -756,10 +846,16 @@ func (w *World) Step(tick uint32, inputs map[uint16]Input) {
 		e.LastPitch = in.Pitch
 	}
 
+	if diag != nil {
+		diag.WorldPhase(DiagPhaseMovement)
+	}
 	// 2. Record post-move history for rewind.
 	for _, id := range w.order {
 		e := w.entities[id]
 		w.history[id].record(tick, e.Char.Pos, e.Char.Yaw)
+	}
+	if diag != nil {
+		diag.WorldPhase(DiagPhaseHistory)
 	}
 
 	// 2b. Ability commits and projectile shots (step 3 of the original
@@ -768,24 +864,45 @@ func (w *World) Step(tick uint32, inputs map[uint16]Input) {
 	// and copied with the author.
 	w.processAbilityCommits(tick)
 	w.fireProjectiles(tick, inputs)
+	if diag != nil {
+		diag.WorldPhase(DiagPhaseAbilityFire)
+	}
 
 	// 3. Combat: resolve active-window hits with lag compensation (melee
 	// attacks and melee abilities such as shield_bash/shield_rush).
 	w.resolveHits(tick)
+	if diag != nil {
+		diag.WorldPhase(DiagPhaseResolveHits)
+	}
 
 	// 3b. Projectile flight and first impacts (original steps 4-5).
 	w.stepProjectiles(tick)
+	if diag != nil {
+		diag.WorldPhase(DiagPhaseProjectiles)
+	}
 
 	// 3c. Status effects step 6: exact pulses (DoT/HoT) then expiry.
 	w.StepStatuses(tick)
+	if diag != nil {
+		diag.WorldPhase(DiagPhaseStatuses)
+	}
 
 	// 4. Deaths, respawns and dummy self-heal.
 	w.stepLifecycle(tick)
+	if diag != nil {
+		diag.WorldPhase(DiagPhaseLifecycle)
+	}
 
 	// 4b. Fortress step (docs/fortress.md1.7): presence, advance, effects.
 	w.stepFortresses(tick)
+	if diag != nil {
+		diag.WorldPhase(DiagPhaseFortresses)
+	}
 	if w.fortressPersistence != nil {
 		w.fortressPersistence.Step(tick)
+	}
+	if diag != nil {
+		diag.WorldPhase(DiagPhasePersist)
 	}
 
 	// Refresh the shared gate state from the fortress result, so the next
@@ -796,6 +913,11 @@ func (w *World) Step(tick uint32, inputs map[uint16]Input) {
 		w.Arena.GateState = w.gateBlocker()
 	}
 	w.publishLiveStats()
+	if diag != nil {
+		diag.EndWorld(tick, len(w.entities), int(w.liveNpcs.Load()), int(w.liveProjectiles.Load()),
+			int(w.liveStatusEffects.Load()), w.navSearches.Load(), w.navFailures.Load(),
+			w.navStalls.Load(), w.navSearchNanos.Load())
+	}
 }
 
 // debugPlayerInput prints the input/combat state Combat.Step is about to
@@ -1208,6 +1330,11 @@ func (w *World) applyHitCore(attacker, target *Entity, atk *AttackDef, tick uint
 			target.Npc.onDeath(tick, w)
 		}
 		w.deaths.Add(1)
+		if target.Type == EntityNpc {
+			w.npcDeaths.Add(1)
+		} else if target.Type == EntityPlayer {
+			w.playerDeaths.Add(1)
+		}
 		w.emit(EventBody{Tick: tick, Kind: protocol.EventDeath, Target: target.NetID, Killer: attacker.NetID})
 		w.emit(EventBody{Tick: tick, Kind: protocol.EventKill, Target: target.NetID, Killer: attacker.NetID})
 		// The registered captain's death opens the circle
@@ -1458,6 +1585,11 @@ func (w *World) respawnBody(e *Entity, id uint16, tick uint32) {
 		w.respawnContribution(id)
 	}
 	w.respawns.Add(1)
+	if e.Type == EntityNpc {
+		w.npcRespawns.Add(1)
+	} else if e.Type == EntityPlayer {
+		w.playerRespawns.Add(1)
+	}
 	w.emit(EventBody{Tick: tick, Kind: protocol.EventRespawn, Target: id})
 }
 

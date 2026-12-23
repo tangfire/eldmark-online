@@ -96,6 +96,20 @@ func main() {
 			"M7-02 local acceptance fixture (no Nakama): assign joining players sword|bow|mixed weapons")
 		acceptanceControl = flag.Bool("acceptance-control", false,
 			"M7-02 local load harness: expose POST /debug/window/reset to align tick measurement windows")
+		tickDiag = flag.Bool("tick-diag", false,
+			"M7-03 acceptance diagnostics: bounded per-tick timeline ring exposed at GET /debug/tick-diag (normal path unchanged when off)")
+		tickDiagSlow = flag.Duration("tick-diag-slow", 8*time.Millisecond,
+			"M7-03 tick diagnostics: record ticks whose observed span/step/world/send reaches this threshold")
+		tickDiagMaxSlow = flag.Int("tick-diag-max-slow", 256,
+			"M7-03 tick diagnostics: bounded slow-record ring size")
+		loadNpcs = flag.Int("load-npcs", 0,
+			"M7-03 sustained NPC load fixture: spawn N aggressive Hollow Guards around the courtyard centre (0 = off; default unchanged)")
+		loadNpcHP = flag.Int("load-npc-hp", 4000,
+			"M7-03 sustained NPC load fixture: max health of each load NPC")
+		loadNpcRespawn = flag.Duration("load-npc-respawn", 4*time.Second,
+			"M7-03 sustained NPC load fixture: respawn clock of each load NPC")
+		loadNpcRadius = flag.Float64("load-npc-radius", 3.5,
+			"M7-03 sustained NPC load fixture: spawn ring radius around VadoDummyPos")
 	)
 	flag.Parse()
 
@@ -156,6 +170,33 @@ func main() {
 		world.SpawnNpc("Bandit Swordsman", def,
 			game.Vec3{X: -14, Y: 10.2, Z: -14}, -3*math.Pi/4, 0)
 	}
+	if *loadNpcs > 0 {
+		// M7-03 §C acceptance fixture: sustained NPC combat load. Explicitly
+		// recorded test configuration; default (0) leaves the world unchanged.
+		center := game.VadoDummyPos()
+		radius := *loadNpcRadius
+		if radius <= 0 {
+			radius = 3.5
+		}
+		def := game.HollowGuard()
+		def.MaxHealth = *loadNpcHP
+		if def.MaxHealth <= 0 {
+			def.MaxHealth = 4000
+		}
+		def.PerceptionRadius, def.PerceptionConeDeg, def.AwarenessRadius = 60, 360, 60
+		def.LeashRadius = 60
+		def.RespawnTicks = int(loadNpcRespawn.Seconds() * 60)
+		if def.RespawnTicks < 60 {
+			def.RespawnTicks = 60
+		}
+		for i := 0; i < *loadNpcs; i++ {
+			angle := 2 * math.Pi * float64(i) / float64(*loadNpcs)
+			pos := center.Add(game.Vec3{X: math.Cos(angle) * radius, Z: math.Sin(angle) * radius})
+			world.SpawnNpc("Hollow Guard", def, pos, angle+math.Pi, 0)
+		}
+		log.Info("acceptance NPC load fixture enabled", "count", *loadNpcs, "hp", def.MaxHealth,
+			"respawn", loadNpcRespawn.String(), "radius", radius)
+	}
 	var fortressPersistence *game.FortressPersistence
 	if *fortress {
 		def := game.VadoFortDefinition()
@@ -215,6 +256,15 @@ func main() {
 			"capture_s", def.CaptureSeconds)
 	}
 	adapter := game.NewAdapter(world, game.VadoSpawns())
+	var tickDiagRec *game.TickDiagnostics
+	if *tickDiag {
+		tickDiagRec = game.NewTickDiagnostics(*tickDiagMaxSlow, int64(*tickDiagSlow))
+		world.SetTickDiagnostics(tickDiagRec)
+		adapter.SetTickDiagnostics(tickDiagRec)
+		wire = &diagTransport{inner: wire, diag: tickDiagRec}
+		log.Info("tick diagnostics enabled (acceptance mode)", "slow", tickDiagSlow.String(),
+			"max_slow", *tickDiagMaxSlow)
+	}
 	if *npcDebug {
 		adapter.SetNpcDebug(true)
 	}
@@ -348,6 +398,10 @@ func main() {
 			"refresh", statsRefresh.String())
 	}
 
+	var actorGame zone.Game = adapter
+	if tickDiagRec != nil {
+		actorGame = &diagGame{inner: adapter, diag: tickDiagRec}
+	}
 	actor := zone.NewActor(zone.Config{
 		ZoneID:      *zoneID,
 		TickRate:    *tickRate,
@@ -355,7 +409,7 @@ func main() {
 		Verifier:    auth.NewVerifier([]byte(*ticketKey), *zoneID),
 		Metrics:     metricsSet,
 		Logger:      log,
-	}, adapter, wire)
+	}, actorGame, wire)
 
 	// M6-1 control plane: register/refresh this instance in Nakama's zone
 	// registry (status, capacity, endpoint) so join_zone can allocate to it.
@@ -544,6 +598,19 @@ func main() {
 			fmt.Fprintf(w, "game_projectiles_expired %d\n", adapter.World().ProjectilesExpired())
 			fmt.Fprintf(w, "game_projectiles_peak %d\n", adapter.World().ProjectilesPeak())
 			fmt.Fprintf(w, "game_status_applied %d\n", adapter.World().StatusesApplied())
+			fmt.Fprintf(w, "game_live_npcs_engaged %d\n", adapter.World().LiveNpcsEngaged())
+			fmt.Fprintf(w, "game_npc_combat_ticks %d\n", adapter.World().NpcCombatTicks())
+			fmt.Fprintf(w, "game_npc_deaths %d\n", adapter.World().NpcDeaths())
+			fmt.Fprintf(w, "game_player_deaths %d\n", adapter.World().PlayerDeaths())
+			fmt.Fprintf(w, "game_npc_respawns %d\n", adapter.World().NpcRespawns())
+			fmt.Fprintf(w, "game_player_respawns %d\n", adapter.World().PlayerRespawns())
+			fmt.Fprintf(w, "game_npc_reinforcements %d\n", adapter.World().NpcReinforcements())
+			fmt.Fprintf(w, "game_npc_target_lost %d\n", adapter.World().NpcTargetLost())
+			fmt.Fprintf(w, "game_nav_fail_start_snap %d\n", adapter.World().NavFailStartSnap())
+			fmt.Fprintf(w, "game_nav_fail_goal_snap %d\n", adapter.World().NavFailGoalSnap())
+			fmt.Fprintf(w, "game_nav_fail_budget %d\n", adapter.World().NavFailBudget())
+			fmt.Fprintf(w, "game_nav_fail_unreachable %d\n", adapter.World().NavFailUnreachable())
+			fmt.Fprintf(w, "game_nav_fail_path_too_long %d\n", adapter.World().NavFailPathLen())
 			// M6-3A: bounded patrol recovery events (unreachable point skipped)
 			fmt.Fprintf(w, "game_patrol_stuck %d\n", adapter.World().PatrolStuck())
 			// M6-3B: navigation counters (searches, failures, replans,
@@ -606,6 +673,38 @@ func main() {
 				fmt.Fprintf(w, "game_fortress_persist_peak_in_flight %d\n", fs.PeakInFlight)
 			}
 		})
+		// M7-03 §C: bounded navigation failure classification + replay records.
+		mux.HandleFunc("/debug/nav-failures", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tick":          adapter.World().Tick,
+				"searches":      adapter.World().NavSearches(),
+				"failures":      adapter.World().NavFailures(),
+				"stalls":        adapter.World().NavStalls(),
+				"replans":       adapter.World().NavReplans(),
+				"teleports":     adapter.World().NpcTeleports(),
+				"fail_start":    adapter.World().NavFailStartSnap(),
+				"fail_goal":     adapter.World().NavFailGoalSnap(),
+				"fail_budget":   adapter.World().NavFailBudget(),
+				"fail_unreach":  adapter.World().NavFailUnreachable(),
+				"fail_path_len": adapter.World().NavFailPathLen(),
+				"target_lost":   adapter.World().NpcTargetLost(),
+				"records":       adapter.World().NavFailureLog(),
+			})
+		})
+		// M7-03 §C: bounded slow-tick diagnostic ring (acceptance mode only).
+		if tickDiagRec != nil {
+			mux.HandleFunc("/debug/tick-diag", func(w http.ResponseWriter, r *http.Request) {
+				limit := 0
+				if v := r.URL.Query().Get("limit"); v != "" {
+					if parsed, err := strconv.Atoi(v); err == nil && parsed > 0 {
+						limit = parsed
+					}
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(tickDiagRec.Snapshot(limit))
+			})
+		}
 		// M7-02 local load harness: align both tick percentile rings with the
 		// bot measurement window (never registered unless explicitly enabled).
 		if *acceptanceControl {
