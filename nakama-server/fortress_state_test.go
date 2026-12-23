@@ -266,3 +266,35 @@ func TestFortressStateHandlersLoadGetPutVersionConflictAndRestart(t *testing.T) 
 	_ = putSig
 	t.Logf("fortress Nakama Storage contract: create v1, stale instance conflict v2, restart read v2/write v3, negatives rejected")
 }
+
+// M7-02 §B: Nakama storage versions are MD5 hashes of the stored value, so the
+// plugin stores the monotonic protocol version inside a value envelope and
+// keeps reading legacy raw-record objects as version 1.
+func TestFortressStoredValueEnvelopeAndLegacyRawRecord(t *testing.T) {
+	s := &nkFortressStorage{}
+	rec := json.RawMessage(`{"schema":1,"owner":2,"phase":"consolidating","gate_health":2600}`)
+	env, err := json.Marshal(storedFortressValue{Version: 7, Record: rec})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := s.entryFromObject("fortress:vado_gris_fort", string(env))
+	if err != nil {
+		t.Fatalf("envelope: %v", err)
+	}
+	if entry.FortressID != "vado_gris_fort" || entry.Version != 7 || string(entry.Record) != string(rec) {
+		t.Fatalf("envelope entry = %+v", entry)
+	}
+	legacy, err := s.entryFromObject("fortress:vado_gris_fort", string(rec))
+	if err != nil {
+		t.Fatalf("legacy: %v", err)
+	}
+	if legacy.Version != 1 || string(legacy.Record) != string(rec) {
+		t.Fatalf("legacy entry = %+v", legacy)
+	}
+	if _, err := s.entryFromObject("fortress:x", "not-json"); err == nil {
+		t.Fatal("invalid storage value accepted")
+	}
+	if _, err := s.entryFromObject("fortress:x", "{}"); err != nil {
+		t.Fatalf("empty legacy object should still be readable for discard path: %v", err)
+	}
+}

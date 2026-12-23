@@ -146,16 +146,32 @@ type nkFortressStorage struct {
 
 func fortressStorageKey(id string) string { return fortressKeyPrefix + id }
 
-func (s *nkFortressStorage) entryFromObject(objKey, value, version string) (fortressEntryWire, error) {
+// storedFortressValue is the Nakama Storage object value envelope. Nakama
+// storage versions are MD5 hashes of the stored value (core_storage.go
+// expectedVersion), not monotonic integers. The plugin keeps the monotonic
+// protocol version inside the stored value and uses Nakama's opaque version
+// string only as the compare-and-swap token.
+type storedFortressValue struct {
+	Version int64           `json:"version"`
+	Record  json.RawMessage `json:"record"`
+}
+
+func (s *nkFortressStorage) entryFromObject(objKey, value string) (fortressEntryWire, error) {
 	id := objKey
 	if len(id) > len(fortressKeyPrefix) && id[:len(fortressKeyPrefix)] == fortressKeyPrefix {
 		id = id[len(fortressKeyPrefix):]
 	}
-	v, err := strconv.ParseInt(version, 10, 64)
-	if err != nil {
-		return fortressEntryWire{}, err
+	var stored storedFortressValue
+	if err := json.Unmarshal([]byte(value), &stored); err == nil && stored.Version > 0 && len(stored.Record) > 0 {
+		return fortressEntryWire{FortressID: id, Record: append(json.RawMessage(nil), stored.Record...), Version: stored.Version}, nil
 	}
-	return fortressEntryWire{FortressID: id, Record: json.RawMessage(value), Version: v}, nil
+	// Legacy raw-record object (written before the envelope): keep it readable
+	// as version 1; the next successful put wraps it and advances to version 2.
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(value), &obj); err != nil || obj == nil {
+		return fortressEntryWire{}, errors.New("fortress storage: invalid object value")
+	}
+	return fortressEntryWire{FortressID: id, Record: json.RawMessage(value), Version: 1}, nil
 }
 
 func (s *nkFortressStorage) LoadFortresses(ctx context.Context) ([]fortressEntryWire, error) {
@@ -167,7 +183,7 @@ func (s *nkFortressStorage) LoadFortresses(ctx context.Context) ([]fortressEntry
 			return nil, err
 		}
 		for _, obj := range objs {
-			entry, err := s.entryFromObject(obj.GetKey(), obj.GetValue(), obj.GetVersion())
+			entry, err := s.entryFromObject(obj.GetKey(), obj.GetValue())
 			if err != nil {
 				return nil, err
 			}
@@ -181,26 +197,33 @@ func (s *nkFortressStorage) LoadFortresses(ctx context.Context) ([]fortressEntry
 	return out, nil
 }
 
-func (s *nkFortressStorage) GetFortress(ctx context.Context, fortressID string) (fortressEntryWire, bool, error) {
+// getFortressRaw returns the protocol entry plus Nakama's opaque storage
+// version string (the OCC token) used for compare-and-swap writes.
+func (s *nkFortressStorage) getFortressRaw(ctx context.Context, fortressID string) (fortressEntryWire, string, bool, error) {
 	objs, err := s.nk.StorageRead(ctx, []*runtime.StorageRead{{
 		Collection: collectionFortress,
 		Key:        fortressStorageKey(fortressID),
 	}})
 	if err != nil {
-		return fortressEntryWire{}, false, err
+		return fortressEntryWire{}, "", false, err
 	}
 	if len(objs) == 0 {
-		return fortressEntryWire{}, false, nil
+		return fortressEntryWire{}, "", false, nil
 	}
-	entry, err := s.entryFromObject(objs[0].GetKey(), objs[0].GetValue(), objs[0].GetVersion())
+	entry, err := s.entryFromObject(objs[0].GetKey(), objs[0].GetValue())
 	if err != nil {
-		return fortressEntryWire{}, false, err
+		return fortressEntryWire{}, "", false, err
 	}
-	return entry, true, nil
+	return entry, objs[0].GetVersion(), true, nil
+}
+
+func (s *nkFortressStorage) GetFortress(ctx context.Context, fortressID string) (fortressEntryWire, bool, error) {
+	entry, _, found, err := s.getFortressRaw(ctx, fortressID)
+	return entry, found, err
 }
 
 func (s *nkFortressStorage) PutFortress(ctx context.Context, fortressID string, record json.RawMessage, expectedVersion int64) (fortressEntryWire, bool, error) {
-	cur, found, err := s.GetFortress(ctx, fortressID)
+	cur, curStorageVersion, found, err := s.getFortressRaw(ctx, fortressID)
 	if err != nil {
 		return fortressEntryWire{}, false, err
 	}
@@ -210,22 +233,32 @@ func (s *nkFortressStorage) PutFortress(ctx context.Context, fortressID string, 
 	if !found && expectedVersion != 0 {
 		return fortressEntryWire{}, false, nil
 	}
-	version := ""
-	if expectedVersion > 0 {
-		version = strconv.FormatInt(expectedVersion, 10)
+	nextVersion := expectedVersion + 1
+	stored, err := json.Marshal(storedFortressValue{
+		Version: nextVersion,
+		Record:  append(json.RawMessage(nil), record...),
+	})
+	if err != nil {
+		return fortressEntryWire{}, false, err
 	}
-	acks, err := s.nk.StorageWrite(ctx, []*runtime.StorageWrite{{
+	// Create is insert-only ("*": Nakama rejects a concurrent create) so two
+	// instances booting together cannot overwrite each other; updates pass the
+	// opaque storage version read above (OCC if-match).
+	writeVersion := "*"
+	if found {
+		writeVersion = curStorageVersion
+	}
+	if _, err := s.nk.StorageWrite(ctx, []*runtime.StorageWrite{{
 		Collection:      collectionFortress,
 		Key:             fortressStorageKey(fortressID),
-		UserID:          "", // system-owned
-		Value:           string(record),
-		Version:         version,
+		UserID:          "", // runtime Storage defaults to the RPC caller: the shared zone service user
+		Value:           string(stored),
+		Version:         writeVersion,
 		PermissionRead:  0,
 		PermissionWrite: 0,
-	}})
-	if err != nil {
+	}}); err != nil {
 		if isVersionConflict(err) {
-			latest, latestFound, readErr := s.GetFortress(ctx, fortressID)
+			latest, _, latestFound, readErr := s.getFortressRaw(ctx, fortressID)
 			if readErr != nil {
 				return fortressEntryWire{}, false, readErr
 			}
@@ -236,13 +269,7 @@ func (s *nkFortressStorage) PutFortress(ctx context.Context, fortressID string, 
 		}
 		return fortressEntryWire{}, false, err
 	}
-	nextVersion := expectedVersion + 1
-	if len(acks) > 0 {
-		if v, pErr := strconv.ParseInt(acks[0].GetVersion(), 10, 64); pErr == nil {
-			nextVersion = v
-		}
-	}
-	return fortressEntryWire{FortressID: fortressID, Record: record, Version: nextVersion}, true, nil
+	return fortressEntryWire{FortressID: fortressID, Record: append(json.RawMessage(nil), record...), Version: nextVersion}, true, nil
 }
 
 func validFortressRecord(raw []byte) bool {
