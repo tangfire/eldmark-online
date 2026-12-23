@@ -290,16 +290,28 @@ func realZoneDeathSince(b *bot, target uint16, mark int) bool {
 	return false
 }
 
-// realZoneWaitSpawn waits for the (countBefore+1)-th SPAWN of name, keeping
-// the given bots alive with neutral inputs.
-func realZoneWaitSpawn(t *testing.T, watcher *bot, name string, countBefore int, timeout time.Duration, idle ...*bot) protocol.Event {
+func realZoneRespawnCount(b *bot, target uint16) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := 0
+	for _, e := range b.events {
+		if e.Kind == protocol.EventRespawn && e.Target == target {
+			n++
+		}
+	}
+	return n
+}
+
+// realZoneWaitRespawn waits until the bandit's RESPAWN event count exceeds
+// before (cmd/go-zone's bandit respawns the same body with RESPAWN, not a new
+// SPAWN), keeping the given bots alive with neutral inputs.
+func realZoneWaitRespawn(t *testing.T, watcher *bot, target uint16, before int, timeout time.Duration, idle ...*bot) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	lastKeep := time.Now()
 	for time.Now().Before(deadline) {
-		ev, count, ok := realZoneLatestSpawn(t, watcher, name)
-		if ok && count > countBefore {
-			return ev
+		if realZoneRespawnCount(watcher, target) > before {
+			return
 		}
 		if time.Since(lastKeep) > 250*time.Millisecond {
 			keepAliveTick(watcher)
@@ -310,23 +322,17 @@ func realZoneWaitSpawn(t *testing.T, watcher *bot, name string, countBefore int,
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("never saw spawn #%d of %q within %s", countBefore+1, name, timeout)
-	return protocol.Event{}
+	t.Fatalf("never saw respawn of bandit %d within %s", target, timeout)
 }
 
-func realZoneKillBandit(t *testing.T, cfg realZoneConfigT, attacker, idle *bot, beforeCount int) {
+func realZoneKillBandit(t *testing.T, attacker, idle *bot, target uint16) {
 	t.Helper()
 	post := game.Vec3{X: -14, Y: 10.2, Z: -14}
-	ev := realZoneWaitSpawn(t, attacker, "Bandit Swordsman", beforeCount, 16*time.Second, idle)
 	mark := realZoneEventsMark(attacker)
 	walkTo(t, attacker, post, 2.0, 15*time.Second, idle)
 	swingUntil(t, attacker, post, "bandit death", 25*time.Second, func() bool {
-		return realZoneDeathSince(attacker, ev.Target, mark)
+		return realZoneDeathSince(attacker, target, mark)
 	}, idle)
-	// Confirm the latest spawn is still the dead one (death event target).
-	if _, count, _ := realZoneLatestSpawn(t, attacker, "Bandit Swordsman"); count < beforeCount+1 {
-		t.Fatalf("bandit death without a matching spawn event")
-	}
 }
 
 func realZoneFetchMetrics(t *testing.T, cfg realZoneConfigT) string {
@@ -424,20 +430,21 @@ func TestRealZoneProgression(t *testing.T) {
 	if !ok {
 		t.Fatalf("bandit SPAWN missing from join roster")
 	}
-	_ = initial
-	_ = count
-	t.Logf("bandit initial spawn count=%d id=%d", count, initial.Target)
+	target := initial.Target
+	t.Logf("bandit initial spawn count=%d id=%d", count, target)
 
 	// Kill 1 by heroA (idle heroB keeps alive).
-	realZoneKillBandit(t, cfg, heroA, heroB, count)
+	realZoneKillBandit(t, heroA, heroB, target)
 	t.Logf("kill #1 by heroA complete")
+	respawns := realZoneRespawnCount(heroA, target)
+	realZoneWaitRespawn(t, heroA, target, respawns, 16*time.Second, heroB)
 	// Kill 2 by heroB after respawn.
-	_, count, _ = realZoneLatestSpawn(t, heroA, "Bandit Swordsman")
-	realZoneKillBandit(t, cfg, heroB, heroA, count)
+	realZoneKillBandit(t, heroB, heroA, target)
 	t.Logf("kill #2 by heroB complete")
+	respawns = realZoneRespawnCount(heroA, target)
+	realZoneWaitRespawn(t, heroA, target, respawns, 16*time.Second, heroB)
 	// Kill 3 by heroA (daily_patrol needs 2 kills on the same character).
-	_, count, _ = realZoneLatestSpawn(t, heroA, "Bandit Swordsman")
-	realZoneKillBandit(t, cfg, heroA, heroB, count)
+	realZoneKillBandit(t, heroA, heroB, target)
 	t.Logf("kill #3 by heroA complete")
 
 	// Real Nakama settlement/quest events come from cmd/go-zone's KillRewardSink
