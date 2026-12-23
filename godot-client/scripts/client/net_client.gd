@@ -1335,14 +1335,35 @@ func _deliver_combat_event(event: NetMessages.EntityEvent, is_own: bool) -> void
 		_event_queue.push(event)
 	else:
 		_track_status(event)
-	if event.event == NetMessages.EntityEvent.Kind.LOADOUT and event.net_id != _net_id:
-		_remote_world.on_loadout(event)
+	if event.event == NetMessages.EntityEvent.Kind.LOADOUT:
+		if event.net_id == _net_id:
+			_apply_own_loadout(event)
+		else:
+			_remote_world.on_loadout(event)
 	elif event.event == NetMessages.EntityEvent.Kind.LEVEL_UP:
 		if event.net_id == _net_id:
 			_progress.on_level_up(event.level)
 		else:
 			_remote_world.on_level_up(event)
 	combat_event.emit(event, is_own)
+
+
+# M7-01 §D: the Go v0.5.1 wire carries no weapon pair. The transport
+# infers it from authoritative HIT sources and emits a LOADOUT bridge event
+# (estimated, not authoritative); apply it to the local character so the
+# predicted combat state/HUD uses the bow or sword-shield abilities. Server
+# cooldowns/charges still override only when the compatible extension lands.
+func _apply_own_loadout(event: NetMessages.EntityEvent) -> void:
+	if not is_instance_valid(_character) or event.weapon_1 == 0:
+		return
+	var combat: CombatState = _character.combat
+	if combat.weapon_id != event.weapon_1 or combat.alt_weapon_id != event.weapon_2:
+		combat.weapon_id = event.weapon_1
+		combat.alt_weapon_id = event.weapon_2
+		for i: int in combat.ability_ready.size():
+			combat.ability_ready[i] = 0
+	if event.charges != 0:
+		combat.consumable_charges = event.charges & 0xFF
 
 
 # true if [param event] matters to a [StatusTracker]: STATUS and whatever clears them (DEATH, DOWNED, RESPAWN).

@@ -192,10 +192,18 @@ func test_attack_catalog_ids_map_for_hit_events() -> void:
 
 func test_projectile_spawn_and_despawn_are_transient() -> void:
 	var spy := _connect_spy()
-	# M6-4 §F: arrow events reuse SPAWN(name "arrow") and DESPAWN reasons 4/5.
-	# They must not become ghost player bodies; the HIT still reaches feedback.
+	# M6-4 §F / M7-01 §D: arrow events reuse SPAWN(name "arrow") and DESPAWN
+	# reasons 4/5. The transport now bridges them into an original PROJECTILE
+	# EntitySpawn/EntityDespawn so the existing ProjectileWorld draws and
+	# retires them; they still never become ghost player bodies.
 	spy._handle_datagram(_spawn_event(1, 60000, "arrow", 0))
-	assert_eq(spy.packets.size(), 0, "arrow SPAWN does not emit an EntitySpawn")
+	assert_eq(spy.packets.size(), 1, "arrow SPAWN emits one PROJECTILE EntitySpawn")
+	var arrow: NetMessages.EntitySpawn = NetMessages.EntitySpawn.decode(spy.packets[0])
+	assert_true(arrow != null, "the synthetic spawn decodes")
+	assert_eq(arrow.kind, NetProtocol.EntityKind.PROJECTILE, "projectile kind, not a player body")
+	assert_eq(arrow.net_id, 60000)
+	assert_eq(arrow.projectile_def_id, CombatCatalog.projectile_id(&"arrow"), "catalog arrow definition")
+	assert_true(arrow.velocity.length() > 1.0, "estimated velocity is non-zero")
 	spy._handle_datagram(_hit_event(2, 60000, 7, 2))
 	var hit: NetMessages.EntityEvent = null
 	for bytes: PackedByteArray in spy.packets:
@@ -207,7 +215,14 @@ func test_projectile_spawn_and_despawn_are_transient() -> void:
 		"arrow hit carries the real bow_quick attack id")
 	var before := spy.packets.size()
 	spy._handle_datagram(_despawn_event(3, 60000, 4))
-	assert_eq(spy.packets.size(), before, "arrow DESPAWN reason 4 is consumed silently")
+	assert_eq(spy.packets.size(), before + 1, "arrow DESPAWN reason 4 emits EntityDespawn")
+	var despawn: NetMessages.EntityDespawn = NetMessages.EntityDespawn.decode(spy.packets.back())
+	assert_true(despawn != null, "the synthetic despawn decodes")
+	assert_eq(despawn.net_id, 60000)
+	assert_eq(despawn.reason, NetProtocol.DespawnReason.IMPACT, "Go reason 4 maps to IMPACT")
+	# A duplicate/late projectile despawn is consumed silently, never a body despawn.
+	spy._handle_datagram(_despawn_event(4, 60000, 4))
+	assert_eq(spy.packets.size(), before + 1, "duplicate projectile DESPAWN is ignored")
 	# A real body after an arrow is still spawned normally.
-	spy._handle_datagram(_spawn_event(4, 43, "Hollow Guard", 300))
-	assert_true(spy.packets.size() > before, "non-arrow SPAWN still emits EntitySpawn")
+	spy._handle_datagram(_spawn_event(5, 43, "Hollow Guard", 300))
+	assert_true(spy.packets.size() > before + 1, "non-arrow SPAWN still emits EntitySpawn")

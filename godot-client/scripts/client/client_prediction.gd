@@ -191,6 +191,7 @@ func on_server_state(server_tick: int, state: PlayerState, teleported: bool) -> 
 			state.last_input_tick = ring_state.last_input_tick
 			state.combat.primary_held = ring_state.combat.primary_held
 			state.combat.combat_flags = (state.combat.combat_flags & ~_HELD_FLAGS_MASK) 					| (ring_state.combat.combat_flags & _HELD_FLAGS_MASK)
+			_preserve_go_combat_fields(state.combat, ring_state.combat)
 	_character.set_state(state)
 	_states[_slot(server_tick)] = state.duplicate_state()
 	_replay_from(server_tick)
@@ -204,6 +205,44 @@ func on_server_state(server_tick: int, state: PlayerState, teleported: bool) -> 
 	_replays += 1
 	_record_correction(error.length())
 	return Result.CORRECTED
+
+
+## M7-01 §D: the frozen Go v0.5.1 OwnState only carries position/velocity/
+## yaw/grounded/health, a legacy action 0/1 and combo_step — it has no
+## stamina, cooldowns, consumable charges, weapon pair, movement effects or
+## non-LIGHT action state. In Go mode the client prediction owns those fields
+## (ESTIMATED UI/prediction, never an authoritative hit or cooldown claim):
+## copy them from the predicted ring state at the reconciled tick so a
+## snapshot does not wipe a dodge/bow draw/ability, stamina or cooldown while
+## the server's position/health/death corrections still apply.
+func _preserve_go_combat_fields(combat: CombatState, predicted: CombatState) -> void:
+	if combat == null or predicted == null:
+		return
+	combat.stamina = predicted.stamina
+	combat.stamina_regen_tick = predicted.stamina_regen_tick
+	combat.combat_flags = predicted.combat_flags
+	combat.parry_ready_tick = predicted.parry_ready_tick
+	combat.combat_flags2 = predicted.combat_flags2
+	for i: int in combat.ability_ready.size():
+		combat.ability_ready[i] = predicted.ability_ready[i]
+	combat.consumable_ready_tick = predicted.consumable_ready_tick
+	combat.consumable_charges = predicted.consumable_charges
+	for i: int in combat.move_effect_ids.size():
+		combat.move_effect_ids[i] = predicted.move_effect_ids[i]
+		combat.move_effect_until[i] = predicted.move_effect_until[i]
+	combat.buffered = predicted.buffered
+	# Server own_state cannot express HEAVY/CHARGE/BLOCK/DODGE/ABILITY/SWAP:
+	# keep the predicted action fields while that action is in progress.
+	if predicted.action != CombatState.Action.NONE and predicted.action != CombatState.Action.LIGHT:
+		combat.action = predicted.action
+		combat.action_id = predicted.action_id
+		combat.action_tick = predicted.action_tick
+		combat.combo_step = predicted.combo_step
+		combat.primary_held = predicted.primary_held
+		combat.charge_ticks = predicted.charge_ticks
+		combat.action_dir = predicted.action_dir
+		combat.cc_until_tick = predicted.cc_until_tick
+		combat.knockback = predicted.knockback
 
 
 ## Restores [param state] as the state of tick [param tick] without comparing and without smoothing. If

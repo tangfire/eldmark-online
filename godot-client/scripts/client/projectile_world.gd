@@ -48,6 +48,28 @@ const LIFETIME_GRACE_TICKS: int = 60
 const ARROW_LENGTH: float = 0.75
 const ARROW_THICKNESS: float = 0.035
 const ARROW_COLOR: Color = Color(0.55, 0.42, 0.25, 1.0)
+## M7-01 §D: visual distinction of the arrow sources (authoritative when
+## fired by this client's prediction; ESTIMATED from the shooter's snapshot
+## action when reconstructed by GoZoneTransport from the frozen v0.5.1 wire).
+const STYLE_QUICK: StringName = &"quick"
+const STYLE_DRAWN: StringName = &"drawn"
+const STYLE_VOLLEY: StringName = &"volley"
+const STYLE_ABILITY: StringName = &"ability"
+const STYLE_UNKNOWN: StringName = &"unknown"
+const STYLE_COLORS: Dictionary = {
+	STYLE_QUICK: Color(0.62, 0.47, 0.27, 1.0),
+	STYLE_DRAWN: Color(0.95, 0.78, 0.32, 1.0),
+	STYLE_VOLLEY: Color(0.42, 0.78, 0.66, 1.0),
+	STYLE_ABILITY: Color(0.55, 0.62, 0.9, 1.0),
+	STYLE_UNKNOWN: ARROW_COLOR,
+}
+const STYLE_SCALES: Dictionary = {
+	STYLE_QUICK: Vector3(1.0, 1.0, 1.0),
+	STYLE_DRAWN: Vector3(1.35, 1.35, 1.2),
+	STYLE_VOLLEY: Vector3(0.8, 0.8, 0.9),
+	STYLE_ABILITY: Vector3(1.0, 1.0, 1.05),
+	STYLE_UNKNOWN: Vector3(1.0, 1.0, 1.0),
+}
 ## Maximum number of segments tested per arrow and draw (an arrow lives 120 ticks).
 const MAX_SEGMENTS_PER_DRAW: int = 256
 
@@ -126,10 +148,43 @@ var _arrows: Array[Arrow] = []
 var _last_own_time: float = 0.0
 var _last_render_time: float = 0.0
 var _mesh: BoxMesh = null
+var _materials: Dictionary = {}
 var _stats: Dictionary = {
 	"predicted": 0, "substituted": 0, "own_from_server": 0, "remote": 0, "rejected": 0,
 	"impacts": 0, "expired": 0, "stuck": 0, "hidden": 0,
 }
+
+
+## Visual style for a projectile source ([CombatSource]): quick shot, drawn
+## shot, volley, another ability projectile or unknown. Attacks/abilities are
+## identified through the catalog, not by hard-coded ids.
+static func visual_style(source: int) -> StringName:
+	if source == CombatSource.NONE:
+		return STYLE_UNKNOWN
+	var id: int = CombatSource.id_of(source)
+	match CombatSource.kind_of(source):
+		CombatSource.Kind.ATTACK:
+			var attack: AttackTicks = CombatCatalog.attack(id)
+			if attack != null:
+				if attack.name == &"bow_drawn":
+					return STYLE_DRAWN
+				if attack.name == &"bow_quick":
+					return STYLE_QUICK
+				if attack.heavy:
+					return STYLE_DRAWN
+				return STYLE_QUICK
+		CombatSource.Kind.ABILITY:
+			var ability: AbilityTicks = CombatCatalog.ability(id)
+			if ability != null:
+				if ability.name == &"bow_volley":
+					return STYLE_VOLLEY
+				if ability.id != 0:
+					return STYLE_ABILITY
+	return STYLE_UNKNOWN
+
+
+static func style_scale(style: StringName) -> Vector3:
+	return STYLE_SCALES.get(style, Vector3.ONE)
 
 
 func _init() -> void:
@@ -534,10 +589,16 @@ func _sync_node(arrow: Arrow) -> void:
 	arrow.node.visible = arrow.visible
 	if not arrow.visible:
 		return
+	var style: StringName = visual_style(arrow.source)
+	var material: StandardMaterial3D = _material_for(style)
+	if arrow.node.material_override != material:
+		arrow.node.material_override = material
+	var scale: Vector3 = style_scale(style)
 	var velocity: Vector3 = arrow.velocity_at(arrow.drawn_n)
 	var forward: Vector3 = velocity.normalized() if not velocity.is_zero_approx() else Vector3.FORWARD
 	var up: Vector3 = Vector3.UP if absf(forward.dot(Vector3.UP)) < 0.99 else Vector3.RIGHT
-	arrow.node.global_transform = Transform3D(Basis.looking_at(forward, up), arrow.drawn_position)
+	var basis: Basis = Basis.looking_at(forward, up).scaled(scale)
+	arrow.node.global_transform = Transform3D(basis, arrow.drawn_position)
 
 
 func _free_node(arrow: Arrow) -> void:
@@ -557,3 +618,14 @@ func _arrow_mesh() -> BoxMesh:
 		material.roughness = 0.8
 		_mesh.material = material
 	return _mesh
+
+
+func _material_for(style: StringName) -> StandardMaterial3D:
+	if _materials.has(style):
+		return _materials[style]
+	var material := StandardMaterial3D.new()
+	material.albedo_color = STYLE_COLORS.get(style, ARROW_COLOR)
+	material.roughness = 0.75
+	material.metallic = 0.15 if style == STYLE_DRAWN else 0.0
+	_materials[style] = material
+	return material

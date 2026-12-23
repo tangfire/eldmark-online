@@ -93,6 +93,28 @@ var _max_health_by_net: Dictionary = {}
 # bodies): tracked here so they are not mistaken for ghost players; HIT
 # events still reach feedback/VFX with the real bow attack id.
 var _projectile_ids: Dictionary = {}
+## M7-01 §D: compatibility bridge for the frozen v0.5.1 Go wire.
+## The arrow SPAWN/DESPAWN events carry only id/tick/origin/yaw/realm (no
+## owner, velocity, projectile definition or source). The transport
+## reconstructs an original PROJECTILE EntitySpawn for the existing
+## [ProjectileWorld], matching the shooter against the last snapshot and
+## estimating the arrow source/speed from its action byte + inferred weapon.
+## Everything derived here is VISUAL/ESTIMATED; the authoritative facts remain
+## the server's HIT/DESPAWN events and snapshot positions.
+const PROJECTILE_ID_MIN: int = 60000
+const PROJECTILE_ID_MAX: int = 63999
+const ARROW_DEFAULT_SPEED_MPS: float = 45.0
+const MUZZLE_HEIGHT: float = 1.4
+const SHOOTER_MATCH_HORIZONTAL_M: float = 2.5
+const SHOOTER_MATCH_VERTICAL_M: float = 1.5
+var _last_entities: Dictionary = {} # net_id -> {x,y,z,yaw,action,flags,dead}
+var _last_own: Dictionary = {}
+var _weapon_by_net: Dictionary = {} # net_id -> client CombatCatalog weapon id
+var _own_weapon_catalog_id: int = 0
+var _own_alt_weapon_catalog_id: int = 0
+var _own_realm: int = 0
+var _volley_seq: Dictionary = {}
+var _volley_tick: int = -1
 ## NPC display name -> weapon (the Go wire carries no weapon id; the client
 ## already owns the npc_* weapon and clip resources, so the transport tells
 ## the remote view which weapon the body holds through a LOADOUT event).
@@ -350,6 +372,19 @@ func _reset_session() -> void:
 	_own_attack_catalog_id = 0
 	_rtt_ms = 0.0
 	_loss_window.clear()
+	# M7-01 §D: a new session/zone must not keep the old session's transient
+	# projectile ids, inferred weapons or shooter positions (otherwise a
+	# reused projectile id 60000 would be swallowed as a duplicate).
+	_projectile_ids.clear()
+	_max_health_by_net.clear()
+	_last_entities.clear()
+	_last_own = {}
+	_weapon_by_net.clear()
+	_own_weapon_catalog_id = 0
+	_own_alt_weapon_catalog_id = 0
+	_own_realm = 0
+	_volley_seq.clear()
+	_volley_tick = -1
 
 
 func _send_our(out: PackedByteArray, is_auth: bool) -> void:
@@ -648,6 +683,12 @@ func _apply_snapshot(d: Dictionary) -> void:
 	snap.own_teleport = 0
 	var own: Dictionary = d["own"]
 	snap.own_state = _build_own_state(own)
+	_last_own = {
+		"net_id": _own_net_id, "x": own["x"], "y": own["y"], "z": own["z"],
+		"yaw": NetMath.dequantize_yaw16(own["yaw"]), "action": own["action"],
+		"dead": (own["flags"] & GoProtocol.STATE_DEAD) != 0,
+		"realm": _own_realm,
+	}
 	snap.health = own["health"]
 	snap.max_health = own["max_health"]
 	snap.status = 0
@@ -679,6 +720,14 @@ func _apply_snapshot(d: Dictionary) -> void:
 		else:
 			record.flags = 0
 		record.action = entity["action"]
+		var previous: Dictionary = _last_entities.get(int(entity["net_id"]), {})
+		_last_entities[int(entity["net_id"])] = {
+			"x": entity["x"], "y": entity["y"], "z": entity["z"],
+			"yaw": record.yaw, "action": entity["action"],
+			"flags": entity["flags"],
+			"dead": (int(entity["flags"]) & GoProtocol.ENT_FLAG_DEAD) != 0,
+			"realm": int(previous.get("realm", 0)),
+		}
 		# Max health from the entity's SPAWN when known (NPCs 300/500 HP),
 		# else the slice defaults: training dummy 300, players 100.
 		var max_health: int = int(_max_health_by_net.get(int(entity["net_id"]), 0))
@@ -702,27 +751,42 @@ func _build_own_state(own: Dictionary) -> PlayerState:
 	state.jump_buffer_ticks = own["jump_buffer"]
 	state.prev_buttons = 0
 	state.last_input_tick = 0
-	state.combat = CombatState.initial(CombatCatalog.rules(),
-			CombatCatalog.default_weapon_id())
+	# M7-01 §D: the v0.5.1 OwnState carries no weapon pair. Use the weapon
+	# inferred from authoritative HIT sources (LOADOUT bridge) so a bow or
+	# sword action is predicted with the right attack/ability catalog entries.
+	var weapon: int = _own_weapon_catalog_id
+	if weapon == 0:
+		weapon = CombatCatalog.default_weapon_id()
+	state.combat = CombatState.initial(CombatCatalog.rules(), weapon,
+			_own_alt_weapon_catalog_id)
 	if own["action"] == 1: # LIGHT, same value on both sides
 		state.combat.action = CombatState.Action.LIGHT
-		state.combat.action_id = _attack_catalog_id(own)
+		state.combat.action_id = _attack_catalog_id(own, weapon)
 		state.combat.action_tick = own["action_tick"]
 		state.combat.combo_step = own["combo_step"]
 	return state
 
 
 ## Catalog id of the attack in progress: the zone's combo_step is the NEXT
-## combo index, so the current one is (combo_step + 2) % 3 (sword_light_1..3).
-func _attack_catalog_id(own: Dictionary) -> int:
+## combo index, so the current one is (combo_step + 2) % 3. With a bow the
+## single light attack is bow_quick (the weapon's light_ids[0]); with the
+## default sword it stays sword_light_1..3.
+func _attack_catalog_id(own: Dictionary, weapon_id: int = 0) -> int:
 	var index: int = (int(own["combo_step"]) + 2) % 3
+	if weapon_id == 0:
+		weapon_id = _own_weapon_catalog_id if _own_weapon_catalog_id != 0 else CombatCatalog.default_weapon_id()
+	var weapon: WeaponTicks = CombatCatalog.weapon(weapon_id)
+	if weapon != null and not weapon.light_ids.is_empty():
+		var attack_id: int = weapon.light_ids[clampi(index, 0, weapon.light_ids.size() - 1)]
+		if attack_id != 0:
+			return attack_id
 	var attack_name: String = "sword_light_%d" % (index + 1)
 	return CombatCatalog.attack_id(StringName(attack_name))
 
 
 func _track_own_attack(own: Dictionary) -> void:
 	if own["action"] == 1:
-		_own_attack_catalog_id = _attack_catalog_id(own)
+		_own_attack_catalog_id = _attack_catalog_id(own, _own_weapon_catalog_id)
 
 
 func _note_snapshot_gap(server_tick: int) -> void:
@@ -824,9 +888,15 @@ func _deliver_event_dict(d: Dictionary) -> void:
 		GoProtocol.EVENT_DESPAWN:
 			_emit_despawn(d)
 		GoProtocol.EVENT_HIT:
+			var mapped_attack: int = _attack_id_for(d["attacker"], d["attack_id"])
+			# M7-01 §D: infer the shooter's weapon from the authoritative HIT
+			# source (LOADOUT bridge) and expose the slowing-shot status the
+			# Go wire cannot send as a STATUS event.
+			_infer_loadout(int(d["attacker"]), mapped_attack, int(d["tick"]))
+			_maybe_emit_slowing_status(d, mapped_attack)
 			_deliver_event(NetMessages.EntityEvent.hit(d["target"], d["tick"],
 					d["attacker"], d["amount"], d["damage_type"], d["hit_flags"],
-					_attack_id_for(d["attacker"], d["attack_id"])))
+					mapped_attack))
 		GoProtocol.EVENT_DEATH:
 			# The Go DEATH/KILL payloads carry no attack id (decode omits it).
 			_deliver_event(NetMessages.EntityEvent.death(d["target"], d["tick"],
@@ -852,6 +922,12 @@ func _deliver_event_dict(d: Dictionary) -> void:
 ## feedback/VFX with the real attack (heavy vs light, crush, bash...). An
 ## unknown id falls back to the own attack tracked from our snapshots.
 func _attack_id_for(attacker: int, zone_attack_id: int) -> int:
+	# M7-01 §D: Go skill hits are 0x4000 | ability catalog id and status
+	# pulses are 0x8000 | status catalog id — exactly the client's
+	# CombatSource encoding (the catalog orders match). Pass them through so
+	# all six abilities, status pulses and their labels reach feedback.
+	if zone_attack_id >= 0x4000 and zone_attack_id <= 0xFFFF:
+		return zone_attack_id
 	var attack_name: StringName = ZONE_ATTACK_NAMES.get(zone_attack_id, &"")
 	if attack_name != &"":
 		var mapped: int = CombatCatalog.attack_id(attack_name)
@@ -860,6 +936,193 @@ func _attack_id_for(attacker: int, zone_attack_id: int) -> int:
 	if attacker != 0 and attacker == _own_net_id:
 		return _own_attack_catalog_id
 	return 0
+
+
+## Maps an authoritative HIT source (attack/ability/status) to the weapon the
+## client should show. Visual inference only: the Go v0.5.1 wire has no
+## weapon field; a future compatible extension should carry the loadout in
+## the SPAWN/snapshot. NPC weapons always come from the display-name table.
+func _weapon_for_source(source: int) -> int:
+	if source == CombatSource.NONE:
+		return 0
+	var id: int = CombatSource.id_of(source)
+	match CombatSource.kind_of(source):
+		CombatSource.Kind.ATTACK:
+			var attack: AttackTicks = CombatCatalog.attack(id)
+			if attack == null:
+				return 0
+			if attack.projectile_id != 0:
+				return CombatCatalog.weapon_id(&"bow")
+			if String(attack.name).begins_with("sword_"):
+				return CombatCatalog.weapon_id(&"sword_shield")
+		CombatSource.Kind.ABILITY:
+			var ability: AbilityTicks = CombatCatalog.ability(id)
+			if ability != null and ability.weapon_id != 0:
+				return ability.weapon_id
+	return 0
+
+
+## Emits a LOADOUT bridge event when an authoritative hit reveals a player's
+## weapon (bow shot / bow ability / shield ability / sword hit). For the own
+## player it also updates the transport's own-weapon estimate so subsequent
+## OwnState snapshots map LIGHT to the right attack catalog id.
+func _infer_loadout(net_id: int, mapped_source: int, tick: int) -> void:
+	var weapon_id: int = _weapon_for_source(mapped_source)
+	if weapon_id == 0 or net_id == 0:
+		return
+	if net_id == _own_net_id:
+		if _own_weapon_catalog_id == weapon_id:
+			return
+		_own_weapon_catalog_id = weapon_id
+		_own_alt_weapon_catalog_id = 0
+		_weapon_by_net[net_id] = weapon_id
+		_deliver_event(NetMessages.EntityEvent.loadout(net_id, tick, 0, weapon_id, 0, 0))
+		return
+	var record: Dictionary = _last_entities.get(net_id, {})
+	var is_player: bool = not record.is_empty() \
+			and (int(record.get("flags", 0)) & GoProtocol.ENT_FLAG_PLAYER) != 0
+	if not is_player:
+		return # NPC LOADOUT came from the SPAWN display-name table
+	if int(_weapon_by_net.get(net_id, 0)) == weapon_id:
+		return
+	_weapon_by_net[net_id] = weapon_id
+	_deliver_event(NetMessages.EntityEvent.loadout(net_id, tick, 0, weapon_id, 0, 0))
+
+
+## The Go zone sends bow_slowing_shot's application only through the HIT
+## attack id (16386). Synthesize the original STATUS applied event so the
+## existing StatusTracker/StatusIcons show the confirmed slow; no other
+## status can be reconstructed from the frozen v0.5.1 wire.
+func _maybe_emit_slowing_status(d: Dictionary, mapped_source: int) -> void:
+	if CombatSource.kind_of(mapped_source) != CombatSource.Kind.ABILITY:
+		return
+	var ability_id: int = CombatCatalog.ability_id(&"bow_slowing_shot")
+	if ability_id == 0 or CombatSource.id_of(mapped_source) != ability_id:
+		return
+	var flags: int = int(d.get("hit_flags", 0))
+	if (flags & (NetMessages.EntityEvent.HIT_FLAG_BLOCKED | NetMessages.EntityEvent.HIT_FLAG_LETHAL)) != 0:
+		return
+	var status_id: int = CombatCatalog.status_id(&"slowed")
+	var status: StatusTicks = CombatCatalog.status(status_id)
+	var target: int = int(d.get("target", 0))
+	if status_id == 0 or status == null or target == 0:
+		return
+	_deliver_event(NetMessages.EntityEvent.status(target, int(d["tick"]), int(d["attacker"]),
+			NetMessages.EntityEvent.StatusOp.APPLIED, status_id, 1,
+			int(d["tick"]) + status.duration_ticks))
+
+
+## Reconstructs a PROJECTILE EntitySpawn from the Go arrow SPAWN (origin/yaw/
+## realm/tick only). The shooter and source/speed are ESTIMATED from the last
+## snapshot and the inferred weapon; the authoritative HIT/DESPAWN still drive
+## damage and removal. This is the v0.5.1 compatibility fallback; an exact
+## owner/velocity/source needs the compatible extension documented in
+## architecture/PLAYER_COMBAT.md.
+func _emit_arrow_spawn(d: Dictionary) -> void:
+	var projectile_id: int = int(d["target"])
+	if _projectile_ids.has(projectile_id):
+		return
+	var origin := Vector3(float(d["x"]), float(d["y"]), float(d["z"]))
+	var yaw: float = float(d.get("yaw", 0.0))
+	var realm: int = int(d.get("realm", 0))
+	var tick: int = int(d["tick"])
+	var shooter: Dictionary = _match_arrow_shooter(origin, realm, yaw)
+	var shooter_id: int = int(shooter.get("net_id", 0))
+	var weapon_id: int = 0
+	if shooter_id != 0:
+		weapon_id = int(_weapon_by_net.get(shooter_id, 0))
+		if weapon_id == 0 and shooter_id == _own_net_id:
+			weapon_id = _own_weapon_catalog_id
+	var info: Dictionary = _arrow_shot_info(int(shooter.get("action", 0)), weapon_id)
+	var speed: float = float(info["speed"])
+	var direction := Vector3(-sin(yaw), 0.0, -cos(yaw))
+	var def_id: int = CombatCatalog.projectile_id(&"arrow")
+	if def_id == 0:
+		return
+	var spawn: NetMessages.EntitySpawn = NetMessages.EntitySpawn.for_projectile(
+			projectile_id, tick, realm, shooter_id, def_id, int(info["source"]),
+			_next_volley_index(shooter_id, tick), false, origin, direction * speed)
+	_projectile_ids[projectile_id] = true
+	packet_received.emit(SERVER_PEER, spawn.encode())
+
+
+func _match_arrow_shooter(origin: Vector3, realm: int, yaw: float) -> Dictionary:
+	var best: Dictionary = {}
+	var best_score: float = INF
+	var candidates: Array = []
+	if not _last_own.is_empty() and _own_net_id != 0:
+		candidates.append(_last_own)
+	for id: int in _last_entities:
+		var candidate: Dictionary = (_last_entities[id] as Dictionary).duplicate()
+		candidate["net_id"] = id
+		candidates.append(candidate)
+	for candidate: Dictionary in candidates:
+		if bool(candidate.get("dead", false)):
+			continue
+		var candidate_realm: int = int(candidate.get("realm", 0))
+		if candidate_realm != 0 and realm != 0 and candidate_realm != realm:
+			continue
+		var feet := Vector3(float(candidate.get("x", 0.0)),
+				float(candidate.get("y", 0.0)), float(candidate.get("z", 0.0)))
+		var horizontal: float = Vector2(origin.x - feet.x, origin.z - feet.z).length()
+		var vertical: float = absf(origin.y - (feet.y + MUZZLE_HEIGHT))
+		if horizontal > SHOOTER_MATCH_HORIZONTAL_M or vertical > SHOOTER_MATCH_VERTICAL_M:
+			continue
+		var score: float = horizontal + vertical * 0.5
+		var low: int = int(candidate.get("action", 0)) & 15
+		if low == CombatState.Action.LIGHT or low == CombatState.Action.HEAVY \
+				or low == CombatState.Action.ABILITY:
+			score -= 0.6
+		if absf(angle_difference(float(candidate.get("yaw", 0.0)), yaw)) < 0.5:
+			score -= 0.2
+		if score < best_score:
+			best_score = score
+			best = candidate
+	return best
+
+
+func _arrow_shot_info(action_byte: int, weapon_id: int) -> Dictionary:
+	var fallback := {"source": CombatSource.NONE, "speed": ARROW_DEFAULT_SPEED_MPS}
+	var weapon: WeaponTicks = CombatCatalog.weapon(weapon_id) if weapon_id != 0 else null
+	if weapon == null:
+		return fallback
+	var action: int = action_byte & 15
+	if action == CombatState.Action.ABILITY:
+		var step: int = (action_byte >> 6) & 3
+		if step >= 0 and step < 3:
+			var ability_id: int = weapon.ability_id(step)
+			var ability: AbilityTicks = CombatCatalog.ability(ability_id)
+			if ability != null and ability.projectile_id != 0:
+				return {
+					"source": CombatSource.make(CombatSource.Kind.ABILITY, ability_id),
+					"speed": maxf(ability.projectile_speed_mps, 1.0),
+				}
+	elif action == CombatState.Action.LIGHT or action == CombatState.Action.HEAVY \
+			or action == CombatState.Action.CHARGE:
+		var attack_id: int = 0
+		if action == CombatState.Action.HEAVY or action == CombatState.Action.CHARGE:
+			attack_id = weapon.heavy_id
+		elif not weapon.light_ids.is_empty():
+			attack_id = weapon.light_ids[0]
+		var attack: AttackTicks = CombatCatalog.attack(attack_id)
+		if attack != null and attack.projectile_id != 0:
+			var speed: float = attack.projectile_speed_mps
+			if action == CombatState.Action.HEAVY or action == CombatState.Action.CHARGE:
+				# Charge ticks are not in the v0.5.1 snapshot: estimate the
+				# full-charge speed; the HIT attack id/damage stay authoritative.
+				speed *= maxf(attack.charge_speed_scale, 1.0)
+			return {"source": attack_id, "speed": maxf(speed, 1.0)}
+	return fallback
+
+
+func _next_volley_index(shooter_id: int, tick: int) -> int:
+	if tick != _volley_tick:
+		_volley_tick = tick
+		_volley_seq.clear()
+	var key: String = str(shooter_id)
+	var index: int = int(_volley_seq.get(key, 0))
+	_volley_seq[key] = index + 1
+	return index
 
 
 func _deliver_event(event: NetMessages.EntityEvent) -> void:
@@ -872,7 +1135,7 @@ func _emit_spawn(d: Dictionary) -> void:
 		_emit_structure_spawn(d, spawn_name.substr(7))
 		return
 	if spawn_name == "arrow":
-		_projectile_ids[int(d["target"])] = true
+		_emit_arrow_spawn(d)
 		return
 	var spawn := NetMessages.EntitySpawn.new()
 	spawn.net_id = d["target"]
@@ -885,8 +1148,14 @@ func _emit_spawn(d: Dictionary) -> void:
 	spawn.is_yours = (int(d.get("flags", 0)) & GoProtocol.SPAWN_FLAG_SELF) != 0
 	if spawn.is_yours:
 		_own_net_id = spawn.net_id
+		_own_realm = spawn.realm
 	elif d["name"] == "training_dummy":
 		_dummy_net_id = spawn.net_id
+	_last_entities[spawn.net_id] = {
+		"x": d["x"], "y": d["y"], "z": d["z"], "yaw": d["yaw"],
+		"action": 0, "flags": int(d.get("flags", 0)), "dead": false,
+		"realm": spawn.realm,
+	}
 	spawn.state = PlayerState.new()
 	spawn.state.position = Vector3(d["x"], d["y"], d["z"])
 	spawn.state.yaw = d["yaw"]
@@ -904,6 +1173,7 @@ func _emit_spawn(d: Dictionary) -> void:
 	if not spawn.is_yours and weapon_name != &"":
 		var npc_weapon: int = CombatCatalog.weapon_id(weapon_name)
 		if npc_weapon != 0:
+			_weapon_by_net[spawn.net_id] = npc_weapon
 			_deliver_event(NetMessages.EntityEvent.loadout(
 					spawn.net_id, int(d["tick"]), 0, npc_weapon, 0, 0))
 
@@ -912,7 +1182,16 @@ func _emit_despawn(d: Dictionary) -> void:
 	var target: int = int(d["target"])
 	if _projectile_ids.has(target):
 		_projectile_ids.erase(target)
+		var reason: int = int(d.get("reason", 0))
+		var despawn := NetMessages.EntityDespawn.new()
+		despawn.net_id = target
+		despawn.despawn_tick = int(d["tick"])
+		despawn.reason = NetProtocol.DespawnReason.IMPACT if reason == 4 \
+				else NetProtocol.DespawnReason.EXPIRED
+		packet_received.emit(SERVER_PEER, despawn.encode())
 		return
+	if target >= PROJECTILE_ID_MIN and target <= PROJECTILE_ID_MAX:
+		return # late/duplicate projectile despawn after reset or eviction
 	if _fort_net_id != 0 and target == _fort_net_id:
 		# Packed war notice: reason = code | realm<<4 (FORTRESS_MIGRATION
 		# section 2) -> the original WAR EntityEvent the UI already renders.
@@ -922,6 +1201,8 @@ func _emit_despawn(d: Dictionary) -> void:
 		_deliver_event(war)
 		return
 	_max_health_by_net.erase(target)
+	_last_entities.erase(target)
+	_weapon_by_net.erase(target)
 	var despawn := NetMessages.EntityDespawn.new()
 	despawn.net_id = d["target"]
 	despawn.despawn_tick = d["tick"]
