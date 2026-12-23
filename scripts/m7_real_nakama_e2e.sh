@@ -252,9 +252,12 @@ export REAL_ZONE_E2E=1 NAKAMA_HTTP="127.0.0.1:$HTTP" ZONE_ADDR="127.0.0.1:$ZPORT
   ZONE_TICKET_KEY="$KEY" ZONE_METRICS_URL="http://127.0.0.1:$MPORT/metrics" \
   REAL_ZONE_RUN="$ZRUN" REAL_ZONE_EXPECT="$OUT/real_zone_expect.json"
 start_player_zone || finish FAIL "player-zone-start" 1 "real player zone process did not expose metrics"
-( cd "$ROOT/go-zone-server" && go test -count=1 -v -timeout 180s -run '^TestRealZoneProgression$' ./internal/e2e ) \
-  > "$OUT/real-zone-phase1.log" 2>&1 \
-  || finish FAIL "real-zone-phase1" 1 "real process/two UDP client progression failed (see real-zone-phase1.log)"
+if ! ( cd "$ROOT/go-zone-server" && go test -count=1 -v -timeout 180s -run '^TestRealZoneProgression$' ./internal/e2e ) \
+  > "$OUT/real-zone-phase1.log" 2>&1; then
+  note "FAIL real-zone-phase1: $(grep -E 'real_zone_m7_03_test.go:[0-9]+:|^--- FAIL|^FAIL|panic:|timeout' "$OUT/real-zone-phase1.log" | tail -n 8 | tr '\n' ' ' | cut -c1-1200)"
+  note "zone-player tail: $(tail -n 3 "$OUT/zone-player.log" | tr '\n' ' ' | cut -c1-400)"
+  finish FAIL "real-zone-phase1" 1 "real process/two UDP client progression failed (see real-zone-phase1.log)"
+fi
 note "$(grep -E 'REAL_ZONE_PHASE1_OK|real zone: two hero|kill #[0-9]|real_zone_m7_03_test.go' "$OUT/real-zone-phase1.log" | sed 's/^.*real_zone_m7_03_test.go:[0-9]*: //' | tr '\n' ' ')"
 curl -fsS --max-time 2 "http://127.0.0.1:$MPORT/metrics" > "$OUT/metrics-player-zone.txt" 2>/dev/null || true
 note "OK   player zone metrics: $(grep -E '^(tickfire_zone_sessions|game_attacks_started|game_hits_resolved|game_deaths|tickfire_zone_inputs_rejected) ' "$OUT/metrics-player-zone.txt" | tr '\n' ' ')"
@@ -324,12 +327,14 @@ note "$(grep -E '^(OK |SKIP |PLAYER_PHASE2_OK)' "$OUT/player-phase2.log" || true
   || finish FAIL "progression-verify" 1 "real Nakama progression verify test failed (see run.log)"
 note "$(grep -E '^(--- PASS|    progression_test)' "$OUT/progression-verify.log" | tr '\n' ' ' || true)"
 
-( cd "$ROOT/go-zone-server" && \
+if ! ( cd "$ROOT/go-zone-server" && \
   REAL_ZONE_E2E=1 NAKAMA_HTTP="127.0.0.1:$HTTP" ZONE_TICKET_KEY="$KEY" \
   ZONE_ADDR="127.0.0.1:$ZPORT" REAL_ZONE_RUN="$ZRUN" REAL_ZONE_EXPECT="$OUT/real_zone_expect.json" \
   go test -count=1 -v -timeout 120s -run '^TestRealZoneProgressionVerify$' ./internal/e2e ) \
-  > "$OUT/real-zone-phase2.log" 2>&1 \
-  || finish FAIL "real-zone-verify" 1 "real process/two UDP client restart readback failed (see real-zone-phase2.log)"
+  > "$OUT/real-zone-phase2.log" 2>&1; then
+  note "FAIL real-zone-phase2: $(grep -E 'real_zone_m7_03_test.go:[0-9]+:|^--- FAIL|^FAIL|panic:|timeout' "$OUT/real-zone-phase2.log" | tail -n 8 | tr '\n' ' ' | cut -c1-1200)"
+  finish FAIL "real-zone-verify" 1 "real process/two UDP client restart readback failed (see real-zone-phase2.log)"
+fi
 note "$(grep -E 'REAL_ZONE_PHASE2_OK|restart verify' "$OUT/real-zone-phase2.log" | sed 's/^.*real_zone_m7_03_test.go:[0-9]*: //' | tr '\n' ' ')"
 
 start_zone after_pg || finish FAIL "zone-start-after-pg" 1 "zone after PostgreSQL restart did not expose metrics"
