@@ -21,6 +21,7 @@ import hashlib
 import hmac
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -546,9 +547,32 @@ def phase1(args):
             {"uid": 3, "def_id": "cloth_helm", "count": 1, "container": 0, "slot": 2, "bound": True},
         ],
     }
-    status, raw = n.storage_put("eldmark", "progress:" + old_char,
-                                json.dumps(old_record, separators=(",", ":")), uid1)
-    check(status == 200, "old-save-storage-write", f"status={status} body={raw[:160]}")
+    old_value = json.dumps(old_record, separators=(",", ":"))
+    psql_wrapper = os.environ.get("M7_OLD_SAVE_PSQL", "")
+    if psql_wrapper:
+        # The Nakama server HTTP API cannot set an object owner (its
+        # WriteStorageObject has no user_id), so the isolated acceptance run
+        # seeds this legacy fixture directly into its throwaway PostgreSQL
+        # storage table; every read and mutation below still goes through the
+        # real Nakama runtime RPCs.
+        def sql_lit(text: str) -> str:
+            return "'" + text.replace("'", "''") + "'"
+        version = hashlib.md5(old_value.encode()).hexdigest()
+        sql = (
+            "INSERT INTO storage (collection, key, user_id, value, version, read, write, create_time, update_time) VALUES ("
+            + sql_lit("eldmark") + ", " + sql_lit("progress:" + old_char) + ", " + sql_lit(uid1) + ", "
+            + sql_lit(old_value) + ", " + sql_lit(version) + ", 1, 0, now(), now()) "
+            "ON CONFLICT (collection, key, user_id) DO UPDATE SET value = EXCLUDED.value, "
+            "version = EXCLUDED.version, update_time = now();"
+        )
+        proc = subprocess.run(["bash", psql_wrapper], input=sql, text=True, capture_output=True, timeout=30)
+        status = 200 if proc.returncode == 0 else 400
+        raw = (proc.stdout + proc.stderr)[:160]
+        mode = "isolated-pg-sql"
+    else:
+        status, raw = n.storage_put("eldmark", "progress:" + old_char, old_value, uid1)
+        mode = "http"
+    check(status == 200, "old-save-storage-write", f"mode={mode} status={status} body={raw[:160]}")
     oldp = get_profile(n, tok1, old_char)
     oldb = profile_brief(oldp)
     check(oldb["xp_total"] == 1234 and oldb["level"] == 2 and oldb["gold"] == 77

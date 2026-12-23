@@ -79,6 +79,12 @@ export ZONE_TICKET_KEY="$KEY"
 export M6E2E_HTTP_PORT="$HTTP" M6E2E_RT_PORT="$RT" M6E2E_CONSOLE_PORT="$CONSOLE"
 PROJ="m7real-$(date +%s)-$$"
 DC=(docker compose -p "$PROJ" -f "$COMPOSE")
+cat > "$OUT/psql.sh" <<EOF
+#!/usr/bin/env bash
+exec docker compose -p "$PROJ" -f "$COMPOSE" exec -T postgres psql -U postgres -d nakama -v ON_ERROR_STOP=1
+EOF
+chmod +x "$OUT/psql.sh"
+export M7_OLD_SAVE_PSQL="$OUT/psql.sh"
 ZPID=""
 EXE=""
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) EXE=".exe" ;; esac
@@ -111,6 +117,7 @@ if echo "$CFG" | grep -A4 'published:' | grep -q '"0.0.0.0"'; then
   finish FAIL "public-bind" 1 "acceptance ports must bind loopback only"
 fi
 note "OK   compose config isolated (no template_*, no host postgres port, loopback ports)"
+note "OK   old-save fixture: legacy record seeded via SQL into the isolated throwaway PostgreSQL; reads/mutations use real Nakama RPCs"
 
 wait_nakama_healthy() { # label
   local tag="$1" cid st=""
