@@ -221,7 +221,7 @@ PRC=$?
 set -e
 if [ "$PRC" -ne 0 ]; then
   logonly "$(cat "$OUT/player-phase1.log")"
-  note "FAIL player phase1 rc=$PRC: $(tail -n 15 "$OUT/player-phase1.log" | tr '\n' ' ' | cut -c1-400)"
+  note "FAIL player phase1 rc=$PRC: $(grep -E 'PLAYER_PROBE_(FAIL|ERROR)' "$OUT/player-phase1.log" | tail -n 1 | cut -c1-700 || tail -n 1 "$OUT/player-phase1.log")"
   finish FAIL "player-phase1" 1 "player probe phase1 failed"
 fi
 note "$(grep -E '^(OK |PLAYER_PHASE1_OK)' "$OUT/player-phase1.log" || true)"
@@ -262,7 +262,7 @@ PRC=$?
 set -e
 if [ "$PRC" -ne 0 ]; then
   logonly "$(cat "$OUT/player-phase2.log")"
-  note "FAIL player phase2 rc=$PRC: $(tail -n 15 "$OUT/player-phase2.log" | tr '\n' ' ' | cut -c1-400)"
+  note "FAIL player phase2 rc=$PRC: $(grep -E 'PLAYER_PROBE_(FAIL|ERROR)' "$OUT/player-phase2.log" | tail -n 1 | cut -c1-700 || tail -n 1 "$OUT/player-phase2.log")"
   finish FAIL "player-phase2" 1 "player probe phase2 failed"
 fi
 note "$(grep -E '^(OK |SKIP |PLAYER_PHASE2_OK)' "$OUT/player-phase2.log" || true)"
