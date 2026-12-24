@@ -28,6 +28,8 @@ var _ignore_names: Array = []
 var _out_dir := "."
 var _duration_ms := 26000
 var _git_sha := ""
+var _event_batch := false
+var _protocol_info: Dictionary = {}
 
 var _cfg: ClientConfig
 var _online: OnlineMain
@@ -56,6 +58,7 @@ var _screenshots: Array = []
 var _capture_busy := false
 var _capture_seq := 0
 var _shot_on_projectile := false
+var _shot_on_status := false
 var _shot_on_attack := false
 
 var _events_total: Dictionary = {}
@@ -70,6 +73,9 @@ var _own_action_seen: Array = []
 var _own_actions_counts: Dictionary = {}
 var _airborne_seen := false
 var _own_death_seen := false
+var _ability_hits: Dictionary = {}
+var _status_events: Array = []
+var _status_summary: Dictionary = {"applied_events": 0, "slowed_hits": 0, "client_active_seen": false, "client_expired_seen": false, "target_net_id": 0, "until_tick": 0, "applied_tick": 0, "active_ticks": [], "samples": 0}
 var _own_respawn_after_death := false
 var _own_health_min := 100
 var _respawn_requests := 0
@@ -129,6 +135,8 @@ func _init() -> void:
 			_duration_ms = int(arg.trim_prefix("--duration-ms="))
 		elif arg.begins_with("--git-sha="):
 			_git_sha = arg.trim_prefix("--git-sha=")
+		elif arg == "--event-batch":
+			_event_batch = true
 	_boot_ms = Time.get_ticks_msec()
 	_git_sha = OS.get_environment("M7_GIT_SHA") if _git_sha.is_empty() else _git_sha
 	DirAccess.make_dir_recursive_absolute(_out_dir)
@@ -164,6 +172,7 @@ func _start_scene() -> void:
 	_cfg.realm = _realm
 	_cfg.display_name = _name
 	_cfg.character_id = 1
+	_cfg.go_event_batch = _event_batch
 	_cfg.ticket = _ticket.to_utf8_buffer()
 	_cfg.quit_after_ticks = 0
 	OnlineMain.config = _cfg
@@ -227,10 +236,40 @@ func _on_combat_event(event: NetMessages.EntityEvent, own: bool) -> void:
 			_own_kills += 1
 		elif event.event == NetMessages.EntityEvent.Kind.RESPAWN:
 			_own_respawns += 1
+	if event.event == NetMessages.EntityEvent.Kind.HIT and event.attack_id >= 0x4000:
+		var ak: String = str(event.attack_id)
+		_ability_hits[ak] = int(_ability_hits.get(ak, 0)) + 1
+		if event.attack_id == 16386:
+			_status_summary["slowed_hits"] = int(_status_summary.get("slowed_hits", 0)) + 1
+			# The client synthesizes STATUS APPLIED from this HIT; record that
+			# the authoritative slow-shot skill id actually landed server-side.
+	if event.event == NetMessages.EntityEvent.Kind.STATUS:
+		_status_events.append({"t_ms": Time.get_ticks_msec() - _run_start_ms, "net_id": event.net_id,
+			"attacker": event.attacker, "op": event.op, "status_id": event.status_id,
+			"stacks": event.stacks, "until_tick": event.until_tick, "tick": event.tick,
+			"source_entity": event.source_entity, "own": own})
+		if event.status_id == 6 and event.op == NetMessages.EntityEvent.StatusOp.APPLIED:
+			# Track the latest application only: a later slow hit resets the
+			# display-window evidence so both clients compare the same hit tick.
+			_status_summary["applied_events"] = int(_status_summary.get("applied_events", 0)) + 1
+			_status_summary["target_net_id"] = event.net_id
+			_status_summary["applied_tick"] = event.tick
+			_status_summary["until_tick"] = event.until_tick
+			_status_summary["duration_ticks"] = event.until_tick - event.tick
+			_status_summary["source_entity"] = event.attacker
+			_status_summary["client_active_seen"] = false
+			_status_summary["client_expired_seen"] = false
+			_status_summary["active_ticks"] = []
+			_status_summary.erase("client_active_first_tick")
+			_status_summary.erase("client_active_last_tick")
+			_status_summary.erase("client_expired_tick")
+			_shot_on_status = false
 	if _event_log.size() < 256:
 		_event_log.append({"t_ms": Time.get_ticks_msec() - _run_start_ms, "event": event.event,
 			"net_id": event.net_id, "attacker": event.attacker, "own": own,
-			"amount": event.amount, "attack_id": event.attack_id})
+			"amount": event.amount, "attack_id": event.attack_id, "tick": event.tick,
+			"op": event.op, "status_id": event.status_id, "stacks": event.stacks,
+			"until_tick": event.until_tick, "source_entity": event.source_entity})
 
 
 func _on_projectile_spawned(_spawn: NetMessages.EntitySpawn) -> void:
@@ -270,6 +309,33 @@ func _process_releases() -> void:
 	for action: String in _release_at.keys():
 		if now >= int(_release_at[action]):
 			_release(action)
+
+
+func _lead_target(base: Vector3, windup_s: float, speed_mps: float) -> Vector3:
+	# Predict the nearest NPC's position at projectile arrival from the last
+	# two raw snapshot samples (tick -> position). Bounded lead so a stationary
+	# or jittery target never pulls the aim far off.
+	var arr: Array = _npc_traj.get(_aim_npc_id, [])
+	if arr.size() < 2:
+		return base
+	var a: Array = arr[arr.size() - 2]
+	var b: Array = arr[arr.size() - 1]
+	var dt_ticks: float = float(int(b[0]) - int(a[0]))
+	if dt_ticks <= 0.0:
+		return base
+	var vel := Vector3((float(b[1]) - float(a[1])) / (dt_ticks / 60.0), 0.0,
+		(float(b[3]) - float(a[3])) / (dt_ticks / 60.0))
+	var ch: PlayerCharacter = _client.get_character()
+	if ch == null:
+		return base
+	var own: Vector3 = ch.global_position
+	var horiz: float = Vector2(base.x - own.x, base.z - own.z).length()
+	var flight: float = windup_s + horiz / speed_mps
+	var lead := Vector3(vel.x * flight, 0.0, vel.z * flight)
+	var max_lead: float = 2.5
+	if lead.length() > max_lead:
+		lead = lead.normalized() * max_lead
+	return base + lead
 
 
 func _camera_look_at(target: Vector3) -> void:
@@ -371,6 +437,40 @@ func _sample_views() -> void:
 				_npc_last_pos[id] = p
 
 
+func _sample_status() -> void:
+	if _client == null or int(_status_summary.get("target_net_id", 0)) == 0:
+		return
+	var tr: StatusTracker = _client.get_status_tracker(int(_status_summary["target_net_id"]))
+	if tr == null:
+		return
+	var tick: int = _client.get_estimated_server_tick()
+	_status_summary["samples"] = int(_status_summary.get("samples", 0)) + 1
+	var active_ids: Array = []
+	for entry: StatusTracker.Entry in tr.get_active(tick):
+		active_ids.append(entry.status_id)
+	var present: bool = active_ids.has(6)
+	if present:
+		_status_summary["client_active_seen"] = true
+		if int(_status_summary.get("client_active_first_tick", -1)) < 0:
+			_status_summary["client_active_first_tick"] = tick
+		_status_summary["client_active_last_tick"] = tick
+		var at: Array = _status_summary.get("active_ticks", [])
+		if at.is_empty() or int(at[at.size() - 1]) != tick:
+			at.append(tick)
+			if at.size() > 64:
+				at.pop_front()
+			_status_summary["active_ticks"] = at
+		if not _shot_on_status:
+			_shot_on_status = true
+			_capture("slowed_status")
+	elif bool(_status_summary.get("client_active_seen", false)) \
+			and not bool(_status_summary.get("client_expired_seen", false)) \
+			and tick >= int(_status_summary.get("until_tick", 0)):
+		_status_summary["client_expired_seen"] = true
+		_status_summary["client_expired_tick"] = tick
+		_capture("slowed_expired")
+
+
 func _sample_own() -> void:
 	var ch: PlayerCharacter = _client.get_character()
 	if ch == null:
@@ -437,7 +537,7 @@ func _run_steps(now_ms: int) -> void:
 		want["spawn"] = true
 	if not _client.is_dead():
 		# Approach until ~5.5 m from the nearest NPC, then demonstrate actions.
-		if dist > 5.5 and t < _duration_ms - 4000:
+		if dist > 4.0 and t < _duration_ms - 4000:
 			_press("move_forward", 250)
 			_press("sprint", 250)
 		else:
@@ -451,11 +551,13 @@ func _run_steps(now_ms: int) -> void:
 		_press("jump", 90)
 		_step_state["last_jump"] = t
 		want["jump"] = true
-	if t >= 2500 and int(_step_state["last_dodge"]) < 0 and ch.grounded:
+	if t >= 2500 and not _own_action_seen.has("DODGE") and ch.grounded \
+			and not _client.is_dead() and t - int(_step_state.get("last_dodge", -1000)) >= 1000:
 		_press("move_forward", 250)
 		_press("dodge", 90)
 		_step_state["last_dodge"] = t
-		want["dodge"] = true
+		if not _step_state["screenshots"].has("dodge"):
+			want["dodge"] = true
 	if t >= 3400 and not _step_state["moved_out"]:
 		want["approach"] = true
 		_step_state["moved_out"] = true
@@ -472,19 +574,34 @@ func _run_steps(now_ms: int) -> void:
 			_press("primary_attack", 1050) # charged bow_drawn
 			_step_state["did_charge"] = true
 			want["charge"] = true
-		elif t >= 7000 and not _step_state["did_volley"] and dist <= 11.5:
+		elif t >= 7000 and t - int(_step_state.get("last_ability", -1000)) >= 950 \
+				and not _step_state["did_slow"] and dist <= 7.0:
+			_press("ability_2", 180) # bow_slowing_shot first (skill id 16386 -> slowed status 6)
+			_step_state["did_slow"] = true
+			_step_state["last_slow"] = t
+			_step_state["last_ability"] = t
+			want["slowing_shot"] = true
+		elif t >= 8200 and t - int(_step_state.get("last_ability", -1000)) >= 950 \
+				and not _step_state["did_volley"] and dist <= 7.0:
 			_press("ability_1", 90) # bow_volley
 			_step_state["did_volley"] = true
+			_step_state["last_ability"] = t
 			want["volley"] = true
-		elif t >= 8400 and not _step_state["did_slow"] and dist <= 11.5:
-			_press("ability_2", 90) # bow_slowing_shot
-			_step_state["did_slow"] = true
-			want["slowing_shot"] = true
-		elif t >= 9800 and not _step_state["did_evade"] and dist <= 11.5:
+		elif t >= 9400 and t - int(_step_state.get("last_ability", -1000)) >= 950 \
+				and not _step_state["did_evade"] and dist <= 7.0:
 			_press("ability_3", 90) # bow_evasive_shot
 			_step_state["did_evade"] = true
+			_step_state["last_ability"] = t
 			want["evasive_shot"] = true
-		elif t >= 11200 and t - int(_step_state["last_tick_shot"]) >= 900 and dist <= 12.0 and ch.combat != null:
+		elif t >= 20000 and t - int(_step_state.get("last_slow", 7000)) >= 12500 \
+				and int(_status_summary.get("applied_events", 0)) == 0 \
+				and t - int(_step_state.get("last_ability", -1000)) >= 950 and dist <= 7.0:
+			_press("ability_2", 180) # retry after the 12 s cooldown if no slow hit yet
+			_step_state["last_slow"] = t
+			_step_state["last_ability"] = t
+			want["slowing_shot_retry"] = true
+		elif t >= 11200 and t - int(_step_state.get("last_ability", -1000)) >= 950 \
+				and t - int(_step_state["last_tick_shot"]) >= 900 and dist <= 12.0 and ch.combat != null:
 			_press("primary_attack", 80)
 			_step_state["last_tick_shot"] = t
 	# Timed visual screenshots.
@@ -523,6 +640,10 @@ func _capture(tag: String) -> void:
 
 
 func _write_report() -> void:
+	if _client != null and is_instance_valid(_client):
+		var trc: NetTransport = _client.get_transport()
+		if trc is GoZoneTransport:
+			_protocol_info = (trc as GoZoneTransport).get_go_protocol_info()
 	var now := Time.get_ticks_msec()
 	var fps_min := 0.0
 	var fps_max := 0.0
@@ -546,6 +667,11 @@ func _write_report() -> void:
 	_report["welcome_tick_rate"] = _welcome_tick_rate
 	_report["welcome_realm"] = _realm
 	_report["mode"] = "local_direct_go_zone_no_nakama"
+	_report["go_event_batch_requested"] = _event_batch
+	_report["protocol_info"] = _protocol_info
+	_report["ability_hits"] = _ability_hits
+	_report["status_events"] = _status_events
+	_report["status_summary"] = _status_summary
 	_report["godot_version"] = str(Engine.get_version_info().get("string", ""))
 	_report["godot_version_full"] = Engine.get_version_info()
 	_report["os"] = OS.get_name()
@@ -653,6 +779,9 @@ func _process(_delta: float) -> bool:
 					and _client.get_character() != null and _online.get_world() != null:
 				_welcome_zone = _client.get_welcome().zone_id if _client.get_welcome() != null else ""
 				_welcome_tick_rate = _client.get_welcome().tick_rate if _client.get_welcome() != null else 0
+				var tr: NetTransport = _client.get_transport()
+				if tr is GoZoneTransport:
+					_protocol_info = (tr as GoZoneTransport).get_go_protocol_info()
 				_entered_world = true
 				_run_start_ms = now
 				_phase = "run"
@@ -679,6 +808,7 @@ func _process(_delta: float) -> bool:
 				_fps_samples.append(Engine.get_frames_per_second())
 			_sample_views()
 			_sample_own()
+			_sample_status()
 			_run_steps(now)
 			if now - _run_start_ms >= _duration_ms:
 				_finish_ok()

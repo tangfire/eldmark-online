@@ -28,6 +28,9 @@ const AUTH_TIMEOUT_TICKS: int = 600
 ## without consuming the ticket again; the cadence stays under the zone's
 ## per-address auth rate limit).
 const AUTH_RETRANSMIT_TICKS: int = 120
+## M7-05: if a v4 AUTH gets no WELCOME (old v0.5.1 server silently drops v4
+## headers) retry once as v3 with the same ticket/nonce after 0.75 s.
+const AUTH_V4_FALLBACK_TICKS: int = 45
 ## Ticks between transport-level PINGs (1 s).
 const PING_INTERVAL_TICKS: int = 60
 ## Ticks between disconnect_after_flush() and the local peer_disconnected
@@ -51,6 +54,20 @@ var _auth_emitted: bool = false
 var _connected_pending: bool = false
 var _auth_done: bool = false
 var _auth_deadline_us: int = 0
+var _auth_first_tick: int = -999999
+var _auth_fallback_done: bool = false
+## M7-05 protocol v4 (event batch / ACK batch) negotiation. preferred_protocol_version
+## may be set to GoProtocol.VERSION_V4 before connect_to (default v3 so existing
+## behavior/tests stay byte-identical). The server's WELCOME decides the final
+## wire version/capabilities; disabled/old servers safely downgrade to v3.
+var preferred_protocol_version: int = GoProtocol.VERSION_V3
+var _wire_version: int = GoProtocol.VERSION_V3
+var _event_batch: bool = false
+var _ack_batch: bool = false
+var _event_batch_datagrams: int = 0
+var _event_batch_events: int = 0
+var _ack_batch_datagrams: int = 0
+var _ack_batch_items: int = 0
 var _leave_close_at: int = -1
 # _now_tick, _app_in and _app_out are inherited from NetTransport.
 var _last_ping_tick: int = -999999
@@ -189,6 +206,10 @@ func connect_to(address: String, port: int, _connect_timeout_ms: int = 3000,
 		_socket = null
 		return err
 	_reset_session()
+	_wire_version = preferred_protocol_version
+	if _wire_version != GoProtocol.VERSION_V3 and _wire_version != GoProtocol.VERSION_V4:
+		_wire_version = GoProtocol.VERSION_V3
+	_auth_fallback_done = false
 	_state = St.CONNECTING
 	return OK
 
@@ -203,9 +224,11 @@ func send_auth(_peer_id: int, bytes: PackedByteArray) -> Error:
 		return ERR_INVALID_PARAMETER
 	_ticket = hello.ticket
 	_display_name = hello.display_name
-	var out: PackedByteArray = GoProtocol.encode_auth(_ticket, Time.get_ticks_usec())
+	_auth_fallback_done = _wire_version != GoProtocol.VERSION_V4
+	var out: PackedByteArray = GoProtocol.encode_auth(_ticket, Time.get_ticks_usec(), _wire_version)
 	_auth_packet = out.duplicate()
 	_last_auth_tick = _now_tick
+	_auth_first_tick = _now_tick
 	_send_our(out, true)
 	_state = St.AUTH_SENT
 	_auth_deadline_us = Time.get_ticks_usec() + AUTH_TIMEOUT_TICKS * 16666
@@ -270,6 +293,16 @@ func poll(now_tick: int) -> void:
 		_auth_emitted = true
 		peer_authenticating.emit(SERVER_PEER)
 	_read_packets()
+	if _state == St.AUTH_SENT and not _auth_fallback_done \
+			and _wire_version == GoProtocol.VERSION_V4 \
+			and now_tick - _auth_first_tick >= AUTH_V4_FALLBACK_TICKS:
+		# Old v0.5.1 servers drop v4 headers without a REJECT; retry AUTH as
+		# v3 with the same ticket/nonce and continue on the v3 wire contract.
+		_auth_fallback_done = true
+		_wire_version = GoProtocol.VERSION_V3
+		_auth_packet.encode_u8(2, GoProtocol.VERSION_V3)
+		_last_auth_tick = now_tick
+		_send_our(_auth_packet, true)
 	if _state == St.AUTH_SENT and not _auth_packet.is_empty() \
 			and now_tick - _last_auth_tick >= AUTH_RETRANSMIT_TICKS:
 		_last_auth_tick = now_tick
@@ -358,6 +391,15 @@ func _reset_session() -> void:
 	_auth_done = false
 	_auth_packet = PackedByteArray()
 	_last_auth_tick = -999999
+	_auth_first_tick = -999999
+	_auth_fallback_done = false
+	_wire_version = preferred_protocol_version
+	_event_batch = false
+	_ack_batch = false
+	_event_batch_datagrams = 0
+	_event_batch_events = 0
+	_ack_batch_datagrams = 0
+	_ack_batch_items = 0
 	_leave_close_at = -1
 	_last_ping_tick = -999999
 	# M6-1C §2: a session switch starts a fresh frame/gap window — the old
@@ -393,6 +435,7 @@ func _send_our(out: PackedByteArray, is_auth: bool) -> void:
 	if not is_auth:
 		_seq += 1
 		GoProtocol.stamp_header(out, _session_id, _seq, _last_server_seq)
+		out.encode_u8(2, _wire_version)
 	var err: Error = _socket.put_packet(out)
 	if err == OK:
 		_app_out += out.size()
@@ -417,6 +460,40 @@ func _send_input_batch(batch: NetMessages.InputBatch) -> void:
 
 func _send_event_ack(seq: int) -> void:
 	_send_our(GoProtocol.encode_event_ack(seq), false)
+
+
+## One bounded MsgEventAckBatch confirming an explicit seq list (v4 only).
+## Falls back to per-seq MsgEventAck if the list is invalid or encoding fails.
+func _send_event_ack_batch(seqs: Array) -> void:
+	if not _ack_batch or seqs.is_empty() or seqs.size() > GoProtocol.MAX_ACK_BATCH_SEQS:
+		for seq in seqs:
+			_send_event_ack(int(seq))
+		return
+	var out: PackedByteArray = GoProtocol.encode_event_ack_batch(seqs)
+	if out.is_empty():
+		for seq in seqs:
+			_send_event_ack(int(seq))
+		return
+	_ack_batch_datagrams += 1
+	_ack_batch_items += seqs.size()
+	_send_our(out, false)
+
+
+## Protocol negotiation/statistics for acceptance reports (not part of the
+## original NetTransport contract).
+func get_go_protocol_info() -> Dictionary:
+	return {
+		"wire_version": _wire_version,
+		"preferred_version": preferred_protocol_version,
+		"event_batch": _event_batch,
+		"ack_batch": _ack_batch,
+		"event_batch_datagrams": _event_batch_datagrams,
+		"event_batch_events": _event_batch_events,
+		"ack_batch_datagrams": _ack_batch_datagrams,
+		"ack_batch_items": _ack_batch_items,
+		"malformed": _malformed,
+		"dropped_in": _dropped_in,
+	}
 
 
 func _read_packets() -> void:
@@ -449,6 +526,8 @@ func _handle_datagram(packet: PackedByteArray) -> void:
 			_on_snapshot_part(packet)
 		GoProtocol.MSG_EVENT:
 			_on_event(packet)
+		GoProtocol.MSG_EVENT_BATCH:
+			_on_event_batch(packet)
 		GoProtocol.MSG_PONG:
 			_on_pong(packet)
 		_:
@@ -464,6 +543,12 @@ func _on_welcome(packet: PackedByteArray) -> void:
 		return
 	_session_id = packet.decode_u64(6)
 	_last_server_seq = packet.decode_u32(14)
+	_wire_version = packet.decode_u8(2)
+	if _wire_version != GoProtocol.VERSION_V3 and _wire_version != GoProtocol.VERSION_V4:
+		_wire_version = GoProtocol.VERSION_V3
+	var caps: int = int(w.get("capabilities", 0))
+	_event_batch = _wire_version == GoProtocol.VERSION_V4 and (caps & GoProtocol.CAP_EVENT_BATCH) != 0
+	_ack_batch = _event_batch and (caps & GoProtocol.CAP_EVENT_ACK_BATCH) != 0
 	# Re-encode as the original WELCOME so NetClient validates it unchanged.
 	var welcome := NetMessages.Welcome.new()
 	welcome.protocol_version = NetProtocol.PROTOCOL_VERSION
@@ -820,6 +905,41 @@ func _on_event(packet: PackedByteArray) -> void:
 	# independent of playout: a lost ack is recovered by the server's
 	# retransmit plus this re-ack (per-event ACK contract).
 	_send_event_ack(seq)
+	_accept_event_dict(d)
+
+
+## M7-05 v4 MsgEventBatch: decode 1..64 events in wire/seq order, acknowledge
+## EVERY seq in the datagram (one ACKBatch when negotiated, otherwise one
+## MsgEventAck per seq — the event-batch-only mode), then feed each event
+## through the same dedup/ordered playout path as MsgEvent. Duplicate events
+## in a retransmitted batch are re-acked but never delivered twice.
+func _on_event_batch(packet: PackedByteArray) -> void:
+	if _state != St.CONNECTED and _state != St.LEAVING:
+		return
+	if not _event_batch:
+		_dropped_in += 1
+		return
+	var events: Array = GoProtocol.decode_event_batch(packet)
+	if events.is_empty():
+		_malformed += 1
+		return
+	_event_batch_datagrams += 1
+	_event_batch_events += events.size()
+	var seqs: Array = []
+	for d: Dictionary in events:
+		seqs.append(int(d["seq"]))
+	if _ack_batch:
+		_send_event_ack_batch(seqs)
+	else:
+		for seq in seqs:
+			_send_event_ack(int(seq))
+	for d: Dictionary in events:
+		_accept_event_dict(d)
+
+
+## Dedup + ordered playout for one decoded event dictionary.
+func _accept_event_dict(d: Dictionary) -> void:
+	var seq: int = int(d["seq"])
 	# Already delivered? (behind the playout cursor — wrap-safe distance.)
 	if _delta_seq(_next_event_seq, seq) > 0:
 		return

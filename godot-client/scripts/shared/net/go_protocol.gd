@@ -16,10 +16,21 @@ extends RefCounted
 ## duplicates — is acked; the GoZoneTransport already does this).
 
 const MAGIC: int = 0x5A45
+## Default/legacy wire version (v3 frozen bytes). v4 adds MsgEventBatch and
+## MsgEventAckBatch plus a WELCOME capability byte; the header accepts 3 or 4.
 const VERSION: int = 3
+const VERSION_V3: int = 3
+const VERSION_V4: int = 4
 const HEADER_SIZE: int = 26
 const MAX_DATAGRAM: int = 1200
 const INPUT_RECORD_SIZE: int = 12
+const MAX_BATCH_EVENTS: int = 64
+const MAX_ACK_BATCH_SEQS: int = 128
+const MAX_EVENT_BATCH_PAYLOAD: int = MAX_DATAGRAM - HEADER_SIZE - 1
+
+## WELCOME v4 capability bits.
+const CAP_EVENT_BATCH: int = 1 << 0
+const CAP_EVENT_ACK_BATCH: int = 1 << 1
 
 # Snapshot wire budget (mirror of tickfire protocol.go): a MsgSnapshot is
 # header(26) + fixed block(57) + count(1) +20 B/record ->84+20n <=1200
@@ -39,6 +50,8 @@ const MSG_SNAPSHOT: int = 0x11
 const MSG_EVENT: int = 0x12
 const MSG_EVENT_ACK: int = 0x13
 const MSG_SNAPSHOT_PART: int = 0x14
+const MSG_EVENT_BATCH: int = 0x15
+const MSG_EVENT_ACK_BATCH: int = 0x16
 const MSG_READY: int = 0x20
 const MSG_LEAVE: int = 0x21
 const MSG_PING: int = 0x30
@@ -90,11 +103,11 @@ const SIM_VERSION: int = 1
 
 ## Writes the fixed header for `msg_type` into `out` and returns the new size.
 static func write_header(out: PackedByteArray, msg_type: int, session_id: int,
-		sequence: int, ack: int) -> int:
+		sequence: int, ack: int, version: int = VERSION) -> int:
 	var base: int = out.size()
 	out.resize(base + HEADER_SIZE)
 	out.encode_u16(base + 0, MAGIC)
-	out.encode_u8(base + 2, VERSION)
+	out.encode_u8(base + 2, version)
 	out.encode_u8(base + 3, msg_type)
 	out.encode_u16(base + 4, 0) # flags
 	out.encode_u64(base + 6, session_id)
@@ -110,7 +123,8 @@ static func read_header(b: PackedByteArray) -> Dictionary:
 		return {}
 	if b.decode_u16(0) != MAGIC:
 		return {}
-	if b.decode_u8(2) != VERSION:
+	var version: int = b.decode_u8(2)
+	if version != VERSION_V3 and version != VERSION_V4:
 		return {}
 	return {
 		"type": b.decode_u8(3),
@@ -153,9 +167,9 @@ static func _app_u64(out: PackedByteArray, v: int) -> void:
 
 
 ## CLIENT_AUTH payload: u16 ticketLen, ticket, u64 clientNonce.
-static func encode_auth(ticket: PackedByteArray, nonce: int) -> PackedByteArray:
+static func encode_auth(ticket: PackedByteArray, nonce: int, version: int = VERSION) -> PackedByteArray:
 	var out := PackedByteArray()
-	write_header(out, MSG_AUTH, 0, 0, 0)
+	write_header(out, MSG_AUTH, 0, 0, 0, version)
 	_app_u16(out, ticket.size())
 	out.append_array(ticket)
 	_app_u64(out, nonce)
@@ -187,6 +201,12 @@ static func decode_welcome(b: PackedByteArray) -> Dictionary:
 	if b.size() < off + name_len:
 		return {}
 	out["name"] = b.slice(off, off + name_len).get_string_from_utf8()
+	off += name_len
+	if b.decode_u8(2) == VERSION_V4:
+		# v4 WELCOME carries exactly one trailing capability byte.
+		if b.size() != off + 1:
+			return {}
+		out["capabilities"] = b.decode_u8(off)
 	return out
 
 
@@ -336,9 +356,9 @@ static func _decode_entity_record(b: PackedByteArray, off: int) -> Dictionary:
 	}
 
 
-## EVENT -> Dictionary {seq, tick, kind, ...fields per kind}.
-static func decode_event(b: PackedByteArray) -> Dictionary:
-	var off: int = HEADER_SIZE
+## One event record at [param off] (shared by MsgEvent and MsgEventBatch).
+## Returns {"event": Dictionary, "next": endOffset} or {} on truncation/bad kind.
+static func _decode_event_body(b: PackedByteArray, off: int) -> Dictionary:
 	if b.size() < off + 4 + 4 + 1:
 		return {}
 	var out := {"seq": b.decode_u32(off), "tick": b.decode_u32(off + 4),
@@ -354,15 +374,18 @@ static func decode_event(b: PackedByteArray) -> Dictionary:
 			out["damage_type"] = b.decode_u8(off + 6)
 			out["hit_flags"] = b.decode_u8(off + 7)
 			out["attack_id"] = b.decode_u32(off + 8)
+			off += 12
 		EVENT_DEATH, EVENT_KILL:
 			if b.size() < off + 4:
 				return {}
 			out["target"] = b.decode_u16(off)
 			out["killer"] = b.decode_u16(off + 2)
+			off += 4
 		EVENT_RESPAWN:
 			if b.size() < off + 2:
 				return {}
 			out["target"] = b.decode_u16(off)
+			off += 2
 		EVENT_SPAWN:
 			# v3 (M6-2A): after max_health follow realm u8 and flags u8
 			# (bit0 = the recipient's own entity); v2 peers must not parse
@@ -383,13 +406,46 @@ static func decode_event(b: PackedByteArray) -> Dictionary:
 			out["max_health"] = b.decode_u16(off + 16)
 			out["realm"] = b.decode_u8(off + 18)
 			out["flags"] = b.decode_u8(off + 19)
+			off += 20
 		EVENT_DESPAWN:
 			if b.size() < off + 3:
 				return {}
 			out["target"] = b.decode_u16(off)
 			out["reason"] = b.decode_u8(off + 2)
+			off += 3
 		_:
 			return {}
+	return {"event": out, "next": off}
+
+
+## EVENT -> Dictionary {seq, tick, kind, ...fields per kind}.
+static func decode_event(b: PackedByteArray) -> Dictionary:
+	var r: Dictionary = _decode_event_body(b, HEADER_SIZE)
+	if r.is_empty():
+		return {}
+	return r["event"]
+
+
+## MSG_EVENT_BATCH (v4) -> Array of event Dictionaries in wire/seq order.
+## Requires a v4 header, a count in [1,64] and exact payload consumption.
+static func decode_event_batch(b: PackedByteArray) -> Array:
+	if b.size() < HEADER_SIZE + 1:
+		return []
+	if b.decode_u8(2) != VERSION_V4:
+		return []
+	var count: int = b.decode_u8(HEADER_SIZE)
+	if count < 1 or count > MAX_BATCH_EVENTS:
+		return []
+	var off: int = HEADER_SIZE + 1
+	var out: Array = []
+	for i in count:
+		var r: Dictionary = _decode_event_body(b, off)
+		if r.is_empty():
+			return []
+		out.append(r["event"])
+		off = int(r["next"])
+	if off != b.size():
+		return []
 	return out
 
 
@@ -398,6 +454,19 @@ static func encode_event_ack(seq: int) -> PackedByteArray:
 	var out := PackedByteArray()
 	write_header(out, MSG_EVENT_ACK, 0, 0, 0)
 	_app_u32(out, seq)
+	return out
+
+
+## MSG_EVENT_ACK_BATCH (v4): count u8 + count u32 explicit seqs.
+## Returns empty on an invalid count (server bounds: 1..128).
+static func encode_event_ack_batch(seqs: Array) -> PackedByteArray:
+	if seqs.is_empty() or seqs.size() > MAX_ACK_BATCH_SEQS:
+		return PackedByteArray()
+	var out := PackedByteArray()
+	write_header(out, MSG_EVENT_ACK_BATCH, 0, 0, 0, VERSION_V4)
+	_app_u8(out, seqs.size())
+	for seq in seqs:
+		_app_u32(out, int(seq))
 	return out
 
 

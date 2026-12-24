@@ -148,6 +148,9 @@ var device_id: String = ""
 var auto_enter: bool = false
 ## true when realtime goes to the Go Dedicated Zone instead of ENet (set by --nakama).
 var use_go_zone: bool = false
+## M7-05 experiment: request TickFire protocol v4 event batching when entering
+## the Go Zone (GoZoneTransport falls back to v3 if the server is old/disabled).
+var go_event_batch: bool = false
 ## Target zone id for the Nakama join_zone RPC (M6-1): empty = let the
 ## control plane allocate the least-loaded live zone; a value pins the
 ## initial join (and, after a switch, every reconnect) to that instance.
@@ -341,6 +344,9 @@ static func from_args(args: PackedStringArray, exported: bool = false) -> Client
 		config.mode = Mode.ONLINE
 	if args.has("--auto-enter"):
 		config.auto_enter = true
+	if args.has("--go-event-batch"):
+		config.go_event_batch = true
+		config.use_go_zone = true
 	if args.has("--auto-reconnect"):
 		config.auto_reconnect = true
 	if config.mode == Mode.TITLE and config.platform_url.is_empty():

@@ -73,7 +73,16 @@ TA="$(mint_ticket DemoA)"
 TB="$(mint_ticket DemoB)"
 TF="$(mint_ticket DemoFiller)"
 SHA="$(cd "$ROOT" && git rev-parse HEAD 2>/dev/null || echo unknown)"
-DURATION_MS="${M7_DUAL_DURATION_MS:-20000}"
+DURATION_MS="${M7_DUAL_DURATION_MS:-46000}"
+ZONE_EXTRA=()
+DRIVER_PROTO_ARGS=()
+EXPECT_WIRE_VERSION=3
+if [ "${M7_DUAL_EVENT_BATCH:-0}" = "1" ]; then
+  ZONE_EXTRA+=( -event-batch )
+  if [ "${M7_DUAL_EVENT_ACK_BATCH:-0}" = "1" ]; then ZONE_EXTRA+=( -event-ack-batch ); fi
+  DRIVER_PROTO_ARGS+=( --event-batch )
+  EXPECT_WIRE_VERSION=4
+fi
 
 # Independent Go Zone: real map geometry, 2 real NPCs in the open east yard
 # (load-npcs fixture centre 8,-6, 400 HP, respawn 4 s), normal ticket verifier.
@@ -81,7 +90,7 @@ DURATION_MS="${M7_DUAL_DURATION_MS:-20000}"
   -ticket-key "$KEY" -zone vado_gris -dummy=false \
   -load-npcs 2 -load-npc-hp 400 -load-npc-respawn 4s -load-npc-radius 2.5 \
   -load-npc-center-x 8 -load-npc-center-z -6 -join-loadout bow \
-  -heartbeat 0s -nav-diag-slow 1ms -nav-fail-ring 256 -run-id m7-local-dual \
+  -heartbeat 0s -nav-diag-slow 1ms -nav-fail-ring 256 -run-id m7-local-dual "${ZONE_EXTRA[@]}" \
   > "$OUT/zone.log" 2>&1 &
 ZPID=$!
 cleanup() {
@@ -103,7 +112,7 @@ done
 echo "== launching two real rendered Godot clients (Vulkan window, 960x540) =="
 M7_GIT_SHA="$SHA" timeout 75s "$GODOT" --path "$ROOT/godot-client" -s res://tools/m7_dual_client_driver.gd -- \
   --host=127.0.0.1 --port="$ZPORT" --ticket="$TA" --name=DemoA --partner-name=DemoB --realm=1 \
-  --role=A --ignore-names=DemoFiller --out-dir="$OUT" --duration-ms="$DURATION_MS" --git-sha="$SHA" \
+  --role=A --ignore-names=DemoFiller --out-dir="$OUT" --duration-ms="$DURATION_MS" --git-sha="$SHA" "${DRIVER_PROTO_ARGS[@]}" \
   > "$OUT/godot_A.log" 2>&1 &
 APID=$!
 for _ in $(seq 1 175); do
@@ -127,7 +136,7 @@ grep -q '^GODOT_GO_ZONE_PROBE_OK ' "$OUT/godot_filler.log" \
 sleep 0.3
 M7_GIT_SHA="$SHA" timeout 75s "$GODOT" --path "$ROOT/godot-client" -s res://tools/m7_dual_client_driver.gd -- \
   --host=127.0.0.1 --port="$ZPORT" --ticket="$TB" --name=DemoB --partner-name=DemoA --realm=1 \
-  --role=B --ignore-names=DemoFiller --out-dir="$OUT" --duration-ms="$DURATION_MS" --git-sha="$SHA" \
+  --role=B --ignore-names=DemoFiller --out-dir="$OUT" --duration-ms="$DURATION_MS" --git-sha="$SHA" "${DRIVER_PROTO_ARGS[@]}" \
   > "$OUT/godot_B.log" 2>&1 &
 BPID=$!
 set +e
@@ -150,10 +159,10 @@ if [ ! -f "$OUT/A_report.json" ] || [ ! -f "$OUT/B_report.json" ]; then
   echo "client reports missing" >&2
   exit 1
 fi
-"$PY" "$ROOT/scripts/m7_dual_demo_verify.py" --dir "$OUT" --out "$OUT/dual_summary.json" | tee "$OUT/dual_verify.txt"
+"$PY" "$ROOT/scripts/m7_dual_demo_verify.py" --dir "$OUT" --out "$OUT/dual_summary.json" --expect-wire-version "$EXPECT_WIRE_VERSION" | tee "$OUT/dual_verify.txt"
 grep -E "DUAL_DEMO_VERIFY=FAIL" "$OUT/dual_verify.txt" >/dev/null && exit 1 || true
 if grep -q "DUAL_DEMO_VERIFY=PASS" "$OUT/dual_verify.txt"; then
-  "$PY" - "$OUT" "$RC_A" "$RC_B" "$SHA" "$ZPORT" "$MPORT" <<'PY'
+  M7_EXPECT_WIRE_VERSION="$EXPECT_WIRE_VERSION" "$PY" - "$OUT" "$RC_A" "$RC_B" "$SHA" "$ZPORT" "$MPORT" <<'PY'
 import json, os, subprocess, sys
 out, rca, rcb, sha, zp, mp = sys.argv[1:7]
 def ver(exe):
@@ -166,6 +175,9 @@ meta = {
     "client_exit_codes": {"A": int(rca), "B": int(rcb)},
     "go_version": ver("go"), "godot": "4.7.2-stable (official)", "zone_port": int(zp), "metrics_port": int(mp),
     "mode": "local_direct_go_zone_no_nakama",
+    "event_batch": os.environ.get("M7_DUAL_EVENT_BATCH", "0") == "1",
+    "event_ack_batch": os.environ.get("M7_DUAL_EVENT_ACK_BATCH", "0") == "1",
+    "expected_wire_version": int(os.environ.get("M7_EXPECT_WIRE_VERSION", "3")),
     "note": "Local direct mode uses a normal HMAC ticket verified by the Zone but no Nakama login/DB; both clients use the local bow loadout fixture (-join-loadout bow) so they share snapshot tick parity for exact trajectory comparison; this is not Nakama inventory or a replacement for the real PostgreSQL/Nakama or dual-window original/control E2E.",
 }
 open(os.path.join(out, "run.json"), "w", encoding="utf-8").write(json.dumps(meta, indent=2, sort_keys=True) + "\n")

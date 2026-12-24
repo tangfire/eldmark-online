@@ -65,9 +65,16 @@ print((body + b"." + sig).decode())
 PY
 )"
 
+ZONE_EXTRA=()
+PROBE_EXTRA=()
+if [ "${M7_LOCAL_EVENT_BATCH:-0}" = "1" ]; then
+  ZONE_EXTRA+=( -event-batch )
+  if [ "${M7_LOCAL_EVENT_ACK_BATCH:-0}" = "1" ]; then ZONE_EXTRA+=( -event-ack-batch ); fi
+  PROBE_EXTRA+=( --event-batch )
+fi
 "$OUT/go-zone$EXE" -addr "127.0.0.1:$ZPORT" -metrics "127.0.0.1:$MPORT" \
   -ticket-key "$KEY" -zone vado_gris -dummy=false -npc -npc-passive -npc-respawn 8s \
-  -heartbeat 0s > "$OUT/zone.log" 2>&1 &
+  -heartbeat 0s "${ZONE_EXTRA[@]}" > "$OUT/zone.log" 2>&1 &
 ZPID=$!
 cleanup() {
   if kill -0 "$ZPID" 2>/dev/null; then
@@ -88,7 +95,7 @@ done
 
 set +e
 "$GODOT" --headless --path "$ROOT/godot-client" -s res://tools/m7_local_zone_probe.gd -- \
-  --host=127.0.0.1 --port="$ZPORT" --ticket="$TICKET" --name=GodotProbe --realm=1 --hold-ms=2500 \
+  --host=127.0.0.1 --port="$ZPORT" --ticket="$TICKET" --name=GodotProbe --realm=1 --hold-ms=2500 "${PROBE_EXTRA[@]}" \
   > "$OUT/godot-probe.log" 2>&1
 GRC=$?
 set -e

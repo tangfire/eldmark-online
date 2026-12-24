@@ -12,6 +12,7 @@ var _ticket: String = ""
 var _name: String = "GodotProbe"
 var _realm: int = 1
 var _hold_ms: int = 2500
+var _event_batch: bool = false
 
 var _client: NetClient = null
 var _transport: GoZoneTransport = null
@@ -44,10 +45,14 @@ func _init() -> void:
 			_realm = int(arg.trim_prefix("--realm="))
 		elif arg.begins_with("--hold-ms="):
 			_hold_ms = int(arg.trim_prefix("--hold-ms="))
+		elif arg == "--event-batch":
+			_event_batch = true
 
 
 func _start() -> void:
 	_transport = GoZoneTransport.new()
+	if _event_batch:
+		_transport.preferred_protocol_version = GoProtocol.VERSION_V4
 	_transport.name = "NetTransport"
 	root.add_child(_transport)
 	_controller = LocalPlayerController.new()
@@ -69,6 +74,7 @@ func _start() -> void:
 	config.realm = _realm
 	config.display_name = _name
 	config.character_id = 1
+	config.go_event_batch = _event_batch
 	config.ticket = _ticket.to_utf8_buffer()
 	var err: Error = _client.start(config, _transport, _controller)
 	if err != OK:
@@ -137,6 +143,8 @@ func _process(_delta: float) -> bool:
 		if _zone_id != "vado_gris":
 			_fail("unexpected welcome zone=%s" % _zone_id)
 			return true
+		var pinfo: Dictionary = _transport.get_go_protocol_info() if _transport != null else {}
+		print("GODOT_GO_ZONE_PROBE_PROTOCOL %s" % JSON.stringify(pinfo))
 		print("GODOT_GO_ZONE_PROBE_OK zone=%s spawned=%s snapshot_tick=%d snapshot_updates=%d events=%d elapsed_ms=%d" % [
 			_zone_id, str(_spawned), _last_tick, _snapshot_updates, _events, now - _start_ms])
 		_client.leave()

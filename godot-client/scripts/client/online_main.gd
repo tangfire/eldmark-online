@@ -513,6 +513,8 @@ func _begin_session() -> void:
 func _create_session_nodes() -> void:
 	# Go Zone path: UDP transport speaking the Go protocol (Nakama ticket in hand).
 	_transport = GoZoneTransport.new() if config != null and config.use_go_zone 			else NetTransport.new()
+	if config != null and config.use_go_zone and config.go_event_batch and _transport is GoZoneTransport:
+		_transport.preferred_protocol_version = GoProtocol.VERSION_V4
 	_transport.name = "NetTransport"
 	add_child(_transport)
 	_controller = LocalPlayerController.new()

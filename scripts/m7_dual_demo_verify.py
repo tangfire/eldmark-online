@@ -46,6 +46,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dir", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--expect-wire-version", type=int, default=0,
+                    help="0=report only; 3/4=require both clients negotiated this protocol version")
     args = ap.parse_args()
     d = args.dir
     A = load(os.path.join(d, "A_report.json"))
@@ -55,8 +57,21 @@ def main():
     def chk(name, ok, detail):
         checks.append({"check": name, "ok": bool(ok), "detail": str(detail)})
 
+    expected_wire = args.expect_wire_version
     for label, r in (("A", A), ("B", B)):
         chk(f"{label}_exit_zero", r.get("exit_code") == 0, f"exit={r.get('exit_code')} failed={r.get('failed')!r}")
+        pinfo = r.get("protocol_info") or {}
+        chk(f"{label}_protocol_info_present", isinstance(pinfo, dict) and int(pinfo.get("wire_version", 0)) in (3, 4),
+            f"wire_version={pinfo.get('wire_version')} event_batch={pinfo.get('event_batch')} ack_batch={pinfo.get('ack_batch')}")
+        if expected_wire in (3, 4):
+            chk(f"{label}_wire_version_{expected_wire}", int(pinfo.get("wire_version", 0)) == expected_wire,
+                f"wire_version={pinfo.get('wire_version')} expected={expected_wire} preferred={pinfo.get('preferred_version')}")
+            if expected_wire == 4:
+                chk(f"{label}_event_batch_negotiated", bool(pinfo.get("event_batch")),
+                    f"event_batch={pinfo.get('event_batch')} ack_batch={pinfo.get('ack_batch')}")
+            else:
+                chk(f"{label}_v3_no_event_batch", not bool(pinfo.get("event_batch")) and not bool(pinfo.get("ack_batch")),
+                    f"event_batch={pinfo.get('event_batch')} ack_batch={pinfo.get('ack_batch')}")
         chk(f"{label}_entered_world", bool(r.get("entered_world")), r.get("entered_world"))
         chk(f"{label}_zone_vado_gris", r.get("zone") == "vado_gris", r.get("zone"))
         chk(f"{label}_in_world_ever", bool(r.get("entered_world")) and r.get("net_id", 0) > 0,
@@ -96,6 +111,58 @@ def main():
     own_respawn = any((r.get("own") or {}).get("respawn_after_death") for r in (A, B))
     chk("own_death_respawn_observed", own_death and own_respawn,
         f"death={own_death} respawn={own_respawn}")
+    # M7-05 §G strong constraints: actual skill submission -> skill id HIT ->
+    # slowed status application/duration/expiry and both clients observing
+    # the same server ticks. Key presses alone are not accepted as proof.
+    pa = A.get("protocol_info") or {}
+    pb = B.get("protocol_info") or {}
+    if expected_wire in (3, 4):
+        chk("both_clients_same_wire_version",
+            int(pa.get("wire_version", 0)) == expected_wire and int(pb.get("wire_version", 0)) == expected_wire,
+            f"A={pa.get('wire_version')} B={pb.get('wire_version')} expected={expected_wire}")
+    for label, r in (("A", A), ("B", B)):
+        st = r.get("status_summary") or {}
+        ah = r.get("ability_hits") or {}
+        chk(f"{label}_slowing_skill_id_hit",
+            int(st.get("slowed_hits", 0)) >= 1 and int(ah.get("16386", 0)) >= 1,
+            f"slowed_hits={st.get('slowed_hits')} ability_hits={ah}")
+        chk(f"{label}_status_applied_slowed",
+            int(st.get("applied_events", 0)) >= 1 and int(st.get("duration_ticks", 0)) == 180,
+            f"applied_events={st.get('applied_events')} duration_ticks={st.get('duration_ticks')} "
+            f"applied_tick={st.get('applied_tick')} until_tick={st.get('until_tick')} target={st.get('target_net_id')}")
+        active_ticks = st.get("active_ticks") or []
+        chk(f"{label}_status_display_active_and_expired",
+            bool(st.get("client_active_seen")) and bool(st.get("client_expired_seen"))
+            and int(st.get("client_expired_tick", -1)) >= int(st.get("until_tick", 0))
+            and len(active_ticks) > 0
+            and max(active_ticks) < int(st.get("until_tick", 0))
+            and min(active_ticks) >= int(st.get("applied_tick", 0)),
+            f"active_seen={st.get('client_active_seen')} expired_seen={st.get('client_expired_seen')} "
+            f"active_ticks={active_ticks[:3]}..{active_ticks[-2:] if active_ticks else []} "
+            f"applied={st.get('applied_tick')} until={st.get('until_tick')} expired_tick={st.get('client_expired_tick')}")
+    sa = A.get("status_summary") or {}
+    sb = B.get("status_summary") or {}
+    chk("status_ticks_match_both_clients",
+        int(sa.get("applied_tick", -1)) >= 0 and int(sa.get("applied_tick", -1)) == int(sb.get("applied_tick", -2))
+        and int(sa.get("until_tick", -1)) == int(sb.get("until_tick", -2))
+        and int(sa.get("duration_ticks", 0)) == 180,
+        f"A=({sa.get('applied_tick')},{sa.get('until_tick')}) B=({sb.get('applied_tick')},{sb.get('until_tick')}) duration={sa.get('duration_ticks')}")
+    # Server-side status result read from zone-metrics.txt (same run dir).
+    metrics_path = os.path.join(d, "zone-metrics.txt")
+    srv = {}
+    if os.path.isfile(metrics_path):
+        with open(metrics_path, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                parts = line.split()
+                if len(parts) == 2 and parts[0] in ("game_status_applied", "game_status_removed", "game_status_pulses", "game_live_status_effects"):
+                    try:
+                        srv[parts[0]] = float(parts[1])
+                    except ValueError:
+                        pass
+    chk("server_status_applied_and_removed",
+        srv.get("game_status_applied", 0) >= 1 and srv.get("game_status_removed", 0) >= 1,
+        f"game_status_applied={srv.get('game_status_applied')} game_status_removed={srv.get('game_status_removed')} "
+        f"game_status_pulses={srv.get('game_status_pulses')} live_status_effects={srv.get('game_live_status_effects')}")
 
     # Same NPC trajectory on both clients (raw snapshot sample positions).
     ta = {int(k): v for k, v in (A.get("npc_trajectories") or {}).items()}
@@ -170,6 +237,8 @@ def main():
             "B": {k: B.get(k) for k in ("name", "net_id", "role", "style", "zone", "godot_version", "os", "git_sha", "exit_code", "failed", "fps", "own", "events_total", "projectiles_seen", "saw_other_player")},
         },
         "combat_summary": {"hits": total_hits, "deaths": total_deaths, "respawns": total_respawns},
+        "expected_wire_version": expected_wire,
+        "status_summary": {"A": sa, "B": sb, "server_metrics": srv},
     }
     with open(args.out, "w", encoding="utf-8") as fh:
         json.dump(out, fh, indent=2, sort_keys=True)
