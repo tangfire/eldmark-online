@@ -643,7 +643,14 @@ func _write_report() -> void:
 	if _client != null and is_instance_valid(_client):
 		var trc: NetTransport = _client.get_transport()
 		if trc is GoZoneTransport:
-			_protocol_info = (trc as GoZoneTransport).get_go_protocol_info()
+			var info: Dictionary = (trc as GoZoneTransport).get_go_protocol_info()
+			# A graceful LEAVE closes the transport before the report is written;
+			# _reset_session() clears the per-session negotiation flags. Keep the
+			# last in-world view (the verifier also cross-checks zone metrics).
+			var closed_after_negotiation: bool = not bool(info.get("event_batch", false)) \
+				and not _protocol_info.is_empty() and bool(_protocol_info.get("event_batch", false))
+			if not closed_after_negotiation:
+				_protocol_info = info
 	var now := Time.get_ticks_msec()
 	var fps_min := 0.0
 	var fps_max := 0.0
