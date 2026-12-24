@@ -53,24 +53,35 @@ type client struct {
 	bytesIn   uint64
 	packetsIn uint64
 
-	snapTotal     atomic.Uint64
-	snapWin       atomic.Uint64
-	evTotal       [7]atomic.Uint64 // indexed by mapped event kind (hit=1..respawn=4, spawn=5, despawn=6)
-	evWin         [7]atomic.Uint64
-	acksTotal     atomic.Uint64 // ACK datagrams sent (single or batch)
-	acksWin       atomic.Uint64
-	ackItemTotal  atomic.Uint64 // event seq items acknowledged
-	ackItemWin    atomic.Uint64
-	ackBatchTotal atomic.Uint64 // MsgEventAckBatch datagrams sent
-	ackBatchWin   atomic.Uint64
-	dupWin        atomic.Uint64
-	bytesWin      atomic.Uint64
-	pktsWin       atomic.Uint64
-	seenSeq       map[uint32]struct{}
-	wantedVersion uint8 // requested at AUTH (3 or 4)
-	version       uint8 // negotiated/current wire version
-	eventBatch    bool  // WELCOME v4 advertised CapEventBatch
-	ackBatch      bool  // WELCOME v4 advertised CapEventAckBatch
+	snapTotal             atomic.Uint64
+	snapWin               atomic.Uint64
+	evTotal               [7]atomic.Uint64 // indexed by mapped event kind (hit=1..respawn=4, spawn=5, despawn=6)
+	evWin                 [7]atomic.Uint64
+	acksTotal             atomic.Uint64 // ACK datagrams sent successfully (single or batch)
+	acksWin               atomic.Uint64
+	ackSingleTotal        atomic.Uint64 // single MsgEventAck datagrams sent successfully
+	ackSingleWin          atomic.Uint64
+	ackItemTotal          atomic.Uint64 // event seq items acknowledged successfully
+	ackItemWin            atomic.Uint64
+	ackBatchTotal         atomic.Uint64 // MsgEventAckBatch datagrams sent successfully
+	ackBatchWin           atomic.Uint64
+	ackEncodeErrTotal     atomic.Uint64 // ACK encode failures (attempted datagrams)
+	ackEncodeErrWin       atomic.Uint64
+	ackWriteErrTotal      atomic.Uint64 // ACK UDP write failures (attempted datagrams/items)
+	ackWriteErrWin        atomic.Uint64
+	ackWriteErrItemsTotal atomic.Uint64
+	ackWriteErrItemsWin   atomic.Uint64
+	dupWin                atomic.Uint64
+	bytesWin              atomic.Uint64
+	pktsWin               atomic.Uint64
+	// afterDeliverHook is test-only (nil in production): lets a deterministic
+	// boundary test pause between receive accounting and ACK emission.
+	afterDeliverHook func()
+	seenSeq          map[uint32]struct{}
+	wantedVersion    uint8 // requested at AUTH (3 or 4)
+	version          uint8 // negotiated/current wire version
+	eventBatch       bool  // WELCOME v4 advertised CapEventBatch
+	ackBatch         bool  // WELCOME v4 advertised CapEventAckBatch
 }
 
 func kindIndex(k uint8) int {
@@ -91,7 +102,26 @@ func kindIndex(k uint8) int {
 	return 0
 }
 
-var measureOn atomic.Bool
+var (
+	measureOn  atomic.Bool
+	windowGate sync.RWMutex
+)
+
+// measurementBegin opens the window only after all datagrams read before the
+// boundary have finished processing.
+func measurementBegin() {
+	windowGate.Lock()
+	measureOn.Store(true)
+	windowGate.Unlock()
+}
+
+// measurementEnd closes the window and waits for every datagram that was
+// attributed to the open window to finish receive+ACK accounting.
+func measurementEnd() {
+	windowGate.Lock()
+	measureOn.Store(false)
+	windowGate.Unlock()
+}
 
 func (c *client) close() {
 	c.closeOne.Do(func() {
@@ -127,13 +157,13 @@ func (c *client) setVersion(v uint8) {
 
 // deliverEventLocked records one received event (first copy or duplicate) and
 // updates the existing per-kind/duplicate counters. Caller holds c.mu.
-func (c *client) deliverEventLocked(e protocol.Event) {
+func (c *client) deliverEventLocked(e protocol.Event, inWindow bool) {
 	c.events = append(c.events, e)
 	if len(c.events) > 512 {
 		c.events = c.events[len(c.events)-512:]
 	}
 	if _, seen := c.seenSeq[e.Seq]; seen {
-		if measureOn.Load() {
+		if inWindow {
 			c.dupWin.Add(1)
 		}
 	} else if e.Seq != 0 {
@@ -145,7 +175,7 @@ func (c *client) deliverEventLocked(e protocol.Event) {
 	ki := kindIndex(e.Kind)
 	if ki > 0 {
 		c.evTotal[ki].Add(1)
-		if measureOn.Load() {
+		if inWindow {
 			c.evWin[ki].Add(1)
 		}
 	}
@@ -159,7 +189,7 @@ func (c *client) deliverEventLocked(e protocol.Event) {
 // is confirmed with ONE MsgEventAckBatch carrying every seq in that datagram;
 // otherwise each seq gets a single MsgEventAck (event-batch-only and v3).
 // Caller holds c.mu.
-func (c *client) sendAcksLocked(seqs []uint32, allowBatch bool) {
+func (c *client) sendAcksLocked(seqs []uint32, allowBatch, inWindow bool) {
 	if len(seqs) == 0 {
 		return
 	}
@@ -170,16 +200,27 @@ func (c *client) sendAcksLocked(seqs []uint32, allowBatch bool) {
 			SessionID: c.sessionID, Sequence: c.seq,
 		}, protocol.EventAckBatch{Seqs: seqs})
 		if err != nil {
+			c.ackEncodeErrTotal.Add(1)
+			if inWindow {
+				c.ackEncodeErrWin.Add(1)
+			}
 			return
 		}
 		if _, err := c.conn.Write(ackBytes); err == nil {
 			c.acksTotal.Add(1)
 			c.ackBatchTotal.Add(1)
 			c.ackItemTotal.Add(uint64(len(seqs)))
-			if measureOn.Load() {
+			if inWindow {
 				c.acksWin.Add(1)
 				c.ackBatchWin.Add(1)
 				c.ackItemWin.Add(uint64(len(seqs)))
+			}
+		} else {
+			c.ackWriteErrTotal.Add(1)
+			c.ackWriteErrItemsTotal.Add(uint64(len(seqs)))
+			if inWindow {
+				c.ackWriteErrWin.Add(1)
+				c.ackWriteErrItemsWin.Add(uint64(len(seqs)))
 			}
 		}
 		return
@@ -196,14 +237,27 @@ func (c *client) sendAcksLocked(seqs []uint32, allowBatch bool) {
 			Sequence: c.seq,
 		}, protocol.EventAck{Seq: seq})
 		if err != nil {
+			c.ackEncodeErrTotal.Add(1)
+			if inWindow {
+				c.ackEncodeErrWin.Add(1)
+			}
 			continue
 		}
 		if _, err := c.conn.Write(ack); err == nil {
 			c.acksTotal.Add(1)
+			c.ackSingleTotal.Add(1)
 			c.ackItemTotal.Add(1)
-			if measureOn.Load() {
+			if inWindow {
 				c.acksWin.Add(1)
+				c.ackSingleWin.Add(1)
 				c.ackItemWin.Add(1)
+			}
+		} else {
+			c.ackWriteErrTotal.Add(1)
+			c.ackWriteErrItemsTotal.Add(1)
+			if inWindow {
+				c.ackWriteErrWin.Add(1)
+				c.ackWriteErrItemsWin.Add(1)
 			}
 		}
 	}
@@ -222,19 +276,24 @@ func (c *client) recvLoop() {
 		if err != nil {
 			continue
 		}
+		// One measurement-window decision per inbound datagram: its bytes,
+		// events, duplicates and ACK outcomes all belong to the same window.
+		// The read lock lets measurementEnd wait for in-flight processing.
+		windowGate.RLock()
+		inWindow := measureOn.Load()
 		c.mu.Lock()
 		c.bytesIn += uint64(n)
 		c.packetsIn++
-		c.mu.Unlock()
-		if measureOn.Load() {
+		if inWindow {
 			c.bytesWin.Add(uint64(n))
 			c.pktsWin.Add(1)
 		}
 		hdr, err := protocol.DecodeHeader(buf[:n])
 		if err != nil {
+			c.mu.Unlock()
+			windowGate.RUnlock()
 			continue
 		}
-		c.mu.Lock()
 		switch hdr.Type {
 		case protocol.MsgWelcome:
 			if hdrv, w, err := protocol.DecodeWelcome(buf[:n]); err == nil {
@@ -252,44 +311,51 @@ func (c *client) recvLoop() {
 			if _, s, err := protocol.DecodeSnapshot(buf[:n]); err == nil {
 				c.asm.Expire(s.ServerTick)
 				if f, ok := c.asm.Push(s); ok {
-					c.acceptFrame(f)
+					c.acceptFrame(f, inWindow)
 				}
 			}
 		case protocol.MsgSnapshotPart:
 			if _, p, err := protocol.DecodeSnapshotPart(buf[:n]); err == nil {
 				c.asm.Expire(p.Snap.ServerTick)
 				if f, ok := c.asm.PushPart(p); ok {
-					c.acceptFrame(f)
+					c.acceptFrame(f, inWindow)
 				}
 			}
 		case protocol.MsgEvent:
 			if _, e, err := protocol.DecodeEvent(buf[:n]); err == nil {
-				c.deliverEventLocked(e)
+				c.deliverEventLocked(e, inWindow)
+				if c.afterDeliverHook != nil {
+					c.afterDeliverHook()
+				}
 				if c.autoAck {
-					c.sendAcksLocked([]uint32{e.Seq}, false)
+					c.sendAcksLocked([]uint32{e.Seq}, false, inWindow)
 				}
 			}
 		case protocol.MsgEventBatch:
 			if _, evs, err := protocol.DecodeEventBatch(buf[:n]); err == nil {
 				seqs := make([]uint32, 0, len(evs))
 				for _, e := range evs {
-					c.deliverEventLocked(e)
+					c.deliverEventLocked(e, inWindow)
 					seqs = append(seqs, e.Seq)
 				}
+				if c.afterDeliverHook != nil {
+					c.afterDeliverHook()
+				}
 				if c.autoAck {
-					c.sendAcksLocked(seqs, true)
+					c.sendAcksLocked(seqs, true, inWindow)
 				}
 			}
 		}
 		c.mu.Unlock()
+		windowGate.RUnlock()
 	}
 }
 
-func (c *client) acceptFrame(f protocol.AssembledFrame) {
+func (c *client) acceptFrame(f protocol.AssembledFrame, inWindow bool) {
 	c.lastSnap = f.Snapshot
 	c.haveSnap = true
 	c.snapTotal.Add(1)
-	if measureOn.Load() {
+	if inWindow {
 		c.snapWin.Add(1)
 	}
 }
@@ -535,6 +601,12 @@ type worldSample struct {
 	NavFailBudget     int64   `json:"nav_fail_budget"`
 	NavFailUnreach    int64   `json:"nav_fail_unreachable"`
 	NavFailPathLen    int64   `json:"nav_fail_path_too_long"`
+	PendingEvents     int64   `json:"pending_events"`
+	PendingHighWater  int64   `json:"pending_high_water"`
+	ControlHighWater  int64   `json:"control_queue_high_water"`
+	SendMaxCallsTick  int64   `json:"send_max_calls_per_tick"`
+	SendMaxNsTick     int64   `json:"send_max_ns_per_tick"`
+	SnapshotTick      int64   `json:"snapshot_tick"`
 }
 
 func fetchMetricsMap(url string) (map[string]int64, error) {
@@ -582,6 +654,10 @@ func buildWorldSample(sec float64, m map[string]int64) worldSample {
 		NavFailStart: m["game_nav_fail_start_snap"], NavFailGoal: m["game_nav_fail_goal_snap"],
 		NavFailBudget: m["game_nav_fail_budget"], NavFailUnreach: m["game_nav_fail_unreachable"],
 		NavFailPathLen: m["game_nav_fail_path_too_long"],
+		PendingEvents:  m["tickfire_zone_pending_events"], PendingHighWater: m["tickfire_zone_pending_events_high_water"],
+		ControlHighWater: m["tickfire_zone_control_queue_high_water"],
+		SendMaxCallsTick: m["tickfire_zone_send_max_calls_per_tick"], SendMaxNsTick: m["tickfire_zone_send_max_ns_per_tick"],
+		SnapshotTick: m["tickfire_zone_snapshot_tick"],
 	}
 }
 
@@ -637,9 +713,22 @@ type report struct {
 		EventsReceived      uint64            `json:"events_received"`
 		EventsDuplicate     uint64            `json:"events_duplicate"`
 		AcksSent            uint64            `json:"acks_sent"`
-		AckItemsSent        uint64            `json:"ack_items_sent"`
+		AckSingleDatagrams  uint64            `json:"ack_single_datagrams"`
 		AckBatchDatagrams   uint64            `json:"ack_batch_datagrams"`
+		AckItemsSent        uint64            `json:"ack_items_sent"`
+		AckEncodeErrors     uint64            `json:"ack_encode_errors"`
+		AckWriteErrors      uint64            `json:"ack_write_errors"`
+		AckWriteErrorItems  uint64            `json:"ack_write_error_items"`
 	} `json:"window"`
+	Drain struct {
+		EnabledSec        float64 `json:"enabled_s"`
+		DurationSec       float64 `json:"duration_s"`
+		MetricsFile       string  `json:"metrics_file,omitempty"`
+		PendingBefore     uint64  `json:"pending_before"`
+		PendingAfter      uint64  `json:"pending_after"`
+		SnapshotTickStart uint64  `json:"snapshot_tick_start"`
+		SnapshotTickEnd   uint64  `json:"snapshot_tick_end"`
+	} `json:"drain"`
 	ProtocolMode string `json:"protocol_mode,omitempty"`
 	Total        struct {
 		Snapshots uint64            `json:"snapshots_received"`
@@ -691,6 +780,28 @@ func fetchMetrics(url, path string) error {
 	return os.WriteFile(path, body, 0o644)
 }
 
+func readMetricsFile(path string) (map[string]int64, error) {
+	out := map[string]int64{}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		parts := strings.Fields(line)
+		if len(parts) < 2 || strings.Contains(parts[0], "{") {
+			continue
+		}
+		if v, err := strconv.ParseInt(parts[1], 10, 64); err == nil {
+			out[parts[0]] = v
+		}
+	}
+	return out, nil
+}
+
 func main() {
 	var (
 		addr        = flag.String("addr", "127.0.0.1:24700", "Zone UDP address")
@@ -711,6 +822,7 @@ func main() {
 		fireMode    = flag.String("fire-mode", "random", "firing schedule: random (legacy mixed phases), burst (all clients synchronized), stagger (evenly spaced phases)")
 		eventBatch  = flag.Bool("event-batch", false, "M7-05: request TickFire protocol v4 event batching (AUTH header v4; falls back to v3 if server negotiates v3/v4 is unsupported)")
 		ackBatch    = flag.Bool("ack-batch", false, "M7-05: with -event-batch, send MsgEventAckBatch when the server advertises CapEventAckBatch")
+		drain       = flag.Duration("drain", 2*time.Second, "M7-06 bounded post-window drain: stop new inputs, keep receiving/ACKing until pending drains or timeout (0 disables)")
 	)
 	flag.Parse()
 	if *clientsN < 1 || *clientsN > 64 {
@@ -723,6 +835,12 @@ func main() {
 	}
 	if *ackBatch && !*eventBatch {
 		*eventBatch = true
+	}
+	if *drain < 0 {
+		*drain = 0
+	}
+	if *drain > 30*time.Second {
+		*drain = 30 * time.Second
 	}
 	wantedVersion := protocol.VersionV3
 	if *eventBatch {
@@ -857,7 +975,7 @@ func main() {
 			}
 		}
 	}
-	measureOn.Store(true)
+	measurementBegin()
 	if err := fetchMetrics(*metricsURL, rep.MetricsStart); err != nil {
 		rep.MetricsErr = err.Error()
 	}
@@ -910,7 +1028,7 @@ func main() {
 	close(stopSampler)
 	swg.Wait()
 	winEnd := time.Now()
-	measureOn.Store(false)
+	measurementEnd()
 	rep.Window.LastServerTick = maxSnapshotTick(clients)
 	sampleMu.Lock()
 	rep.WorldSeries = append([]worldSample(nil), samples...)
@@ -931,12 +1049,53 @@ func main() {
 			rep.DiagFile = outPath
 		}
 	}
+	// Stop generating new operations for the bounded drain; receive loops and
+	// ACK emission stay active. Window results above are already frozen.
 	close(stop)
 	wg.Wait()
+	rep.Drain.EnabledSec = drain.Seconds()
+	rep.Drain.MetricsFile = filepath.Join(*outDir, "zone-metrics-drain.txt")
+	drainStart := time.Now()
+	if *metricsURL != "" && *drain > 0 {
+		deadline := drainStart.Add(*drain)
+		for time.Now().Before(deadline) {
+			m, err := fetchMetricsMap(*metricsURL)
+			if err == nil {
+				if rep.Drain.SnapshotTickStart == 0 {
+					if v := m["tickfire_zone_snapshot_tick"]; v > 0 {
+						rep.Drain.SnapshotTickStart = uint64(v)
+					}
+				}
+				if m["tickfire_zone_pending_events"] == 0 && time.Since(drainStart) >= 150*time.Millisecond {
+					break
+				}
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	} else if *metricsURL != "" {
+		time.Sleep(100 * time.Millisecond)
+	}
+	rep.Drain.DurationSec = time.Since(drainStart).Seconds()
+	if err := fetchMetrics(*metricsURL, rep.Drain.MetricsFile); err != nil && rep.MetricsErr == "" {
+		rep.MetricsErr = "drain metrics: " + err.Error()
+	}
+	if *metricsURL != "" {
+		if dm, err := readMetricsFile(rep.Drain.MetricsFile); err == nil {
+			rep.Drain.PendingAfter = uint64(dm["tickfire_zone_pending_events"])
+			rep.Drain.SnapshotTickEnd = uint64(dm["tickfire_zone_snapshot_tick"])
+		}
+		if wm, err := readMetricsFile(rep.MetricsEnd); err == nil {
+			rep.Drain.PendingBefore = uint64(wm["tickfire_zone_pending_events"])
+			if rep.Drain.SnapshotTickStart == 0 {
+				rep.Drain.SnapshotTickStart = uint64(wm["tickfire_zone_snapshot_tick"])
+			}
+		}
+	}
 
 	rep.WindowSec = winEnd.Sub(winStart).Seconds()
 	var minS, maxS uint64 = ^uint64(0), 0
-	var totalSnap, totalBytes, totalPkts, winAcks, winAckItems, winAckBatches, winDup uint64
+	var totalSnap, totalBytes, totalPkts, winAcks, winAckItems, winAckBatches, winAckSingle, winDup uint64
+	var winAckEncErr, winAckWriteErr, winAckWriteErrItems uint64
 	var winEv, totEv [7]uint64
 	for _, c := range clients {
 		s := c.snapWin.Load()
@@ -946,6 +1105,10 @@ func main() {
 		winAcks += c.acksWin.Load()
 		winAckItems += c.ackItemWin.Load()
 		winAckBatches += c.ackBatchWin.Load()
+		winAckSingle += c.ackSingleWin.Load()
+		winAckEncErr += c.ackEncodeErrWin.Load()
+		winAckWriteErr += c.ackWriteErrWin.Load()
+		winAckWriteErrItems += c.ackWriteErrItemsWin.Load()
 		winDup += c.dupWin.Load()
 		if s < minS {
 			minS = s
@@ -977,8 +1140,12 @@ func main() {
 	rep.Window.EventsReceived = winEvTotal
 	rep.Window.EventsDuplicate = winDup
 	rep.Window.AcksSent = winAcks
-	rep.Window.AckItemsSent = winAckItems
+	rep.Window.AckSingleDatagrams = winAckSingle
 	rep.Window.AckBatchDatagrams = winAckBatches
+	rep.Window.AckItemsSent = winAckItems
+	rep.Window.AckEncodeErrors = winAckEncErr
+	rep.Window.AckWriteErrors = winAckWriteErr
+	rep.Window.AckWriteErrorItems = winAckWriteErrItems
 	if rep.WindowSec > 0 {
 		rep.Window.SnapshotHzPerClient = float64(totalSnap) / rep.WindowSec / float64(rep.Connected)
 	}

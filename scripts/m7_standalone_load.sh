@@ -35,6 +35,7 @@ ZONE_EVENT_ACK_BATCH="${M7_ZONE_EVENT_ACK_BATCH:-0}"
 ZONE_SEND_STATS="${M7_ZONE_SEND_STATS:-0}"
 LOAD_EVENT_BATCH="${M7_LOAD_EVENT_BATCH:-0}"
 LOAD_ACK_BATCH="${M7_LOAD_ACK_BATCH:-0}"
+LOAD_DRAIN="${M7_LOAD_DRAIN:-2s}"
 IMPAIR_RTT="${M7_ZONE_IMPAIR_RTT:-0ms}"
 IMPAIR_JITTER="${M7_ZONE_IMPAIR_JITTER:-0ms}"
 IMPAIR_LOSS="${M7_ZONE_IMPAIR_LOSS:-0}"
@@ -148,12 +149,15 @@ fi
 if [ "$LOAD_ACK_BATCH" = "1" ]; then
   BOT_ARGS+=( -ack-batch )
 fi
+BOT_ARGS+=( -drain "$LOAD_DRAIN" )
 set +e
 "$BIN/m7-loadbot$EXE" "${BOT_ARGS[@]}" > "$SCEN/bot.log" 2>&1
 BOTRC=$?
 set -e
 curl -fsS --max-time 2 "http://127.0.0.1:$MPORT/debug/nav-failures" > "$SCEN/nav-failures.json" 2>/dev/null || true
 curl -fsS --max-time 2 "http://127.0.0.1:$MPORT/debug/nav-slow" > "$SCEN/nav-slow.json" 2>/dev/null || true
+curl -fsS --max-time 2 "http://127.0.0.1:$MPORT/debug/input-results" > "$SCEN/input-results.json" 2>/dev/null || true
+curl -fsS --max-time 2 "http://127.0.0.1:$MPORT/debug/tick-snapshot" > "$SCEN/tick-snapshot-end.json" 2>/dev/null || true
 if [ "$LOAD_DIAG" = "1" ] && [ ! -s "$SCEN/zone-tick-diag.json" ]; then
   curl -fsS --max-time 2 "http://127.0.0.1:$MPORT/debug/tick-diag" > "$SCEN/zone-tick-diag.json" 2>/dev/null || true
 fi

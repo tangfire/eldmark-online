@@ -439,6 +439,7 @@ func main() {
 		EventBatchEnabled:    *eventBatch,
 		EventAckBatchEnabled: *eventAckBatch,
 		CollectSendStats:     *sendStats,
+		RunID:                *runID,
 	}, actorGame, wire)
 
 	// M6-1 control plane: register/refresh this instance in Nakama's zone
@@ -576,11 +577,28 @@ func main() {
 			w.Write(out)
 		})
 		mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
-			rep := metricsSet.Snapshot(time.Second / time.Duration(*tickRate))
+			live := metricsSet.Snapshot(time.Second / time.Duration(*tickRate))
+			rep := live
+			snap, hasSnap := metricsSet.ConsistentSnapshot()
+			if hasSnap {
+				// Event/ACK/input/pending counters come from one completed
+				// tick boundary; timing percentiles remain live summaries.
+				rep = snap.Report
+				rep.Uptime = live.Uptime
+				rep.TickSamples = live.TickSamples
+				rep.TickP50, rep.TickP95, rep.TickP99, rep.TickMax = live.TickP50, live.TickP95, live.TickP99, live.TickMax
+				rep.LegacyTickP50, rep.LegacyTickP95, rep.LegacyTickP99, rep.LegacyTickMax =
+					live.LegacyTickP50, live.LegacyTickP95, live.LegacyTickP99, live.LegacyTickMax
+			}
 			// Identity meta lines (Prometheus comment syntax): the final
 			// scrape can be matched to the run, zone, build and process.
 			fmt.Fprintf(w, "# zone_id %s\n", *zoneID)
 			fmt.Fprintf(w, "# run_id %s\n", *runID)
+			if hasSnap {
+				fmt.Fprintf(w, "# snapshot_tick %d\n", snap.Tick)
+				fmt.Fprintf(w, "# measurement_boundary %s\n", snap.Boundary)
+			}
+			fmt.Fprintf(w, "# tick_clock_source %s\n", rep.TickClockSource)
 			fmt.Fprintf(w, "# instance_id %s\n", world.InstanceID)
 			fmt.Fprintf(w, "# version %s\n", buildVersion)
 			fmt.Fprintf(w, "game_zone_info 1\n")
@@ -590,6 +608,21 @@ func main() {
 			fmt.Fprintf(w, "tickfire_zone_tick_p99_us %d\n", rep.TickP99.Microseconds())
 			fmt.Fprintf(w, "tickfire_zone_tick_max_us %d\n", rep.TickMax.Microseconds())
 			fmt.Fprintf(w, "tickfire_zone_tick_zero_samples %d\n", rep.TickZeroSamples)
+			fmt.Fprintf(w, "tickfire_zone_tick_nonzero_samples %d\n", rep.Ticks-rep.TickZeroSamples)
+			fmt.Fprintf(w, "tickfire_zone_legacy_tick_ticks %d\n", rep.LegacyTicks)
+			fmt.Fprintf(w, "tickfire_zone_legacy_tick_zero_samples %d\n", rep.LegacyTickZeroSamples)
+			fmt.Fprintf(w, "tickfire_zone_legacy_tick_over_budget %d\n", rep.LegacyTicksOverBudget)
+			if zone.TickClockHighRes() {
+				fmt.Fprintf(w, "tickfire_zone_tick_clock_highres 1\n")
+			} else {
+				fmt.Fprintf(w, "tickfire_zone_tick_clock_highres 0\n")
+			}
+			fmt.Fprintf(w, "tickfire_zone_snapshot_valid %d\n", boolInt(hasSnap))
+			snapTick := uint64(0)
+			if hasSnap {
+				snapTick = snap.Tick
+			}
+			fmt.Fprintf(w, "tickfire_zone_snapshot_tick %d\n", snapTick)
 			fmt.Fprintf(w, "tickfire_zone_tick_lag_resets %d\n", rep.LagResets)
 			fmt.Fprintf(w, "tickfire_zone_tick_over_budget %d\n", rep.TicksOverBudget)
 			fmt.Fprintf(w, "tickfire_zone_sessions %d\n", rep.Sessions)
@@ -621,7 +654,26 @@ func main() {
 			fmt.Fprintf(w, "tickfire_zone_event_oversize_single %d\n", rep.EventOversizeSingle)
 			fmt.Fprintf(w, "tickfire_zone_event_batch_encode_errors %d\n", rep.EventBatchEncodeErrors)
 			fmt.Fprintf(w, "tickfire_zone_events_queue_rejected %d\n", rep.EventsQueueRejected)
+			fmt.Fprintf(w, "tickfire_zone_events_removed_on_close %d\n", rep.EventsRemovedOnClose)
 			fmt.Fprintf(w, "tickfire_zone_kick_overflow %d\n", rep.KickOverflow)
+			fmt.Fprintf(w, "tickfire_zone_inputs_seen %d\n", rep.InputsSeen)
+			fmt.Fprintf(w, "tickfire_zone_inputs_duplicate %d\n", rep.InputsDuplicate)
+			fmt.Fprintf(w, "tickfire_zone_inputs_late %d\n", rep.InputsLate)
+			fmt.Fprintf(w, "tickfire_zone_inputs_too_early %d\n", rep.InputsTooEarly)
+			fmt.Fprintf(w, "tickfire_zone_inputs_replaced_tick %d\n", rep.InputsReplacedTick)
+			fmt.Fprintf(w, "tickfire_zone_inputs_rate_limited %d\n", rep.InputsRateLimited)
+			fmt.Fprintf(w, "tickfire_zone_inputs_rate_limited_batches %d\n", rep.InputsRateLimitedBatch)
+			fmt.Fprintf(w, "tickfire_zone_inputs_partial_batches %d\n", rep.InputsPartialBatches)
+			fmt.Fprintf(w, "tickfire_zone_inputs_full_batches %d\n", rep.InputsFullBatches)
+			fmt.Fprintf(w, "tickfire_zone_inputs_rejected_batches %d\n", rep.InputsRejectedBatches)
+			fmt.Fprintf(w, "tickfire_zone_inputs_zero_accepted_duplicate_batches %d\n", rep.InputsZeroAcceptedDupBatches)
+			fmt.Fprintf(w, "tickfire_zone_input_mailbox_overwritten_items %d\n", rep.InputsMailboxItems)
+			fmt.Fprintf(w, "tickfire_zone_inputs_action_accepted %d\n", rep.InputsActionAccepted)
+			fmt.Fprintf(w, "tickfire_zone_inputs_action_duplicate %d\n", rep.InputsActionDuplicate)
+			fmt.Fprintf(w, "tickfire_zone_inputs_action_rejected %d\n", rep.InputsActionRejected)
+			fmt.Fprintf(w, "tickfire_zone_input_ticks_real_applied %d\n", rep.InputTicksRealApplied)
+			fmt.Fprintf(w, "tickfire_zone_input_ticks_substituted %d\n", rep.InputTicksSubstituted)
+			fmt.Fprintf(w, "tickfire_zone_auth_duplicate_welcome %d\n", rep.AuthDuplicateWelcome)
 			fmt.Fprintf(w, "tickfire_zone_event_ack_datagrams %d\n", rep.EventAckDatagrams)
 			fmt.Fprintf(w, "tickfire_zone_event_ack_batch_datagrams %d\n", rep.EventAckBatchDatagrams)
 			fmt.Fprintf(w, "tickfire_zone_event_ack_items %d\n", rep.EventAckItems)
@@ -672,6 +724,13 @@ func main() {
 				fmt.Fprintf(w, "tickfire_session_%d_pending_events %d\n", st.ID, st.PendingEvents)
 				fmt.Fprintf(w, "tickfire_session_%d_pending_high_water %d\n", st.ID, st.PendingHighWater)
 				fmt.Fprintf(w, "tickfire_session_%d_protocol_version %d\n", st.ID, st.ProtocolVersion)
+			}
+			if hasSnap {
+				for _, ac := range snap.Accounts {
+					fmt.Fprintf(w, "tickfire_zone_event_session{session_id=\"%d\",protocol_version=\"%d\",closed=\"%t\",close_reason=\"%d\",first_seq=\"%d\",last_seq=\"%d\",enqueued=\"%d\",acked=\"%d\",retransmitted=\"%d\",dropped=\"%d\",removed_on_close=\"%d\",queue_rejected=\"%d\",pending=\"%d\"} 1\n",
+						ac.SessionID, ac.ProtocolVersion, ac.Closed, ac.CloseReason, ac.FirstSeq, ac.LastSeq,
+						ac.Enqueued, ac.Acked, ac.Retransmitted, ac.Dropped, ac.RemovedOnClose, ac.QueueRejected, ac.Pending)
+				}
 			}
 			fmt.Fprintf(w, "tickfire_zone_send_errors %d\n", rep.SendErrors)
 			fmt.Fprintf(w, "tickfire_zone_kick_timeout %d\n", rep.KickTimeout)
@@ -879,6 +938,23 @@ func main() {
 				_ = json.NewEncoder(w).Encode(snap)
 			})
 		}
+		mux.HandleFunc("/debug/input-results", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"run_id":  *runID,
+				"zone_id": *zoneID,
+				"samples": metricsSet.InputSamples(),
+			})
+		})
+		mux.HandleFunc("/debug/tick-snapshot", func(w http.ResponseWriter, r *http.Request) {
+			snap, ok := metricsSet.ConsistentSnapshot()
+			w.Header().Set("Content-Type", "application/json")
+			if !ok {
+				http.Error(w, "no completed tick snapshot yet", http.StatusServiceUnavailable)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(snap)
+		})
 		mux.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
 			rep := metricsSet.Snapshot(time.Second / time.Duration(*tickRate))
 			w.Header().Set("Content-Type", "application/json")
@@ -939,4 +1015,11 @@ func hostFromAddr(addr string) string {
 		return addr
 	}
 	return host
+}
+
+func boolInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
 }
