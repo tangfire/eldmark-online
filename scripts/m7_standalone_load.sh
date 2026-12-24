@@ -25,6 +25,10 @@ LOAD_DIAG="${M7_LOAD_DIAG:-0}"
 LOAD_DIAG_SLOW="${M7_LOAD_DIAG_SLOW:-8ms}"
 LOAD_DIAG_MAX="${M7_LOAD_DIAG_MAX:-256}"
 LOAD_SAMPLE="${M7_LOAD_SAMPLE_INTERVAL:-1s}"
+LOAD_FIRE_MODE="${M7_LOAD_FIRE_MODE:-random}"
+LOAD_NAV_DIAG_SLOW="${M7_LOAD_NAV_DIAG_SLOW:-0s}"
+LOAD_NAV_DIAG_MAX="${M7_LOAD_NAV_DIAG_MAX:-128}"
+LOAD_NAV_FAIL_RING="${M7_LOAD_NAV_FAIL_RING:-64}"
 SCEN="$OUT/$LABEL"
 BIN="$OUT/_bin"
 mkdir -p "$SCEN" "$BIN"
@@ -59,11 +63,12 @@ PY
 read -r ZPORT MPORT <<< "$(printf '%s' "$PORTS" | tr -d '\r')"
 
 rm -f "$SCEN/fortress-state.json" "$SCEN/zone-metrics-start.txt" "$SCEN/zone-metrics-end.txt" \
-      "$SCEN/bot.json" "$SCEN/summary.json" "$SCEN/nav-failures.json" "$SCEN/zone-tick-diag.json"
+      "$SCEN/bot.json" "$SCEN/summary.json" "$SCEN/nav-failures.json" "$SCEN/nav-slow.json" "$SCEN/zone-tick-diag.json" "$SCEN/zone-tick-diag-start.json"
 ZONE_ARGS=(
   -addr "127.0.0.1:$ZPORT" -metrics "127.0.0.1:$MPORT"
   -ticket-key "$TICKET_KEY" -zone vado_gris -max-players 64
   -join-loadout mixed -acceptance-control -run-id "$LABEL"
+  -nav-diag-slow "$LOAD_NAV_DIAG_SLOW" -nav-diag-max "$LOAD_NAV_DIAG_MAX" -nav-fail-ring "$LOAD_NAV_FAIL_RING"
 )
 if [ "$LOAD_NPCS" -gt 0 ]; then
   # M7-03 sustained NPC load fixture: explicit test configuration recorded in
@@ -100,7 +105,7 @@ done
 BOT_ARGS=(
   -addr "127.0.0.1:$ZPORT" -zone vado_gris -ticket-key "$TICKET_KEY"
   -clients "$CLIENTS" -warmup "$WARMUP" -duration "$DURATION"
-  -report "$SCEN/bot.json" -aim "$LOAD_AIM" -sample-interval "$LOAD_SAMPLE"
+  -report "$SCEN/bot.json" -aim "$LOAD_AIM" -fire-mode "$LOAD_FIRE_MODE" -sample-interval "$LOAD_SAMPLE"
   -metrics-url "http://127.0.0.1:$MPORT/metrics"
   -window-reset-url "http://127.0.0.1:$MPORT/debug/window/reset"
   -out-dir "$SCEN"
@@ -113,6 +118,7 @@ set +e
 BOTRC=$?
 set -e
 curl -fsS --max-time 2 "http://127.0.0.1:$MPORT/debug/nav-failures" > "$SCEN/nav-failures.json" 2>/dev/null || true
+curl -fsS --max-time 2 "http://127.0.0.1:$MPORT/debug/nav-slow" > "$SCEN/nav-slow.json" 2>/dev/null || true
 if [ "$LOAD_DIAG" = "1" ] && [ ! -s "$SCEN/zone-tick-diag.json" ]; then
   curl -fsS --max-time 2 "http://127.0.0.1:$MPORT/debug/tick-diag" > "$SCEN/zone-tick-diag.json" 2>/dev/null || true
 fi

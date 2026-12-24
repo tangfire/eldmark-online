@@ -57,8 +57,12 @@ type client struct {
 	snapWin   atomic.Uint64
 	evTotal   [7]atomic.Uint64 // indexed by mapped event kind (hit=1..respawn=4, spawn=5, despawn=6)
 	evWin     [7]atomic.Uint64
+	acksTotal atomic.Uint64
+	acksWin   atomic.Uint64
+	dupWin    atomic.Uint64
 	bytesWin  atomic.Uint64
 	pktsWin   atomic.Uint64
+	seenSeq   map[uint32]struct{}
 }
 
 func kindIndex(k uint8) int {
@@ -159,6 +163,16 @@ func (c *client) recvLoop() {
 				if len(c.events) > 512 {
 					c.events = c.events[len(c.events)-512:]
 				}
+				if _, seen := c.seenSeq[e.Seq]; seen {
+					if measureOn.Load() {
+						c.dupWin.Add(1)
+					}
+				} else if e.Seq != 0 {
+					if c.seenSeq == nil {
+						c.seenSeq = map[uint32]struct{}{}
+					}
+					c.seenSeq[e.Seq] = struct{}{}
+				}
 				ki := kindIndex(e.Kind)
 				if ki > 0 {
 					c.evTotal[ki].Add(1)
@@ -178,6 +192,10 @@ func (c *client) recvLoop() {
 					}, protocol.EventAck{Seq: e.Seq})
 					if err == nil {
 						_, _ = c.conn.Write(ack)
+						c.acksTotal.Add(1)
+						if measureOn.Load() {
+							c.acksWin.Add(1)
+						}
 					}
 				}
 			}
@@ -250,7 +268,7 @@ func quantizePitch(pitch float64) int16 {
 	return int16(math.Round(pitch / (math.Pi / 2) * 32767))
 }
 
-func (c *client) drive(stop <-chan struct{}, idx int, aimNearest bool) {
+func (c *client) drive(stop <-chan struct{}, idx int, aimNearest bool, fireMode string, clientsN int) {
 	prevTick, prevButtons := uint32(0), uint16(0)
 	var prevMoveX, prevMoveY int8
 	nextTick := uint32(0)
@@ -279,7 +297,16 @@ func (c *client) drive(stop <-chan struct{}, idx int, aimNearest bool) {
 		}
 		tick := nextTick
 		nextTick++
-		rel := (int(tick) + idx*29) % 240
+		phaseOffset := idx * 29 // legacy mixed/random phase spread
+		switch fireMode {
+		case "burst":
+			phaseOffset = 0 // every client fires on the same schedule phase
+		case "stagger":
+			if clientsN > 0 {
+				phaseOffset = idx * 240 / clientsN // evenly distributed firing phases
+			}
+		}
+		rel := (int(tick) + phaseOffset) % 240
 		own := game.Vec3{X: float64(snap.Own.X), Y: float64(snap.Own.Y), Z: float64(snap.Own.Z)}
 		target := game.VadoDummyPos().Add(game.Vec3{Y: 0.9})
 		targetDist := -1.0
@@ -505,6 +532,7 @@ type report struct {
 	WarmupSec   float64  `json:"warmup_s"`
 	DurationSec float64  `json:"duration_s"`
 	WindowSec   float64  `json:"window_s"`
+	FireMode    string   `json:"fire_mode,omitempty"`
 	Window      struct {
 		Snapshots           uint64            `json:"snapshots_received"`
 		SnapshotHzPerClient float64           `json:"snapshot_hz_per_client"`
@@ -516,6 +544,9 @@ type report struct {
 		BytesIn             uint64            `json:"bytes_in"`
 		PacketsIn           uint64            `json:"packets_in"`
 		Events              map[string]uint64 `json:"events"`
+		EventsReceived      uint64            `json:"events_received"`
+		EventsDuplicate     uint64            `json:"events_duplicate"`
+		AcksSent            uint64            `json:"acks_sent"`
 	} `json:"window"`
 	Total struct {
 		Snapshots uint64            `json:"snapshots_received"`
@@ -531,11 +562,12 @@ type report struct {
 		NumGC        uint32 `json:"num_gc"`
 		GCPauseTotal uint64 `json:"gc_pause_total_ns"`
 	} `json:"bot_process"`
-	MetricsStart string        `json:"metrics_start_file,omitempty"`
-	MetricsEnd   string        `json:"metrics_end_file,omitempty"`
-	MetricsErr   string        `json:"metrics_error,omitempty"`
-	DiagFile     string        `json:"diag_file,omitempty"`
-	WorldSeries  []worldSample `json:"world_series,omitempty"`
+	MetricsStart  string        `json:"metrics_start_file,omitempty"`
+	MetricsEnd    string        `json:"metrics_end_file,omitempty"`
+	MetricsErr    string        `json:"metrics_error,omitempty"`
+	DiagFile      string        `json:"diag_file,omitempty"`
+	DiagStartFile string        `json:"diag_start_file,omitempty"`
+	WorldSeries   []worldSample `json:"world_series,omitempty"`
 }
 
 func eventMap(get func(int) uint64) map[string]uint64 {
@@ -583,10 +615,15 @@ func main() {
 		diagURL     = flag.String("diag-url", "", "optional Zone GET /debug/tick-diag URL fetched at window end")
 		diagOut     = flag.String("diag-out", "", "output path for the diagnostic JSON")
 		sampleEvery = flag.Duration("sample-interval", time.Second, "world metrics time-series interval during the window (0 disables)")
+		fireMode    = flag.String("fire-mode", "random", "firing schedule: random (legacy mixed phases), burst (all clients synchronized), stagger (evenly spaced phases)")
 	)
 	flag.Parse()
 	if *clientsN < 1 || *clientsN > 64 {
 		fmt.Fprintln(os.Stderr, "clients must be in [1,64]")
+		os.Exit(2)
+	}
+	if *fireMode != "random" && *fireMode != "burst" && *fireMode != "stagger" {
+		fmt.Fprintln(os.Stderr, "fire-mode must be random, burst or stagger")
 		os.Exit(2)
 	}
 	udpAddr, err := net.ResolveUDPAddr("udp", *addr)
@@ -601,7 +638,7 @@ func main() {
 		Timestamp: start.UTC().Format(time.RFC3339), GoVersion: runtime.Version(),
 		OS: runtime.GOOS, Arch: runtime.GOARCH, NumCPU: runtime.NumCPU(),
 		GOMAXPROCS: runtime.GOMAXPROCS(0), Addr: *addr, Zone: *zoneID, Clients: *clientsN,
-		WarmupSec: warmup.Seconds(), DurationSec: duration.Seconds(),
+		WarmupSec: warmup.Seconds(), DurationSec: duration.Seconds(), FireMode: *fireMode,
 		MetricsStart: filepath.Join(*outDir, "zone-metrics-start.txt"),
 		MetricsEnd:   filepath.Join(*outDir, "zone-metrics-end.txt"),
 	}
@@ -669,7 +706,7 @@ func main() {
 		wg.Add(1)
 		go func(i int, c *client) {
 			defer wg.Done()
-			c.drive(stop, i, aimNearest)
+			c.drive(stop, i, aimNearest, *fireMode, *clientsN)
 		}(i, c)
 	}
 	time.Sleep(*warmup)
@@ -692,6 +729,16 @@ func main() {
 	measureOn.Store(true)
 	if err := fetchMetrics(*metricsURL, rep.MetricsStart); err != nil {
 		rep.MetricsErr = err.Error()
+	}
+	if *diagURL != "" {
+		startPath := filepath.Join(*outDir, "zone-tick-diag-start.json")
+		if err := fetchMetrics(*diagURL, startPath); err != nil {
+			if rep.MetricsErr == "" {
+				rep.MetricsErr = "diag start: " + err.Error()
+			}
+		} else {
+			rep.DiagStartFile = startPath
+		}
 	}
 	rep.Window.FirstServerTick = maxSnapshotTick(clients)
 	winStart := time.Now()
@@ -758,13 +805,15 @@ func main() {
 
 	rep.WindowSec = winEnd.Sub(winStart).Seconds()
 	var minS, maxS uint64 = ^uint64(0), 0
-	var totalSnap, totalBytes, totalPkts uint64
+	var totalSnap, totalBytes, totalPkts, winAcks, winDup uint64
 	var winEv, totEv [7]uint64
 	for _, c := range clients {
 		s := c.snapWin.Load()
 		totalSnap += s
 		totalBytes += c.bytesWin.Load()
 		totalPkts += c.pktsWin.Load()
+		winAcks += c.acksWin.Load()
+		winDup += c.dupWin.Load()
 		if s < minS {
 			minS = s
 		}
@@ -788,6 +837,13 @@ func main() {
 	rep.Window.BytesIn = totalBytes
 	rep.Window.PacketsIn = totalPkts
 	rep.Window.Events = eventMap(func(k int) uint64 { return winEv[k] })
+	var winEvTotal uint64
+	for k := 0; k < 7; k++ {
+		winEvTotal += winEv[k]
+	}
+	rep.Window.EventsReceived = winEvTotal
+	rep.Window.EventsDuplicate = winDup
+	rep.Window.AcksSent = winAcks
 	if rep.WindowSec > 0 {
 		rep.Window.SnapshotHzPerClient = float64(totalSnap) / rep.WindowSec / float64(rep.Connected)
 	}

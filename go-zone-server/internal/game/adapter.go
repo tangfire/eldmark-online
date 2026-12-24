@@ -421,6 +421,7 @@ func (a *Adapter) DrainEvents() []protocol.Event {
 	}
 	if a.diag != nil {
 		a.diag.ObserveDrain(start, monotonicNanos(), len(out))
+		a.diag.ObserveDrainedEvents(out)
 	}
 	return out
 }

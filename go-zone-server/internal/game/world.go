@@ -261,6 +261,13 @@ type World struct {
 	navFailPathLen     atomic.Uint64
 	navFailMu          sync.Mutex
 	navFailRing        []NavFailureRecord
+	navFailRingLimit   int
+	// M7-04 bounded slow navigation-search trace (same-tick correlation).
+	navSlowMu          sync.Mutex
+	navSlowThresholdNs int64
+	navSlowMax         int
+	navSlowRing        []NavSlowSearchRecord
+	navSlowSearches    atomic.Uint64
 	// M7-03 NPC load / combat accounting.
 	npcEngaged        atomic.Uint64
 	npcCombatTicks    atomic.Uint64
@@ -467,14 +474,84 @@ type NavFailureRecord struct {
 	Reason      string `json:"reason"`
 	Expansions  int    `json:"expansions"`
 	GateBlocked bool   `json:"gate_blocked"`
+	// M7-04 NPC/target context when the search came from NPC steering.
+	NPCNetID uint16 `json:"npc_net_id,omitempty"`
+	NPCName  string `json:"npc_name,omitempty"`
+	TargetID uint16 `json:"target_id,omitempty"`
+}
+
+// NavSlowSearchRecord is one slow path search with the requesting NPC, target
+// state, result, expansion/path sizes, tile-cache work and gate state. It is
+// bounded and only recorded when nav diagnostics are armed.
+type NavSlowSearchRecord struct {
+	Tick           uint32  `json:"tick"`
+	From           Vec3    `json:"from"`
+	To             Vec3    `json:"to"`
+	Realm          int     `json:"realm"`
+	NPCNetID       uint16  `json:"npc_net_id,omitempty"`
+	NPCName        string  `json:"npc_name,omitempty"`
+	NPCState       uint8   `json:"npc_state"`
+	TargetNetID    uint16  `json:"target_net_id,omitempty"`
+	TargetName     string  `json:"target_name,omitempty"`
+	TargetState    uint8   `json:"target_state"`
+	TargetDead     bool    `json:"target_dead"`
+	TargetGrounded bool    `json:"target_grounded"`
+	TargetY        float64 `json:"target_y"`
+	Reached        bool    `json:"reached"`
+	Reason         string  `json:"reason"`
+	Expansions     int     `json:"expansions"`
+	RawPathLen     int     `json:"raw_path_len"`
+	PathLen        int     `json:"path_len"`
+	ElapsedNs      int64   `json:"elapsed_ns"`
+	ElapsedUs      int64   `json:"elapsed_us"`
+	TilesBefore    int     `json:"tiles_before"`
+	TilesCached    int     `json:"tiles_cached"`
+	TileBuilds     uint64  `json:"tile_builds"`
+	TileEvictions  uint64  `json:"tile_evictions"`
+	CellBuilds     uint64  `json:"cell_builds"`
+	EdgeChecks     uint64  `json:"edge_checks"`
+	GateBlocked    bool    `json:"gate_blocked"`
+	GateOwner      int     `json:"gate_owner"`
+	GateBroken     bool    `json:"gate_broken"`
 }
 
 const navFailureRingCap = 64
 
+// SetNavFailureRingSize changes the bounded failure ring capacity (values
+// below the default 64 are ignored). Used by acceptance runs to keep a fuller
+// stratified sample without changing the production default.
+func (w *World) SetNavFailureRingSize(n int) {
+	if n < navFailureRingCap {
+		n = navFailureRingCap
+	}
+	w.navFailMu.Lock()
+	w.navFailRingLimit = n
+	if len(w.navFailRing) > n {
+		w.navFailRing = append([]NavFailureRecord(nil), w.navFailRing[len(w.navFailRing)-n:]...)
+	}
+	w.navFailMu.Unlock()
+}
+
+// SetNavDiagnostics arms the bounded slow-search trace (thresholdNs <= 0
+// disables it).
+func (w *World) SetNavDiagnostics(thresholdNs int64, maxSlow int) {
+	if maxSlow <= 0 {
+		maxSlow = 128
+	}
+	w.navSlowMu.Lock()
+	defer w.navSlowMu.Unlock()
+	w.navSlowThresholdNs = thresholdNs
+	w.navSlowMax = maxSlow
+}
+
 func (w *World) recordNavFailure(r NavFailureRecord) {
+	limit := w.navFailRingLimit
+	if limit < navFailureRingCap {
+		limit = navFailureRingCap
+	}
 	w.navFailMu.Lock()
 	defer w.navFailMu.Unlock()
-	if len(w.navFailRing) < navFailureRingCap {
+	if len(w.navFailRing) < limit {
 		w.navFailRing = append(w.navFailRing, r)
 		return
 	}
@@ -490,6 +567,34 @@ func (w *World) NavFailureLog() []NavFailureRecord {
 	copy(out, w.navFailRing)
 	return out
 }
+
+func (w *World) recordNavSlow(r NavSlowSearchRecord) {
+	r.ElapsedUs = r.ElapsedNs / 1000
+	w.navSlowMu.Lock()
+	defer w.navSlowMu.Unlock()
+	maxSlow := w.navSlowMax
+	if maxSlow <= 0 {
+		maxSlow = 128
+	}
+	if len(w.navSlowRing) < maxSlow {
+		w.navSlowRing = append(w.navSlowRing, r)
+		return
+	}
+	copy(w.navSlowRing, w.navSlowRing[1:])
+	w.navSlowRing[len(w.navSlowRing)-1] = r
+}
+
+// NavSlowLog returns the armed threshold and a bounded copy of slow searches.
+func (w *World) NavSlowLog() (int64, []NavSlowSearchRecord) {
+	w.navSlowMu.Lock()
+	defer w.navSlowMu.Unlock()
+	out := make([]NavSlowSearchRecord, len(w.navSlowRing))
+	copy(out, w.navSlowRing)
+	return w.navSlowThresholdNs, out
+}
+
+// NavSlowSearches counts searches that met the armed slow threshold.
+func (w *World) NavSlowSearches() uint64 { return w.navSlowSearches.Load() }
 
 // M7-03/M7-04 NPC load / combat counters.
 //

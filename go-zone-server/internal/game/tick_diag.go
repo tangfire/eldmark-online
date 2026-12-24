@@ -10,9 +10,12 @@ package game
 // a bounded ring (no per-tick logging) and exposed on /debug/tick-diag.
 
 import (
+	"fmt"
 	"runtime"
 	"sync"
 	"sync/atomic"
+
+	"github.com/tangfire/tickfire/protocol"
 )
 
 // MonoNanos exposes the high-resolution monotonic clock (QPC on Windows) to
@@ -133,6 +136,95 @@ type TickDiagRecord struct {
 	Goroutines          int            `json:"goroutines"`
 	HeapAlloc           uint64         `json:"heap_alloc_bytes"`
 	Slow                bool           `json:"slow"`
+
+	// M7-04 wire-level breakdown for the same tick.
+	SendCallsByType       map[string]int `json:"send_calls_by_type,omitempty"`
+	SendBytesByType       map[string]int `json:"send_bytes_by_type,omitempty"`
+	DrainedEventKinds     map[string]int `json:"drained_event_kinds,omitempty"`
+	EventFirstByKind      map[string]int `json:"event_first_by_kind,omitempty"`
+	EventRetransmitByKind map[string]int `json:"event_retransmit_by_kind,omitempty"`
+	EventFirstSends       int            `json:"event_first_sends"`
+	EventRetransmitSends  int            `json:"event_retransmit_sends"`
+	EventFirstBytes       int            `json:"event_first_bytes"`
+	EventRetransmitBytes  int            `json:"event_retransmit_bytes"`
+	EventRecipients       int            `json:"event_recipients"`
+	IncomingByType        map[string]int `json:"incoming_by_type,omitempty"`
+	AckArrivals           int            `json:"ack_arrivals"`
+}
+
+// TickDiagWireSummary is the cumulative wire/event accounting over the whole
+// diagnostics run (or a start/end snapshot delta for a measured window).
+type TickDiagWireSummary struct {
+	SendCallsByType           map[string]uint64 `json:"send_calls_by_type"`
+	SendBytesByType           map[string]uint64 `json:"send_bytes_by_type"`
+	DrainedByKind             map[string]uint64 `json:"drained_by_kind"`
+	EventFirstSends           uint64            `json:"event_first_sends"`
+	EventRetransmitSends      uint64            `json:"event_retransmit_sends"`
+	EventFirstBytes           uint64            `json:"event_first_bytes"`
+	EventRetransmitBytes      uint64            `json:"event_retransmit_bytes"`
+	EventFirstByKind          map[string]uint64 `json:"event_first_by_kind"`
+	EventRetransmitByKind     map[string]uint64 `json:"event_retransmit_by_kind"`
+	IncomingByType            map[string]uint64 `json:"incoming_by_type"`
+	AckArrivals               uint64            `json:"ack_arrivals"`
+	MaxSendCallsPerTick       int               `json:"max_send_calls_per_tick"`
+	MaxSendBytesPerTick       int               `json:"max_send_bytes_per_tick"`
+	MaxEventRecipients        int               `json:"max_event_recipients"`
+	MaxEventFirstPerTick      int               `json:"max_event_first_per_tick"`
+	MaxEventRetransmitPerTick int               `json:"max_event_retransmit_per_tick"`
+	MaxEventsDrainedPerTick   int               `json:"max_events_drained_per_tick"`
+}
+
+type diagEventKey struct {
+	session uint64
+	seq     uint32
+}
+
+func diagMsgTypeName(t uint8) string {
+	switch t {
+	case protocol.MsgAuth:
+		return "auth"
+	case protocol.MsgWelcome:
+		return "welcome"
+	case protocol.MsgReject:
+		return "reject"
+	case protocol.MsgInputBatch:
+		return "input_batch"
+	case protocol.MsgSnapshot:
+		return "snapshot"
+	case protocol.MsgEvent:
+		return "event"
+	case protocol.MsgEventAck:
+		return "event_ack"
+	case protocol.MsgSnapshotPart:
+		return "snapshot_part"
+	case protocol.MsgReady:
+		return "ready"
+	case protocol.MsgLeave:
+		return "leave"
+	case protocol.MsgPing:
+		return "ping"
+	case protocol.MsgPong:
+		return "pong"
+	}
+	return fmt.Sprintf("type_%d", t)
+}
+
+func diagEventKindName(k uint8) string {
+	switch k {
+	case protocol.EventHit:
+		return "hit"
+	case protocol.EventDeath:
+		return "death"
+	case protocol.EventKill:
+		return "kill"
+	case protocol.EventRespawn:
+		return "respawn"
+	case protocol.EventSpawn:
+		return "spawn"
+	case protocol.EventDespawn:
+		return "despawn"
+	}
+	return fmt.Sprintf("kind_%d", k)
 }
 
 // TickDiagSummary is the cumulative summary of the diagnostic run.
@@ -152,33 +244,37 @@ type TickDiagSummary struct {
 
 // TickDiagSnapshot is the JSON returned by /debug/tick-diag.
 type TickDiagSnapshot struct {
-	GeneratedAtMonoNs int64            `json:"generated_at_mono_ns"`
-	Summary           TickDiagSummary  `json:"summary"`
-	PhaseOrder        []string         `json:"phase_order"`
-	Slow              []TickDiagRecord `json:"slow"`
+	GeneratedAtMonoNs int64               `json:"generated_at_mono_ns"`
+	Summary           TickDiagSummary     `json:"summary"`
+	PhaseOrder        []string            `json:"phase_order"`
+	Slow              []TickDiagRecord    `json:"slow"`
+	Wire              TickDiagWireSummary `json:"wire"`
 }
 
 type tickDiagState struct {
-	rec          TickDiagRecord
-	prevEnd      int64
-	worldStart   int64
-	worldMark    int64
-	navSearches0 uint64
-	navFailures0 uint64
-	navStalls0   uint64
-	navSearchNs0 uint64
+	rec             TickDiagRecord
+	prevEnd         int64
+	worldStart      int64
+	worldMark       int64
+	navSearches0    uint64
+	navFailures0    uint64
+	navStalls0      uint64
+	navSearchNs0    uint64
+	eventRecipients map[uint64]struct{}
 }
 
 type TickDiagnostics struct {
-	mu        sync.Mutex
-	threshold int64
-	maxSlow   int
-	active    bool
-	state     tickDiagState
-	slow      []TickDiagRecord
-	summary   TickDiagSummary
-	total     uint64
-	clients   atomic.Int64
+	mu         sync.Mutex
+	threshold  int64
+	maxSlow    int
+	active     bool
+	state      tickDiagState
+	slow       []TickDiagRecord
+	summary    TickDiagSummary
+	total      uint64
+	clients    atomic.Int64
+	wire       TickDiagWireSummary
+	seenEvents map[diagEventKey]uint32
 }
 
 func NewTickDiagnostics(maxSlow int, thresholdNs int64) *TickDiagnostics {
@@ -188,6 +284,14 @@ func NewTickDiagnostics(maxSlow int, thresholdNs int64) *TickDiagnostics {
 	if thresholdNs < 1 {
 		thresholdNs = 8_000_000 // 8 ms
 	}
+	wire := TickDiagWireSummary{
+		SendCallsByType:       map[string]uint64{},
+		SendBytesByType:       map[string]uint64{},
+		DrainedByKind:         map[string]uint64{},
+		EventFirstByKind:      map[string]uint64{},
+		EventRetransmitByKind: map[string]uint64{},
+		IncomingByType:        map[string]uint64{},
+	}
 	return &TickDiagnostics{
 		threshold: thresholdNs, maxSlow: maxSlow,
 		slow: make([]TickDiagRecord, 0, maxSlow),
@@ -195,6 +299,8 @@ func NewTickDiagnostics(maxSlow int, thresholdNs int64) *TickDiagnostics {
 			SlowThresholdNs: thresholdNs,
 			SlowThresholdMs: float64(thresholdNs) / 1e6,
 		},
+		wire:       wire,
+		seenEvents: make(map[diagEventKey]uint32),
 	}
 }
 
@@ -212,7 +318,7 @@ func (d *TickDiagnostics) BeginAdapterStep(tick uint32, start int64) {
 		d.finalizeLocked()
 	}
 	d.active = true
-	d.state = tickDiagState{rec: TickDiagRecord{Tick: tick}}
+	d.state = tickDiagState{rec: TickDiagRecord{Tick: tick}, eventRecipients: map[uint64]struct{}{}}
 	d.state.rec.AdapterStartMonoNs = start
 	d.state.rec.FirstObservedMonoNs = start
 	d.state.rec.LastObservedEndNs = start
@@ -333,6 +439,135 @@ func (d *TickDiagnostics) ObserveEntityRecords(start, end int64, rows int) {
 	d.touchLocked(start, end)
 }
 
+// ObserveDrainedEvents records the per-kind counts of events drained from
+// the World for this tick (and cumulatively). Payload bodies are sent once per
+// in-world session by TickFire; comparing drained kinds with first-send kinds
+// detects unexpected duplicate fanout.
+func (d *TickDiagnostics) ObserveDrainedEvents(events []protocol.Event) {
+	if len(events) == 0 {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, ev := range events {
+		name := diagEventKindName(ev.Kind)
+		if d.active {
+			if d.state.rec.DrainedEventKinds == nil {
+				d.state.rec.DrainedEventKinds = map[string]int{}
+			}
+			d.state.rec.DrainedEventKinds[name]++
+		}
+		d.wire.DrainedByKind[name]++
+	}
+}
+
+// ObserveWireSend records one transport.Send with its wire classification.
+// Event first-send vs retransmit is decided by whether (session, event seq)
+// was ever sent before: TickFire assigns a fresh sequence to every generated
+// event and retransmits reuse it (the UDP header sequence increments on every
+// send, so it cannot classify retransmits).
+func (d *TickDiagnostics) ObserveWireSend(start, end int64, msgType uint8, session uint64,
+	eventKind uint8, eventSeq uint32, bytes int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	dur := end - start
+	if dur < 0 {
+		dur = 0
+	}
+	typeName := diagMsgTypeName(msgType)
+	isEvent := msgType == protocol.MsgEvent && eventKind != 0
+	first := false
+	kindName := ""
+	key := diagEventKey{session: session, seq: eventSeq}
+	if isEvent {
+		kindName = diagEventKindName(eventKind)
+		if _, seen := d.seenEvents[key]; seen {
+			first = false
+		} else {
+			first = true
+			tick := uint32(0)
+			if d.active {
+				tick = d.state.rec.Tick
+			}
+			d.seenEvents[key] = tick
+		}
+	}
+	if d.active {
+		rec := &d.state.rec
+		rec.SendNs += dur
+		rec.SendCalls++
+		rec.SendBytes += bytes
+		if dur > rec.SendMaxNs {
+			rec.SendMaxNs = dur
+		}
+		if rec.SendCallsByType == nil {
+			rec.SendCallsByType = map[string]int{}
+			rec.SendBytesByType = map[string]int{}
+		}
+		rec.SendCallsByType[typeName]++
+		rec.SendBytesByType[typeName] += bytes
+		if isEvent {
+			if first {
+				rec.EventFirstSends++
+				rec.EventFirstBytes += bytes
+				if rec.EventFirstByKind == nil {
+					rec.EventFirstByKind = map[string]int{}
+				}
+				rec.EventFirstByKind[kindName]++
+			} else {
+				rec.EventRetransmitSends++
+				rec.EventRetransmitBytes += bytes
+				if rec.EventRetransmitByKind == nil {
+					rec.EventRetransmitByKind = map[string]int{}
+				}
+				rec.EventRetransmitByKind[kindName]++
+			}
+			if d.state.eventRecipients != nil {
+				d.state.eventRecipients[session] = struct{}{}
+			}
+		}
+		d.touchLocked(start, end)
+	}
+	// Cumulative wire totals (also cover sends outside an active tick).
+	d.wire.SendCallsByType[typeName]++
+	d.wire.SendBytesByType[typeName] += uint64(bytes)
+	if isEvent {
+		if first {
+			d.wire.EventFirstSends++
+			d.wire.EventFirstBytes += uint64(bytes)
+			d.wire.EventFirstByKind[kindName]++
+		} else {
+			d.wire.EventRetransmitSends++
+			d.wire.EventRetransmitBytes += uint64(bytes)
+			d.wire.EventRetransmitByKind[kindName]++
+		}
+	}
+}
+
+// ObserveIncoming records one client->zone datagram read from the transport
+// (ACK arrivals and incoming message types). Attribution to a tick is the
+// currently active tick; ACK processing/queueing/dropping inside TickFire is
+// not observable from the transport (reported as a classification gap).
+func (d *TickDiagnostics) ObserveIncoming(msgType uint8) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	name := diagMsgTypeName(msgType)
+	d.wire.IncomingByType[name]++
+	if msgType == protocol.MsgEventAck {
+		d.wire.AckArrivals++
+	}
+	if d.active {
+		rec := &d.state.rec
+		if rec.IncomingByType == nil {
+			rec.IncomingByType = map[string]int{}
+		}
+		rec.IncomingByType[name]++
+		if msgType == protocol.MsgEventAck {
+			rec.AckArrivals++
+		}
+	}
+}
+
 func (d *TickDiagnostics) ObserveSend(start, end int64, bytes int) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -383,9 +618,31 @@ func (d *TickDiagnostics) finalizeLocked() {
 	}
 	rec.SnapshotPrepNs = rec.OwnStateNs + rec.EntityRecordsNs
 	rec.Clients = int(d.clients.Load())
+	if d.state.eventRecipients != nil {
+		rec.EventRecipients = len(d.state.eventRecipients)
+	}
 	rec.Slow = rec.ActivitySpanNs >= d.threshold || rec.AdapterStepNs >= d.threshold ||
 		rec.WorldNs >= d.threshold || rec.SendMaxNs >= d.threshold
 	d.total++
+	// Cumulative maxima for all ticks (not only slow records).
+	if rec.SendCalls > d.wire.MaxSendCallsPerTick {
+		d.wire.MaxSendCallsPerTick = rec.SendCalls
+	}
+	if rec.SendBytes > d.wire.MaxSendBytesPerTick {
+		d.wire.MaxSendBytesPerTick = rec.SendBytes
+	}
+	if rec.EventRecipients > d.wire.MaxEventRecipients {
+		d.wire.MaxEventRecipients = rec.EventRecipients
+	}
+	if rec.EventFirstSends > d.wire.MaxEventFirstPerTick {
+		d.wire.MaxEventFirstPerTick = rec.EventFirstSends
+	}
+	if rec.EventRetransmitSends > d.wire.MaxEventRetransmitPerTick {
+		d.wire.MaxEventRetransmitPerTick = rec.EventRetransmitSends
+	}
+	if rec.Events > d.wire.MaxEventsDrainedPerTick {
+		d.wire.MaxEventsDrainedPerTick = rec.Events
+	}
 	d.summary.TotalTicks = d.total
 	if rec.ActivitySpanNs > d.summary.MaxActivitySpanNs {
 		d.summary.MaxActivitySpanNs = rec.ActivitySpanNs
@@ -447,8 +704,28 @@ func (d *TickDiagnostics) Snapshot(limit int) TickDiagSnapshot {
 		Summary:           d.summary,
 		PhaseOrder:        append([]string(nil), tickDiagPhaseOrder...),
 		Slow:              append([]TickDiagRecord(nil), slow...),
+		Wire:              d.copyWireLocked(),
 	}
 	return out
+}
+
+func copyStringUint64Map(in map[string]uint64) map[string]uint64 {
+	out := make(map[string]uint64, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func (d *TickDiagnostics) copyWireLocked() TickDiagWireSummary {
+	w := d.wire
+	w.SendCallsByType = copyStringUint64Map(d.wire.SendCallsByType)
+	w.SendBytesByType = copyStringUint64Map(d.wire.SendBytesByType)
+	w.DrainedByKind = copyStringUint64Map(d.wire.DrainedByKind)
+	w.EventFirstByKind = copyStringUint64Map(d.wire.EventFirstByKind)
+	w.EventRetransmitByKind = copyStringUint64Map(d.wire.EventRetransmitByKind)
+	w.IncomingByType = copyStringUint64Map(d.wire.IncomingByType)
+	return w
 }
 
 // SlowThresholdNs is the configured slow-tick threshold.

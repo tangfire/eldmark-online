@@ -43,25 +43,18 @@ func (g *diagGame) Step(tick uint32, inputs map[zone.EntityID]protocol.Input, re
 	g.inner.Step(tick, inputs, rewind)
 }
 
-func (g *diagGame) DrainEvents() []protocol.Event {
-	start := game.MonoNanos()
-	out := g.inner.DrainEvents()
-	g.diag.ObserveDrain(start, game.MonoNanos(), len(out))
-	return out
-}
+// DrainEvents/OwnState/EntityRecords are observed inside Adapter itself
+// (Adapter.diag is the same TickDiagnostics). Forwarding without a second
+// Observe* call avoids double-counting drain/snapshot time and event counts
+// that M7-03's wrapper accidentally duplicated.
+func (g *diagGame) DrainEvents() []protocol.Event { return g.inner.DrainEvents() }
 
 func (g *diagGame) OwnState(entity zone.EntityID, tick uint32) (protocol.OwnState, bool) {
-	start := game.MonoNanos()
-	out, ok := g.inner.OwnState(entity, tick)
-	g.diag.ObserveOwnState(tick, start, game.MonoNanos())
-	return out, ok
+	return g.inner.OwnState(entity, tick)
 }
 
 func (g *diagGame) EntityRecords(entity zone.EntityID) []protocol.EntityRecord {
-	start := game.MonoNanos()
-	out := g.inner.EntityRecords(entity)
-	g.diag.ObserveEntityRecords(start, game.MonoNanos(), len(out))
-	return out
+	return g.inner.EntityRecords(entity)
 }
 
 // JoinEvents preserves the optional zone.JoinEvents capability of Adapter.
@@ -74,12 +67,35 @@ type diagTransport struct {
 	diag  *game.TickDiagnostics
 }
 
-func (t *diagTransport) ReadDatagram() (transport.Datagram, error) { return t.inner.ReadDatagram() }
+func (t *diagTransport) ReadDatagram() (transport.Datagram, error) {
+	d, err := t.inner.ReadDatagram()
+	if err == nil && len(d.Data) > 0 {
+		if hdr, herr := protocol.DecodeHeader(d.Data); herr == nil {
+			t.diag.ObserveIncoming(hdr.Type)
+		} else {
+			t.diag.ObserveIncoming(0)
+		}
+	}
+	return d, err
+}
 
 func (t *diagTransport) Send(to transport.Addr, data []byte) error {
 	start := game.MonoNanos()
 	err := t.inner.Send(to, data)
-	t.diag.ObserveSend(start, game.MonoNanos(), len(data))
+	end := game.MonoNanos()
+	var msgType, evKind uint8
+	var session uint64
+	var evSeq uint32
+	if hdr, herr := protocol.DecodeHeader(data); herr == nil {
+		msgType = hdr.Type
+		session = hdr.SessionID
+		if hdr.Type == protocol.MsgEvent {
+			if _, ev, eerr := protocol.DecodeEvent(data); eerr == nil {
+				evKind, evSeq = ev.Kind, ev.Seq
+			}
+		}
+	}
+	t.diag.ObserveWireSend(start, end, msgType, session, evKind, evSeq, len(data))
 	return err
 }
 

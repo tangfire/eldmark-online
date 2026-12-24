@@ -109,7 +109,17 @@ func main() {
 		loadNpcRespawn = flag.Duration("load-npc-respawn", 4*time.Second,
 			"M7-03 sustained NPC load fixture: respawn clock of each load NPC")
 		loadNpcRadius = flag.Float64("load-npc-radius", 3.5,
-			"M7-03 sustained NPC load fixture: spawn ring radius around VadoDummyPos")
+			"M7-03 sustained NPC load fixture: spawn ring radius around the fixture centre")
+		loadNpcCenterX = flag.Float64("load-npc-center-x", 0,
+			"M7-03 sustained NPC load fixture: ring centre X (default north yard 0)")
+		loadNpcCenterZ = flag.Float64("load-npc-center-z", -11,
+			"M7-03 sustained NPC load fixture: ring centre Z (default north yard -11)")
+		navDiagSlow = flag.Duration("nav-diag-slow", 0,
+			"M7-04 navigation slow-search trace threshold (0 = off; e.g. 1ms)")
+		navDiagMax = flag.Int("nav-diag-max", 128,
+			"M7-04 bounded slow navigation-search ring size")
+		navFailRing = flag.Int("nav-fail-ring", 64,
+			"M7-04 bounded /debug/nav-failures ring size (default 64; acceptance may raise)")
 	)
 	flag.Parse()
 
@@ -145,6 +155,13 @@ func main() {
 		os.Exit(1)
 	}
 	world := game.NewWorld(arena)
+	if *navFailRing > 0 {
+		world.SetNavFailureRingSize(*navFailRing)
+	}
+	if *navDiagSlow > 0 {
+		world.SetNavDiagnostics(int64(navDiagSlow.Nanoseconds()), *navDiagMax)
+		log.Info("navigation slow-search diagnostics enabled", "threshold", navDiagSlow.String(), "max_slow", *navDiagMax)
+	}
 	// Boot-unique instance identity (M6-2C-NIGHT-02 N): kill event ids
 	// embed it, so a restarted process can never collide with its own
 	// past kills (zone id + process-start milliseconds).
@@ -176,7 +193,7 @@ func main() {
 		// Center in the north yard (not VadoDummyPos at z=-6): the central 8x8 m
 		// room is a disconnected 60-cell nav component, so a ring around the
 		// dummy put two guards outside the main walkable graph.
-		center := game.Vec3{X: 0, Y: 10.2, Z: -11}
+		center := game.Vec3{X: *loadNpcCenterX, Y: 10.2, Z: *loadNpcCenterZ}
 		radius := *loadNpcRadius
 		if radius <= 0 {
 			radius = 3.5
@@ -198,7 +215,8 @@ func main() {
 			world.SpawnNpc("Hollow Guard", def, pos, angle+math.Pi, 0)
 		}
 		log.Info("acceptance NPC load fixture enabled", "count", *loadNpcs, "hp", def.MaxHealth,
-			"respawn", loadNpcRespawn.String(), "radius", radius)
+			"respawn", loadNpcRespawn.String(), "radius", radius,
+			"center_x", center.X, "center_z", center.Z)
 	}
 	var fortressPersistence *game.FortressPersistence
 	if *fortress {
@@ -579,6 +597,7 @@ func main() {
 			fmt.Fprintf(w, "tickfire_zone_bad_datagrams %d\n", rep.BadDatagrams)
 			fmt.Fprintf(w, "tickfire_zone_unknown_session %d\n", rep.UnknownSession)
 			fmt.Fprintf(w, "tickfire_zone_control_drops %d\n", rep.ControlDrops)
+			fmt.Fprintf(w, "tickfire_zone_control_drops_critical %d\n", rep.ControlDropsCritical)
 			fmt.Fprintf(w, "tickfire_zone_send_errors %d\n", rep.SendErrors)
 			fmt.Fprintf(w, "tickfire_zone_kick_timeout %d\n", rep.KickTimeout)
 			fmt.Fprintf(w, "tickfire_zone_kick_loading %d\n", rep.KickLoading)
@@ -641,6 +660,7 @@ func main() {
 			fmt.Fprintf(w, "game_nav_search_us_total %d\n", adapter.World().NavSearchNanos()/1000)
 			fmt.Fprintf(w, "game_nav_search_us_max %d\n", adapter.World().NavSearchMaxNanos()/1000)
 			fmt.Fprintf(w, "game_nav_search_zero_samples %d\n", adapter.World().NavSearchZeroSamples())
+			fmt.Fprintf(w, "game_nav_slow_searches %d\n", adapter.World().NavSlowSearches())
 			tiles, cells, edges := arena.Geometry.NavStats()
 			fmt.Fprintf(w, "game_nav_tiles_built %d\n", tiles)
 			fmt.Fprintf(w, "game_nav_cells_built %d\n", cells)
@@ -690,6 +710,25 @@ func main() {
 				fmt.Fprintf(w, "game_fortress_persist_peak_pending %d\n", fs.PeakPending)
 				fmt.Fprintf(w, "game_fortress_persist_peak_in_flight %d\n", fs.PeakInFlight)
 			}
+		})
+		// M7-04: bounded slow navigation-search trace with NPC/target/cache
+		// context for same-tick correlation with /debug/tick-diag.
+		mux.HandleFunc("/debug/nav-slow", func(w http.ResponseWriter, r *http.Request) {
+			thresholdNs, records := adapter.World().NavSlowLog()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(struct {
+				ThresholdNs  int64                      `json:"threshold_ns"`
+				ThresholdMs  float64                    `json:"threshold_ms"`
+				Count        int                        `json:"count"`
+				Searches     uint64                     `json:"searches"`
+				Failures     uint64                     `json:"failures"`
+				SlowSearches uint64                     `json:"slow_searches"`
+				MaxUs        uint64                     `json:"max_us"`
+				Records      []game.NavSlowSearchRecord `json:"records"`
+			}{ThresholdNs: thresholdNs, ThresholdMs: float64(thresholdNs) / 1e6,
+				Count: len(records), Searches: adapter.World().NavSearches(),
+				Failures: adapter.World().NavFailures(), SlowSearches: adapter.World().NavSlowSearches(),
+				MaxUs: adapter.World().NavSearchMaxNanos() / 1000, Records: records})
 		})
 		// M7-03 §C: bounded navigation failure classification + replay records.
 		mux.HandleFunc("/debug/nav-failures", func(w http.ResponseWriter, r *http.Request) {

@@ -150,6 +150,33 @@ def main():
         "sample_failures_all": nav_records_all[:5],
     }
 
+    # M7-04 bounded slow navigation-search trace (with NPC/target/cache
+    # context), correlated by tick with the tick diagnostics slow ring below.
+    nav_slow_raw = load_json(os.path.join(sc, "nav-slow.json")) or {}
+    slow_nav_all = nav_slow_raw.get("records") or []
+    if w_first and w_last:
+        slow_nav = [r for r in slow_nav_all if w_first - 2 <= int(r.get("tick", 0)) <= w_last + 2]
+    else:
+        slow_nav = slow_nav_all
+    slow_nav_reasons = Counter(str(r.get("reason", "unknown")) for r in slow_nav)
+    by_npc = {}
+    for r in slow_nav:
+        key = f"{r.get('npc_net_id', 0)}:{r.get('npc_name', '')}"
+        e = by_npc.setdefault(key, {"count": 0, "max_us": 0, "reasons": Counter()})
+        e["count"] += 1
+        e["max_us"] = max(e["max_us"], int(r.get("elapsed_us", 0)))
+        e["reasons"][str(r.get("reason", "unknown"))] += 1
+    nav_slow_analysis = {
+        "threshold_ms": nav_slow_raw.get("threshold_ms"),
+        "count_total": nav_slow_raw.get("count", len(slow_nav_all)),
+        "count_in_window": len(slow_nav),
+        "slow_searches_process": nav_slow_raw.get("slow_searches"),
+        "max_us_process": nav_slow_raw.get("max_us"),
+        "reasons_in_window": dict(slow_nav_reasons),
+        "by_npc": {k: {"count": v["count"], "max_us": v["max_us"], "reasons": dict(v["reasons"])} for k, v in by_npc.items()},
+        "records_in_window": sorted(slow_nav, key=lambda r: int(r.get("elapsed_ns", 0)), reverse=True)[:16],
+    }
+
     # Bounded slow-tick diagnostics (only present in -tick-diag runs).
     diag = load_json(os.path.join(sc, "zone-tick-diag.json"))
     diag_analysis = None
@@ -160,8 +187,35 @@ def main():
         slow = diag.get("slow") or []
         in_window = [r for r in slow if first_tick <= int(r.get("tick", 0)) <= last_tick] if first_tick and last_tick else slow
         in_window.sort(key=lambda r: int(r.get("activity_span_ns", 0)), reverse=True)
+        wire = dict(diag.get("wire") or {})
+        wire["window_delta"] = False
+        diag_start_path = bot.get("diag_start_file") or os.path.join(sc, "zone-tick-diag-start.json")
+        diag_start = load_json(diag_start_path)
+        if diag_start and diag_start.get("wire"):
+            sw, ew = diag_start["wire"], diag.get("wire") or {}
+            scalar_keys = [
+                "event_first_sends", "event_retransmit_sends", "event_first_bytes", "event_retransmit_bytes",
+                "ack_arrivals",
+            ]
+            map_keys = [
+                "send_calls_by_type", "send_bytes_by_type", "drained_by_kind",
+                "event_first_by_kind", "event_retransmit_by_kind", "incoming_by_type",
+            ]
+            delta = {}
+            for k in scalar_keys:
+                delta[k] = int(ew.get(k, 0)) - int(sw.get(k, 0))
+            for k in map_keys:
+                em, sm = ew.get(k) or {}, sw.get(k) or {}
+                keys = set(em) | set(sm)
+                delta[k] = {key: int(em.get(key, 0)) - int(sm.get(key, 0)) for key in sorted(keys)}
+            delta["window_delta"] = True
+            for k in ("max_send_calls_per_tick", "max_send_bytes_per_tick", "max_event_recipients",
+                      "max_event_first_per_tick", "max_event_retransmit_per_tick", "max_events_drained_per_tick"):
+                delta[k] = ew.get(k, 0)
+            wire = delta
         diag_analysis = {
             "summary": diag.get("summary") or {},
+            "wire": wire,
             "slow_records_total": len(slow),
             "slow_records_in_window": len(in_window),
             "window_first_tick": first_tick,
@@ -169,6 +223,30 @@ def main():
             "slow_records_top": in_window[:8],
             "phase_order": diag.get("phase_order") or [],
         }
+        diag_by_tick = {int(r.get("tick", 0)): r for r in slow}
+        correlated = []
+        for r in nav_slow_analysis["records_in_window"]:
+            tick = int(r.get("tick", 0))
+            drec = diag_by_tick.get(tick)
+            item = dict(r)
+            item["tick_diag_slow"] = drec is not None
+            if drec is not None:
+                item["tick_diag"] = {
+                    "activity_span_ns": drec.get("activity_span_ns"),
+                    "adapter_step_ns": drec.get("adapter_step_ns"),
+                    "world_ns": drec.get("world_ns"),
+                    "world_phases_ns": drec.get("world_phases_ns"),
+                    "max_unobserved_gap_ns": drec.get("max_unobserved_gap_ns"),
+                    "gc_cycles": drec.get("gc_cycles"),
+                    "gc_pause_total_ns": drec.get("gc_pause_total_ns"),
+                    "goroutines": drec.get("goroutines"),
+                    "clients": drec.get("clients"),
+                    "entities": drec.get("entities"),
+                    "npcs": drec.get("npcs"),
+                }
+            correlated.append(item)
+        nav_slow_analysis["records_in_window"] = correlated
+        nav_slow_analysis["tick_diag_matched_in_window"] = sum(1 for r in correlated if r.get("tick_diag_slow"))
 
     # M7-04 per-tick NPC distribution (cumulative counters/gauges from
     # World.publishLiveStats, delta over the measured window). Old reports
@@ -207,6 +285,7 @@ def main():
     out = {
         "label": args.label,
         "clients": args.clients,
+        "fire_mode": bot.get("fire_mode") or "random",
         "window_s": win,
         "warmup_s": bot.get("warmup_s"),
         "npc_config": args.npc_config or None,
@@ -235,6 +314,7 @@ def main():
             "inputs_rejected": d("tickfire_zone_inputs_rejected"),
             "input_mailbox_overwrites": d("tickfire_zone_input_mailbox_overwrites"),
             "control_drops": d("tickfire_zone_control_drops"),
+            "control_drops_critical": d("tickfire_zone_control_drops_critical"),
             "bad_datagrams": d("tickfire_zone_bad_datagrams"),
             "unknown_session": d("tickfire_zone_unknown_session"),
             "send_errors": d("tickfire_zone_send_errors"),
@@ -268,6 +348,7 @@ def main():
             "nav_replans": d("game_nav_replans"),
             "nav_stalls": d("game_nav_stalls"),
             "nav_teleports": d("game_nav_teleports"),
+            "nav_slow_searches": d("game_nav_slow_searches"),
             "nav_fail_start_snap": d("game_nav_fail_start_snap"),
             "nav_fail_goal_snap": d("game_nav_fail_goal_snap"),
             "nav_fail_budget": d("game_nav_fail_budget"),
@@ -313,6 +394,7 @@ def main():
         "world_series": npc_series,
         "npc_ticks": npc_ticks,
         "nav_analysis": nav_analysis,
+        "nav_slow_analysis": nav_slow_analysis,
         "tick_diag": diag_analysis,
     }
 
@@ -337,6 +419,11 @@ def main():
     chk("inputs_rejected_zero", out["zone_window"]["inputs_rejected"] == 0, str(out["zone_window"]["inputs_rejected"]))
     chk("events_dropped_zero", out["zone_window"]["events_dropped"] == 0, str(out["zone_window"]["events_dropped"]))
     chk("control_drops_zero", out["zone_window"]["control_drops"] == 0, str(out["zone_window"]["control_drops"]))
+    chk("control_drops_critical_zero", out["zone_window"]["control_drops_critical"] == 0,
+        str(out["zone_window"]["control_drops_critical"]))
+    if bw.get("events_received") is not None and bw.get("acks_sent") is not None:
+        chk("loadbot_acks_every_event", bw.get("acks_sent") == bw.get("events_received"),
+            f"acks={bw.get('acks_sent')} received={bw.get('events_received')} duplicate_events={bw.get('events_duplicate')}")
     chk("combat_participated", out["zone_window"]["attacks_started"] > 0 and out["zone_window"]["hits_resolved"] > 0,
         f"attacks={out['zone_window']['attacks_started']} hits={out['zone_window']['hits_resolved']}")
     chk("projectiles_participated", out["zone_window"]["projectiles_fired"] > 0 and out["zone_window"]["projectiles_impact"] > 0,
@@ -380,10 +467,12 @@ def main():
     with open(os.path.join(sc, "summary.json"), "w", encoding="utf-8") as fh:
         json.dump(out, fh, indent=2, sort_keys=True)
     zw = out["zone_window"]
-    print(f"[{args.label}] verdict={out['verdict']} clients={args.clients} window={win:.1f}s"
+    print(f"[{args.label}] verdict={out['verdict']} clients={args.clients} window={win:.1f}s fire_mode={out['fire_mode']}"
           + (f" config=({args.npc_config})" if args.npc_config else ""))
     print(f"  snapshots: bot {bw.get('snapshot_hz_per_client', 0):.2f} Hz/client, zone sent={zw['snapshots_sent']}, "
-          f"events sent={zw['events_sent']} acked={zw['events_acked']} dropped={zw['events_dropped']}")
+          f"events sent={zw['events_sent']} acked={zw['events_acked']} dropped={zw['events_dropped']} "
+          f"control_drops={zw['control_drops']} critical={zw['control_drops_critical']} "
+          f"bot_events={bw.get('events_received')} bot_acks={bw.get('acks_sent')} bot_dup={bw.get('events_duplicate')}")
     print(f"  tick window: ticks={zw['ticks']} game_tick(samples={zw['game_tick_samples']} zero={zw['game_tick_zero_samples']}) "
           f"p50={zw['game_tick_p50_us']:.1f} p95={zw['game_tick_p95_us']:.1f} p99={zw['game_tick_p99_us']:.1f} max={zw['game_tick_max_us']:.1f} us; "
           f"tickfire p50={zw['tickfire_p50_us']} p95={zw['tickfire_p95_us']} p99={zw['tickfire_p99_us']} max={zw['tickfire_max_us']} us zero={zw['tickfire_zero_samples']} over_budget={zw['over_budget']}")
@@ -425,6 +514,25 @@ def main():
           f"fail[start={zw['nav_fail_start_snap']} goal={zw['nav_fail_goal_snap']} budget={zw['nav_fail_budget']} "
           f"unreachable={zw['nav_fail_unreachable']} path_too_long={zw['nav_fail_path_too_long']}] "
           f"target_lost={zw['npc_target_lost']} recorded_in_window={len(nav_records)} reasons={dict(nav_reason_counts)}")
+    if nav_slow_analysis["count_total"] or nav_slow_analysis["count_in_window"]:
+        nsa = nav_slow_analysis
+        print(f"  nav slow: threshold_ms={nsa['threshold_ms']} total={nsa['count_total']} in_window={nsa['count_in_window']} "
+              f"max_us={nsa['max_us_process']} reasons={nsa['reasons_in_window']} by_npc={nsa['by_npc']} "
+              f"tick_diag_matched={nsa.get('tick_diag_matched_in_window', 0)}")
+        for r in nsa["records_in_window"][:5]:
+            td = r.get("tick_diag") or {}
+            tp = td.get("world_phases_ns") or {}
+            top_phases = sorted(((k, v) for k, v in tp.items() if v), key=lambda x: x[1], reverse=True)[:3]
+            print(f"    slow search tick={r.get('tick')} elapsed={r.get('elapsed_us')}us npc=#{r.get('npc_net_id')}:{r.get('npc_name')} "
+                  f"npc_state={r.get('npc_state')} target=#{r.get('target_net_id')}:{r.get('target_name')} "
+                  f"target_state={r.get('target_state')} dead={r.get('target_dead')} grounded={r.get('target_grounded')} y={r.get('target_y')} "
+                  f"from={r.get('from')} to={r.get('to')} reached={r.get('reached')} reason={r.get('reason')} "
+                  f"expansions={r.get('expansions')} raw_path={r.get('raw_path_len')} path={r.get('path_len')} "
+                  f"cache[tiles_before={r.get('tiles_before')} cached={r.get('tiles_cached')} builds={r.get('tile_builds')} "
+                  f"evict={r.get('tile_evictions')} cells={r.get('cell_builds')} edges={r.get('edge_checks')}] "
+                  f"gate[owner={r.get('gate_owner')} broken={r.get('gate_broken')} blocked={r.get('gate_blocked')}] "
+                  f"tick_diag={r.get('tick_diag_slow')} activity={td.get('activity_span_ns')} world={td.get('world_ns')} "
+                  f"gap={td.get('max_unobserved_gap_ns')} gc={td.get('gc_cycles')} top_phases={top_phases}")
     if diag_analysis:
         ds = diag_analysis["summary"]
         print(f"  tick diag: threshold={ds.get('slow_threshold_ms')}ms total_ticks={ds.get('total_ticks')} slow={ds.get('slow_count')} "
@@ -432,6 +540,16 @@ def main():
               f"max_activity={ds.get('max_activity_span_ns')}ns max_adapter_step={ds.get('max_adapter_step_ns')}ns "
               f"max_world={ds.get('max_world_ns')}ns max_send={ds.get('max_send_ns')}ns max_snapshot={ds.get('max_snapshot_prep_ns')}ns "
               f"max_gap={ds.get('max_unobserved_gap_ns')}ns")
+        wr = diag_analysis.get("wire") or {}
+        if wr:
+            print(f"  wire: window_delta={wr.get('window_delta')} first_sends={wr.get('event_first_sends')} "
+                  f"retransmit_sends={wr.get('event_retransmit_sends')} first_bytes={wr.get('event_first_bytes')} "
+                  f"retransmit_bytes={wr.get('event_retransmit_bytes')} acks_in={wr.get('ack_arrivals')} "
+                  f"send_calls_by_type={wr.get('send_calls_by_type')} send_bytes_by_type={wr.get('send_bytes_by_type')} "
+                  f"first_by_kind={wr.get('event_first_by_kind')} retransmit_by_kind={wr.get('event_retransmit_by_kind')} "
+                  f"drained_by_kind={wr.get('drained_by_kind')} incoming_by_type={wr.get('incoming_by_type')} "
+                  f"max_recipients={wr.get('max_event_recipients')} max_send_calls_tick={wr.get('max_send_calls_per_tick')} "
+                  f"max_first_tick={wr.get('max_event_first_per_tick')} max_retransmit_tick={wr.get('max_event_retransmit_per_tick')}")
         for r in diag_analysis["slow_records_top"][:5]:
             ph = r.get("world_phases_ns") or {}
             top_phases = sorted(((k, v) for k, v in ph.items() if v), key=lambda x: x[1], reverse=True)[:3]
@@ -439,7 +557,9 @@ def main():
                   f"world={r.get('world_ns')}ns send={r.get('send_ns')}ns(max {r.get('send_max_ns')} calls {r.get('send_calls')}) "
                   f"snapshot={r.get('snapshot_prep_ns')}ns gap={r.get('max_unobserved_gap_ns')}ns "
                   f"clients={r.get('clients')} entities={r.get('entities')} npcs={r.get('npcs')} "
-                  f"gc={r.get('gc_cycles')} goroutines={r.get('goroutines')} top_phases={top_phases}")
+                  f"gc={r.get('gc_cycles')} goroutines={r.get('goroutines')} "
+                  f"event_first={r.get('event_first_sends')} event_retx={r.get('event_retransmit_sends')} "
+                  f"event_recipients={r.get('event_recipients')} ack_in={r.get('ack_arrivals')} top_phases={top_phases}")
     if failed:
         for c in failed:
             print(f"  FAIL {c['check']}: {c['detail']}")

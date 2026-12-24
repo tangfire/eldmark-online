@@ -611,7 +611,7 @@ func (b *NpcBrain) steer(goal, pos Vec3, tick uint32, self *Entity, w *World) Ve
 			// escalate (M6-3B.2).
 			b.navStallCount = 0
 		}
-		path := w.NavPath(pos, goal, realm)
+		path := w.navPathFromNPC(self, pos, goal, realm)
 		b.path = path
 		b.pathTick = tick
 		b.pathGoal = goal

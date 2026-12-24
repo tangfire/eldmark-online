@@ -1,6 +1,10 @@
 package game
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/tangfire/tickfire/protocol"
+)
 
 func TestTickDiagnosticsSlowRingGapAndBoundedness(t *testing.T) {
 	d := NewTickDiagnostics(2, 1000) // 1 µs threshold for the unit test
@@ -56,5 +60,54 @@ func TestTickDiagnosticsSlowRingGapAndBoundedness(t *testing.T) {
 	lim := d.Snapshot(1)
 	if len(lim.Slow) != 1 || lim.Slow[0].Tick != 52 {
 		t.Fatalf("limit snapshot: %+v", lim.Slow)
+	}
+}
+
+func TestTickDiagnosticsWireFirstRetransmitAndIncoming(t *testing.T) {
+	d := NewTickDiagnostics(4, 400) // 400 ns threshold for the unit test
+	const base = int64(5_000_000)
+	d.BeginAdapterStep(10, base)
+	d.BeginWorld(10, 4, 0, 0, 0, 0)
+	d.EndWorld(10, 20, 6, 2, 0, 0, 0, 0, 0)
+	d.ObserveDrainedEvents([]protocol.Event{
+		{Kind: protocol.EventSpawn, Target: 100},
+		{Kind: protocol.EventHit, Attacker: 1, Target: 2},
+	})
+	d.ObserveWireSend(base+100, base+200, protocol.MsgEvent, 7, protocol.EventSpawn, 1, 60)
+	d.ObserveWireSend(base+200, base+300, protocol.MsgSnapshot, 7, 0, 0, 100)
+	d.ObserveWireSend(base+300, base+400, protocol.MsgEvent, 7, protocol.EventHit, 2, 50)
+	// Same (session,event seq) sent again => retransmit, not a new event.
+	d.ObserveWireSend(base+400, base+500, protocol.MsgEvent, 7, protocol.EventHit, 2, 50)
+	d.ObserveIncoming(protocol.MsgEventAck)
+	d.ObserveIncoming(protocol.MsgInputBatch)
+	d.EndAdapterStep(10, base, base+600)
+	// Tick 11 finalizes tick 10.
+	d.BeginAdapterStep(11, base+1000)
+	d.ObserveIncoming(protocol.MsgEventAck)
+	snap := d.Snapshot(0)
+	if len(snap.Slow) != 1 || snap.Slow[0].Tick != 10 {
+		t.Fatalf("slow records = %+v", snap.Slow)
+	}
+	r := snap.Slow[0]
+	if r.SendCalls != 4 || r.SendBytes != 260 || r.SendCallsByType["event"] != 3 ||
+		r.SendCallsByType["snapshot"] != 1 || r.SendBytesByType["event"] != 160 ||
+		r.EventFirstSends != 2 || r.EventRetransmitSends != 1 ||
+		r.EventFirstBytes != 110 || r.EventRetransmitBytes != 50 ||
+		r.EventFirstByKind["spawn"] != 1 || r.EventFirstByKind["hit"] != 1 ||
+		r.EventRetransmitByKind["hit"] != 1 || r.EventRecipients != 1 ||
+		r.AckArrivals != 1 || r.IncomingByType["event_ack"] != 1 ||
+		r.IncomingByType["input_batch"] != 1 || r.DrainedEventKinds["spawn"] != 1 ||
+		r.DrainedEventKinds["hit"] != 1 {
+		t.Fatalf("wire tick record mismatch: %+v", r)
+	}
+	w := snap.Wire
+	if w.EventFirstSends != 2 || w.EventRetransmitSends != 1 || w.AckArrivals != 2 ||
+		w.EventFirstByKind["spawn"] != 1 || w.EventFirstByKind["hit"] != 1 ||
+		w.EventRetransmitByKind["hit"] != 1 || w.DrainedByKind["spawn"] != 1 ||
+		w.DrainedByKind["hit"] != 1 || w.MaxSendCallsPerTick != 4 ||
+		w.MaxSendBytesPerTick != 260 || w.MaxEventRecipients != 1 ||
+		w.MaxEventFirstPerTick != 2 || w.MaxEventRetransmitPerTick != 1 ||
+		w.IncomingByType["event_ack"] != 2 || w.SendCallsByType["event"] != 3 {
+		t.Fatalf("wire summary mismatch: %+v", w)
 	}
 }

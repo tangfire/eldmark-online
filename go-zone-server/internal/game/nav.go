@@ -424,9 +424,10 @@ type navGrid struct {
 	tiles map[[2]int]*navTile
 	order [][2]int
 	// counters (tests/telemetry)
-	tileBuilds uint64
-	cellBuilds uint64
-	edgeChecks uint64
+	tileBuilds    uint64
+	tileEvictions uint64
+	cellBuilds    uint64
+	edgeChecks    uint64
 }
 
 var navDirs = [8][2]int{{1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}, {0, -1}, {1, -1}}
@@ -476,6 +477,7 @@ func (n *navGrid) tile(tx, tz int) *navTile {
 		old := n.order[0]
 		n.order = n.order[1:]
 		delete(n.tiles, old)
+		n.tileEvictions++
 	}
 	return t
 }
@@ -937,6 +939,16 @@ func (g *Geometry) nav() *navGrid {
 // nil when there is no geometry or no standable node near the endpoints.
 // Counters: searches, failures (goal node not reached), search time.
 func (w *World) NavPath(from, to Vec3, realm int) []Vec3 {
+	return w.navPathWithContext(nil, from, to, realm)
+}
+
+// navPathFromNPC is the NPC steering entry: it records the requesting body,
+// target state and per-search cache work in the bounded M7-04 nav slow trace.
+func (w *World) navPathFromNPC(self *Entity, from, to Vec3, realm int) []Vec3 {
+	return w.navPathWithContext(self, from, to, realm)
+}
+
+func (w *World) navPathWithContext(self *Entity, from, to Vec3, realm int) []Vec3 {
 	g := w.Arena.Geometry
 	if g == nil {
 		return nil
@@ -944,12 +956,23 @@ func (w *World) NavPath(from, to Vec3, realm int) []Vec3 {
 	ng := g.nav()
 	gate := w.gateBlocker()
 	ng.mu.Lock()
+	tilesBefore := len(ng.tiles)
+	buildsBefore := ng.tileBuilds
+	evictBefore := ng.tileEvictions
+	cellsBefore := ng.cellBuilds
+	edgesBefore := ng.edgeChecks
 	start := monotonicNanos()
-	path, reached, reason, expansions := ng.findPath(from, to, realm, gate)
+	rawPath, reached, reason, expansions := ng.findPath(from, to, realm, gate)
+	path := rawPath
 	if len(path) > 0 {
 		path = ng.smooth(path, realm, gate)
 	}
 	elapsed := monotonicNanos() - start
+	tilesCached := len(ng.tiles)
+	tileBuilds := ng.tileBuilds - buildsBefore
+	tileEvictions := ng.tileEvictions - evictBefore
+	cellBuilds := ng.cellBuilds - cellsBefore
+	edgeChecks := ng.edgeChecks - edgesBefore
 	ng.mu.Unlock()
 	if elapsed < 0 {
 		elapsed = 0
@@ -965,6 +988,46 @@ func (w *World) NavPath(from, to Vec3, realm int) []Vec3 {
 			break
 		}
 	}
+	var rec NavSlowSearchRecord
+	slowTrace := w.navSlowThresholdNs > 0 && elapsed >= w.navSlowThresholdNs
+	if slowTrace {
+		rec = NavSlowSearchRecord{
+			Tick: w.Tick, From: from, To: to, Realm: realm,
+			Reached: reached, Reason: reason.String(),
+			Expansions: expansions, RawPathLen: len(rawPath), PathLen: len(path),
+			ElapsedNs: elapsed, TilesCached: tilesCached,
+			TilesBefore: tilesBefore, TileBuilds: tileBuilds, TileEvictions: tileEvictions,
+			CellBuilds: cellBuilds, EdgeChecks: edgeChecks,
+			GateBlocked: gateBlocksRealm(realm, gate),
+			GateOwner: func() int {
+				if gate != nil {
+					return gate.Owner
+				}
+				return 0
+			}(),
+			GateBroken: gate != nil && gate.Broken,
+		}
+		if self != nil {
+			rec.NPCNetID, rec.NPCName = self.NetID, self.Name
+			if self.Npc != nil {
+				rec.NPCState = uint8(self.Npc.State)
+				if tid := self.Npc.targetID; tid != 0 {
+					rec.TargetNetID = tid
+					if te := w.Entity(tid); te != nil {
+						rec.TargetName = te.Name
+						rec.TargetDead = te.Dead
+						rec.TargetGrounded = te.Char.Grounded
+						rec.TargetY = te.Char.Pos.Y
+						if te.Npc != nil {
+							rec.TargetState = uint8(te.Npc.State)
+						}
+					}
+				}
+			}
+		}
+		w.navSlowSearches.Add(1)
+		w.recordNavSlow(rec)
+	}
 	if !reached {
 		w.navFailures.Add(1)
 		switch reason {
@@ -979,11 +1042,18 @@ func (w *World) NavPath(from, to Vec3, realm int) []Vec3 {
 		case NavFailPathTooLong:
 			w.navFailPathLen.Add(1)
 		}
-		w.recordNavFailure(NavFailureRecord{
+		fr := NavFailureRecord{
 			Tick: w.Tick, From: from, To: to, Realm: realm,
 			Reason: reason.String(), Expansions: expansions,
 			GateBlocked: gateBlocksRealm(realm, gate),
-		})
+		}
+		if self != nil {
+			fr.NPCNetID, fr.NPCName = self.NetID, self.Name
+			if self.Npc != nil {
+				fr.TargetID = self.Npc.targetID
+			}
+		}
+		w.recordNavFailure(fr)
 	}
 	return path
 }
