@@ -301,6 +301,8 @@ type World struct {
 	projExpired       atomic.Uint64
 	projPeak          atomic.Uint64
 	statusApplied     atomic.Uint64
+	statusRemoved     atomic.Uint64
+	statusPulses      atomic.Uint64
 
 	// Reinforcements (M6-3C §E): living and dead adds called by a boss,
 	// keyed by the fortress they belong to ("" for a standalone boss) and a
@@ -375,6 +377,8 @@ func (w *World) ProjectilesImpact() uint64   { return w.projImpact.Load() }
 func (w *World) ProjectilesExpired() uint64  { return w.projExpired.Load() }
 func (w *World) ProjectilesPeak() uint64     { return w.projPeak.Load() }
 func (w *World) StatusesApplied() uint64     { return w.statusApplied.Load() }
+func (w *World) StatusesRemoved() uint64     { return w.statusRemoved.Load() }
+func (w *World) StatusPulses() uint64        { return w.statusPulses.Load() }
 
 func (w *World) publishLiveStats() {
 	var registered, alive, corpses, engaged, effects uint64
@@ -422,6 +426,8 @@ func (w *World) publishLiveStats() {
 	w.projExpired.Store(uint64(w.projectileCounters.Expired))
 	w.projPeak.Store(uint64(w.projectileCounters.Peak))
 	w.statusApplied.Store(uint64(w.statusCounters.Applied))
+	w.statusRemoved.Store(uint64(w.statusCounters.Removed))
+	w.statusPulses.Store(uint64(w.statusCounters.Pulses))
 }
 
 // PatrolStuck counts bounded-recovery events: a patrolling NPC that could

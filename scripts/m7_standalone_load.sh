@@ -29,6 +29,12 @@ LOAD_FIRE_MODE="${M7_LOAD_FIRE_MODE:-random}"
 LOAD_NAV_DIAG_SLOW="${M7_LOAD_NAV_DIAG_SLOW:-0s}"
 LOAD_NAV_DIAG_MAX="${M7_LOAD_NAV_DIAG_MAX:-128}"
 LOAD_NAV_FAIL_RING="${M7_LOAD_NAV_FAIL_RING:-64}"
+# M7-05 protocol experiment switches (default 0 keeps exact v3 behavior).
+ZONE_EVENT_BATCH="${M7_ZONE_EVENT_BATCH:-0}"
+ZONE_EVENT_ACK_BATCH="${M7_ZONE_EVENT_ACK_BATCH:-0}"
+ZONE_SEND_STATS="${M7_ZONE_SEND_STATS:-0}"
+LOAD_EVENT_BATCH="${M7_LOAD_EVENT_BATCH:-0}"
+LOAD_ACK_BATCH="${M7_LOAD_ACK_BATCH:-0}"
 SCEN="$OUT/$LABEL"
 BIN="$OUT/_bin"
 mkdir -p "$SCEN" "$BIN"
@@ -88,6 +94,15 @@ fi
 if [ "$LOAD_DIAG" = "1" ]; then
   ZONE_ARGS+=( -tick-diag -tick-diag-slow "$LOAD_DIAG_SLOW" -tick-diag-max-slow "$LOAD_DIAG_MAX" )
 fi
+if [ "$ZONE_SEND_STATS" = "1" ]; then
+  ZONE_ARGS+=( -send-stats )
+fi
+if [ "$ZONE_EVENT_BATCH" = "1" ]; then
+  ZONE_ARGS+=( -event-batch )
+fi
+if [ "$ZONE_EVENT_ACK_BATCH" = "1" ]; then
+  ZONE_ARGS+=( -event-ack-batch )
+fi
 "$BIN/go-zone$EXE" "${ZONE_ARGS[@]}" > "$SCEN/zone.log" 2>&1 &
 ZPID=$!
 cleanup() {
@@ -118,6 +133,12 @@ BOT_ARGS=(
 )
 if [ "$LOAD_DIAG" = "1" ]; then
   BOT_ARGS+=( -diag-url "http://127.0.0.1:$MPORT/debug/tick-diag" -diag-out "$SCEN/zone-tick-diag.json" )
+fi
+if [ "$LOAD_EVENT_BATCH" = "1" ]; then
+  BOT_ARGS+=( -event-batch )
+fi
+if [ "$LOAD_ACK_BATCH" = "1" ]; then
+  BOT_ARGS+=( -ack-batch )
 fi
 set +e
 "$BIN/m7-loadbot$EXE" "${BOT_ARGS[@]}" > "$SCEN/bot.log" 2>&1

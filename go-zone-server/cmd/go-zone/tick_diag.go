@@ -72,6 +72,14 @@ func (t *diagTransport) ReadDatagram() (transport.Datagram, error) {
 	if err == nil && len(d.Data) > 0 {
 		if hdr, herr := protocol.DecodeHeader(d.Data); herr == nil {
 			t.diag.ObserveIncoming(hdr.Type)
+			switch hdr.Type {
+			case protocol.MsgEventAck:
+				t.diag.ObserveAckItems(1)
+			case protocol.MsgEventAckBatch:
+				if _, ack, aerr := protocol.DecodeEventAckBatch(d.Data); aerr == nil {
+					t.diag.ObserveAckItems(len(ack.Seqs))
+				}
+			}
 		} else {
 			t.diag.ObserveIncoming(0)
 		}
@@ -83,19 +91,24 @@ func (t *diagTransport) Send(to transport.Addr, data []byte) error {
 	start := game.MonoNanos()
 	err := t.inner.Send(to, data)
 	end := game.MonoNanos()
-	var msgType, evKind uint8
-	var session uint64
-	var evSeq uint32
 	if hdr, herr := protocol.DecodeHeader(data); herr == nil {
-		msgType = hdr.Type
-		session = hdr.SessionID
+		if hdr.Type == protocol.MsgEventBatch {
+			if _, evs, eerr := protocol.DecodeEventBatch(data); eerr == nil {
+				t.diag.ObserveWireBatchSend(start, end, hdr.SessionID, evs, len(data))
+				return err
+			}
+		}
+		var evKind uint8
+		var evSeq uint32
 		if hdr.Type == protocol.MsgEvent {
 			if _, ev, eerr := protocol.DecodeEvent(data); eerr == nil {
 				evKind, evSeq = ev.Kind, ev.Seq
 			}
 		}
+		t.diag.ObserveWireSend(start, end, hdr.Type, hdr.SessionID, evKind, evSeq, len(data))
+		return err
 	}
-	t.diag.ObserveWireSend(start, end, msgType, session, evKind, evSeq, len(data))
+	t.diag.ObserveWireSend(start, end, 0, 0, 0, 0, len(data))
 	return err
 }
 

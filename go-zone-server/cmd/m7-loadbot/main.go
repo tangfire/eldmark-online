@@ -53,16 +53,24 @@ type client struct {
 	bytesIn   uint64
 	packetsIn uint64
 
-	snapTotal atomic.Uint64
-	snapWin   atomic.Uint64
-	evTotal   [7]atomic.Uint64 // indexed by mapped event kind (hit=1..respawn=4, spawn=5, despawn=6)
-	evWin     [7]atomic.Uint64
-	acksTotal atomic.Uint64
-	acksWin   atomic.Uint64
-	dupWin    atomic.Uint64
-	bytesWin  atomic.Uint64
-	pktsWin   atomic.Uint64
-	seenSeq   map[uint32]struct{}
+	snapTotal     atomic.Uint64
+	snapWin       atomic.Uint64
+	evTotal       [7]atomic.Uint64 // indexed by mapped event kind (hit=1..respawn=4, spawn=5, despawn=6)
+	evWin         [7]atomic.Uint64
+	acksTotal     atomic.Uint64 // ACK datagrams sent (single or batch)
+	acksWin       atomic.Uint64
+	ackItemTotal  atomic.Uint64 // event seq items acknowledged
+	ackItemWin    atomic.Uint64
+	ackBatchTotal atomic.Uint64 // MsgEventAckBatch datagrams sent
+	ackBatchWin   atomic.Uint64
+	dupWin        atomic.Uint64
+	bytesWin      atomic.Uint64
+	pktsWin       atomic.Uint64
+	seenSeq       map[uint32]struct{}
+	wantedVersion uint8 // requested at AUTH (3 or 4)
+	version       uint8 // negotiated/current wire version
+	eventBatch    bool  // WELCOME v4 advertised CapEventBatch
+	ackBatch      bool  // WELCOME v4 advertised CapEventAckBatch
 }
 
 func kindIndex(k uint8) int {
@@ -101,9 +109,103 @@ func (c *client) nextHeader(t uint8) protocol.Header {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.seq++
+	ver := c.version
+	if ver == 0 {
+		ver = protocol.VersionV3
+	}
 	return protocol.Header{
-		Magic: protocol.Magic, Version: protocol.Version, Type: t,
+		Magic: protocol.Magic, Version: ver, Type: t,
 		SessionID: c.sessionID, Sequence: c.seq,
+	}
+}
+
+func (c *client) setVersion(v uint8) {
+	c.mu.Lock()
+	c.version = v
+	c.mu.Unlock()
+}
+
+// deliverEventLocked records one received event (first copy or duplicate) and
+// updates the existing per-kind/duplicate counters. Caller holds c.mu.
+func (c *client) deliverEventLocked(e protocol.Event) {
+	c.events = append(c.events, e)
+	if len(c.events) > 512 {
+		c.events = c.events[len(c.events)-512:]
+	}
+	if _, seen := c.seenSeq[e.Seq]; seen {
+		if measureOn.Load() {
+			c.dupWin.Add(1)
+		}
+	} else if e.Seq != 0 {
+		if c.seenSeq == nil {
+			c.seenSeq = map[uint32]struct{}{}
+		}
+		c.seenSeq[e.Seq] = struct{}{}
+	}
+	ki := kindIndex(e.Kind)
+	if ki > 0 {
+		c.evTotal[ki].Add(1)
+		if measureOn.Load() {
+			c.evWin[ki].Add(1)
+		}
+	}
+	if e.Kind == protocol.EventSpawn && e.Flags&protocol.SpawnFlagSelf != 0 {
+		c.ownID = e.Target
+	}
+}
+
+// sendAcksLocked acknowledges every received event seq. With a v4 session
+// whose WELCOME advertised CapEventAckBatch, a batch arrival (or batch=true)
+// is confirmed with ONE MsgEventAckBatch carrying every seq in that datagram;
+// otherwise each seq gets a single MsgEventAck (event-batch-only and v3).
+// Caller holds c.mu.
+func (c *client) sendAcksLocked(seqs []uint32, allowBatch bool) {
+	if len(seqs) == 0 {
+		return
+	}
+	if allowBatch && c.ackBatch && len(seqs) <= protocol.MaxAckBatchSeqs {
+		c.seq++
+		ackBytes, err := protocol.EncodeEventAckBatch(protocol.Header{
+			Magic: protocol.Magic, Version: protocol.VersionV4, Type: protocol.MsgEventAckBatch,
+			SessionID: c.sessionID, Sequence: c.seq,
+		}, protocol.EventAckBatch{Seqs: seqs})
+		if err != nil {
+			return
+		}
+		if _, err := c.conn.Write(ackBytes); err == nil {
+			c.acksTotal.Add(1)
+			c.ackBatchTotal.Add(1)
+			c.ackItemTotal.Add(uint64(len(seqs)))
+			if measureOn.Load() {
+				c.acksWin.Add(1)
+				c.ackBatchWin.Add(1)
+				c.ackItemWin.Add(uint64(len(seqs)))
+			}
+		}
+		return
+	}
+	ver := c.version
+	if ver == 0 {
+		ver = protocol.VersionV3
+	}
+	for _, seq := range seqs {
+		c.seq++
+		ack, err := protocol.EncodeEventAck(protocol.Header{
+			Magic: protocol.Magic, Version: ver,
+			Type: protocol.MsgEventAck, SessionID: c.sessionID,
+			Sequence: c.seq,
+		}, protocol.EventAck{Seq: seq})
+		if err != nil {
+			continue
+		}
+		if _, err := c.conn.Write(ack); err == nil {
+			c.acksTotal.Add(1)
+			c.ackItemTotal.Add(1)
+			if measureOn.Load() {
+				c.acksWin.Add(1)
+				c.ackItemWin.Add(1)
+			}
+		}
 	}
 }
 
@@ -135,8 +237,11 @@ func (c *client) recvLoop() {
 		c.mu.Lock()
 		switch hdr.Type {
 		case protocol.MsgWelcome:
-			if _, w, err := protocol.DecodeWelcome(buf[:n]); err == nil {
+			if hdrv, w, err := protocol.DecodeWelcome(buf[:n]); err == nil {
 				c.sessionID = hdr.SessionID
+				c.version = hdrv.Version
+				c.eventBatch = hdrv.Version == protocol.VersionV4 && w.Capabilities&protocol.CapEventBatch != 0
+				c.ackBatch = c.eventBatch && w.Capabilities&protocol.CapEventAckBatch != 0
 				c.welcomes = append(c.welcomes, w)
 			}
 		case protocol.MsgReject:
@@ -159,44 +264,20 @@ func (c *client) recvLoop() {
 			}
 		case protocol.MsgEvent:
 			if _, e, err := protocol.DecodeEvent(buf[:n]); err == nil {
-				c.events = append(c.events, e)
-				if len(c.events) > 512 {
-					c.events = c.events[len(c.events)-512:]
+				c.deliverEventLocked(e)
+				if c.autoAck {
+					c.sendAcksLocked([]uint32{e.Seq}, false)
 				}
-				if _, seen := c.seenSeq[e.Seq]; seen {
-					if measureOn.Load() {
-						c.dupWin.Add(1)
-					}
-				} else if e.Seq != 0 {
-					if c.seenSeq == nil {
-						c.seenSeq = map[uint32]struct{}{}
-					}
-					c.seenSeq[e.Seq] = struct{}{}
-				}
-				ki := kindIndex(e.Kind)
-				if ki > 0 {
-					c.evTotal[ki].Add(1)
-					if measureOn.Load() {
-						c.evWin[ki].Add(1)
-					}
-				}
-				if e.Kind == protocol.EventSpawn && e.Flags&protocol.SpawnFlagSelf != 0 {
-					c.ownID = e.Target
+			}
+		case protocol.MsgEventBatch:
+			if _, evs, err := protocol.DecodeEventBatch(buf[:n]); err == nil {
+				seqs := make([]uint32, 0, len(evs))
+				for _, e := range evs {
+					c.deliverEventLocked(e)
+					seqs = append(seqs, e.Seq)
 				}
 				if c.autoAck {
-					c.seq++
-					ack, err := protocol.EncodeEventAck(protocol.Header{
-						Magic: protocol.Magic, Version: protocol.Version,
-						Type: protocol.MsgEventAck, SessionID: c.sessionID,
-						Sequence: c.seq,
-					}, protocol.EventAck{Seq: e.Seq})
-					if err == nil {
-						_, _ = c.conn.Write(ack)
-						c.acksTotal.Add(1)
-						if measureOn.Load() {
-							c.acksWin.Add(1)
-						}
-					}
+					c.sendAcksLocked(seqs, true)
 				}
 			}
 		}
@@ -556,8 +637,11 @@ type report struct {
 		EventsReceived      uint64            `json:"events_received"`
 		EventsDuplicate     uint64            `json:"events_duplicate"`
 		AcksSent            uint64            `json:"acks_sent"`
+		AckItemsSent        uint64            `json:"ack_items_sent"`
+		AckBatchDatagrams   uint64            `json:"ack_batch_datagrams"`
 	} `json:"window"`
-	Total struct {
+	ProtocolMode string `json:"protocol_mode,omitempty"`
+	Total        struct {
 		Snapshots uint64            `json:"snapshots_received"`
 		Events    map[string]uint64 `json:"events"`
 		BytesIn   uint64            `json:"bytes_in"`
@@ -625,6 +709,8 @@ func main() {
 		diagOut     = flag.String("diag-out", "", "output path for the diagnostic JSON")
 		sampleEvery = flag.Duration("sample-interval", time.Second, "world metrics time-series interval during the window (0 disables)")
 		fireMode    = flag.String("fire-mode", "random", "firing schedule: random (legacy mixed phases), burst (all clients synchronized), stagger (evenly spaced phases)")
+		eventBatch  = flag.Bool("event-batch", false, "M7-05: request TickFire protocol v4 event batching (AUTH header v4; falls back to v3 if server negotiates v3/v4 is unsupported)")
+		ackBatch    = flag.Bool("ack-batch", false, "M7-05: with -event-batch, send MsgEventAckBatch when the server advertises CapEventAckBatch")
 	)
 	flag.Parse()
 	if *clientsN < 1 || *clientsN > 64 {
@@ -634,6 +720,13 @@ func main() {
 	if *fireMode != "random" && *fireMode != "burst" && *fireMode != "stagger" {
 		fmt.Fprintln(os.Stderr, "fire-mode must be random, burst or stagger")
 		os.Exit(2)
+	}
+	if *ackBatch && !*eventBatch {
+		*eventBatch = true
+	}
+	wantedVersion := protocol.VersionV3
+	if *eventBatch {
+		wantedVersion = protocol.VersionV4
 	}
 	udpAddr, err := net.ResolveUDPAddr("udp", *addr)
 	if err != nil {
@@ -658,7 +751,7 @@ func main() {
 			continue
 		}
 		c := &client{idx: i, conn: conn, autoAck: true, closed: make(chan struct{}),
-			asm: protocol.NewSnapshotAssembler()}
+			asm: protocol.NewSnapshotAssembler(), wantedVersion: wantedVersion, version: wantedVersion}
 		clients = append(clients, c)
 		go c.recvLoop()
 		now := time.Now().Unix()
@@ -674,18 +767,34 @@ func main() {
 			c.close()
 			continue
 		}
-		hdr := c.nextHeader(protocol.MsgAuth)
-		data, err := protocol.EncodeAuth(hdr, protocol.Auth{Ticket: []byte(tok), ClientNonce: 1})
-		if err == nil {
-			err = c.send(data)
+		sendAuth := func(c *client) error {
+			hdr := c.nextHeader(protocol.MsgAuth)
+			data, err := protocol.EncodeAuth(hdr, protocol.Auth{Ticket: []byte(tok), ClientNonce: 1})
+			if err == nil {
+				err = c.send(data)
+			}
+			return err
 		}
-		if err != nil {
+		if err := sendAuth(c); err != nil {
 			rep.Failures = append(rep.Failures, fmt.Sprintf("client %d auth send: %v", i, err))
 			c.close()
 			continue
 		}
-		if _, err := c.waitWelcome(*joinTimeout); err != nil {
-			rep.Failures = append(rep.Failures, fmt.Sprintf("client %d %v", i, err))
+		firstWait := *joinTimeout
+		if wantedVersion == protocol.VersionV4 && firstWait > 1500*time.Millisecond {
+			// Give a v0.5.1 server (which silently drops v4 headers) a short
+			// window, then retry AUTH as v3 without consuming a new ticket.
+			firstWait = 1500 * time.Millisecond
+		}
+		_, werr := c.waitWelcome(firstWait)
+		if werr != nil && wantedVersion == protocol.VersionV4 {
+			c.setVersion(protocol.VersionV3)
+			if serr := sendAuth(c); serr == nil {
+				_, werr = c.waitWelcome(*joinTimeout)
+			}
+		}
+		if werr != nil {
+			rep.Failures = append(rep.Failures, fmt.Sprintf("client %d %v", i, werr))
 			c.close()
 			continue
 		}
@@ -702,6 +811,19 @@ func main() {
 		rep.Connected++
 	}
 	rep.Failed = len(rep.Failures)
+	if len(clients) > 0 {
+		c0 := clients[0]
+		c0.mu.Lock()
+		switch {
+		case c0.version == protocol.VersionV4 && c0.ackBatch:
+			rep.ProtocolMode = "v4-batch-ack"
+		case c0.version == protocol.VersionV4 && c0.eventBatch:
+			rep.ProtocolMode = "v4-batch"
+		default:
+			rep.ProtocolMode = "v3"
+		}
+		c0.mu.Unlock()
+	}
 	if rep.Connected != *clientsN {
 		_ = writeReport(*reportPath, rep)
 		fmt.Fprintf(os.Stderr, "only %d/%d clients joined (%v)\n", rep.Connected, *clientsN, rep.Failures)
@@ -814,7 +936,7 @@ func main() {
 
 	rep.WindowSec = winEnd.Sub(winStart).Seconds()
 	var minS, maxS uint64 = ^uint64(0), 0
-	var totalSnap, totalBytes, totalPkts, winAcks, winDup uint64
+	var totalSnap, totalBytes, totalPkts, winAcks, winAckItems, winAckBatches, winDup uint64
 	var winEv, totEv [7]uint64
 	for _, c := range clients {
 		s := c.snapWin.Load()
@@ -822,6 +944,8 @@ func main() {
 		totalBytes += c.bytesWin.Load()
 		totalPkts += c.pktsWin.Load()
 		winAcks += c.acksWin.Load()
+		winAckItems += c.ackItemWin.Load()
+		winAckBatches += c.ackBatchWin.Load()
 		winDup += c.dupWin.Load()
 		if s < minS {
 			minS = s
@@ -853,6 +977,8 @@ func main() {
 	rep.Window.EventsReceived = winEvTotal
 	rep.Window.EventsDuplicate = winDup
 	rep.Window.AcksSent = winAcks
+	rep.Window.AckItemsSent = winAckItems
+	rep.Window.AckBatchDatagrams = winAckBatches
 	if rep.WindowSec > 0 {
 		rep.Window.SnapshotHzPerClient = float64(totalSnap) / rep.WindowSec / float64(rep.Connected)
 	}

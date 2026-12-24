@@ -6,7 +6,7 @@ name: Eldmark M7 CI
 # vectors, Go tests and the Nakama plugin build are deterministic.
 on:
   push:
-    branches: [m7/integration-delivery, m6/player-combat]
+    branches: [m7/integration-delivery, m7/event-batch-pilot, m6/player-combat]
   pull_request:
   workflow_dispatch:
 
@@ -98,7 +98,7 @@ jobs:
     # Runs on push to the trusted M7 development branch only. It never uses
     # production keys/databases: a throwaway compose project, volume, network
     # and loopback dynamic ports are created and removed by the script.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/m7/integration-delivery'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/m7/integration-delivery' || github.ref == 'refs/heads/m7/event-batch-pilot')
     steps:
       - uses: actions/checkout@v4
 

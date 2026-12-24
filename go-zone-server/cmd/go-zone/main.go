@@ -118,6 +118,12 @@ func main() {
 			"M7-04 navigation slow-search trace threshold (0 = off; e.g. 1ms)")
 		navDiagMax = flag.Int("nav-diag-max", 128,
 			"M7-04 bounded slow navigation-search ring size")
+		eventBatch = flag.Bool("event-batch", false,
+			"M7-05: negotiate protocol v4 for v4 clients and batch their events (default false = v3 behavior)")
+		eventAckBatch = flag.Bool("event-ack-batch", false,
+			"M7-05: with -event-batch, advertise CapEventAckBatch so v4 clients batch acknowledgements")
+		sendStats = flag.Bool("send-stats", false,
+			"M7-05: collect TickFire per-tick Send call/byte/time accounting (A/B runs enable for both modes)")
 		navFailRing = flag.Int("nav-fail-ring", 64,
 			"M7-04 bounded /debug/nav-failures ring size (default 64; acceptance may raise)")
 	)
@@ -424,12 +430,15 @@ func main() {
 		actorGame = &diagGame{inner: adapter, diag: tickDiagRec}
 	}
 	actor := zone.NewActor(zone.Config{
-		ZoneID:      *zoneID,
-		TickRate:    *tickRate,
-		MaxSessions: *maxPlayers,
-		Verifier:    auth.NewVerifier([]byte(*ticketKey), *zoneID),
-		Metrics:     metricsSet,
-		Logger:      log,
+		ZoneID:               *zoneID,
+		TickRate:             *tickRate,
+		MaxSessions:          *maxPlayers,
+		Verifier:             auth.NewVerifier([]byte(*ticketKey), *zoneID),
+		Metrics:              metricsSet,
+		Logger:               log,
+		EventBatchEnabled:    *eventBatch,
+		EventAckBatchEnabled: *eventAckBatch,
+		CollectSendStats:     *sendStats,
 	}, actorGame, wire)
 
 	// M6-1 control plane: register/refresh this instance in Nakama's zone
@@ -598,6 +607,70 @@ func main() {
 			fmt.Fprintf(w, "tickfire_zone_unknown_session %d\n", rep.UnknownSession)
 			fmt.Fprintf(w, "tickfire_zone_control_drops %d\n", rep.ControlDrops)
 			fmt.Fprintf(w, "tickfire_zone_control_drops_critical %d\n", rep.ControlDropsCritical)
+			// M7-05 batch/ACK observation (TickFire experiment v4).
+			fmt.Fprintf(w, "tickfire_zone_events_produced %d\n", rep.EventsProduced)
+			fmt.Fprintf(w, "tickfire_zone_events_enqueued %d\n", rep.EventsEnqueued)
+			fmt.Fprintf(w, "tickfire_zone_events_first_sent %d\n", rep.EventsFirstSent)
+			fmt.Fprintf(w, "tickfire_zone_events_retransmit_sent %d\n", rep.EventsRetransmitSent)
+			fmt.Fprintf(w, "tickfire_zone_event_single_datagrams %d\n", rep.EventSingleDatagrams)
+			fmt.Fprintf(w, "tickfire_zone_event_batch_datagrams %d\n", rep.EventBatchDatagrams)
+			fmt.Fprintf(w, "tickfire_zone_event_batch_events %d\n", rep.EventBatchEvents)
+			fmt.Fprintf(w, "tickfire_zone_event_first_bytes %d\n", rep.EventFirstBytes)
+			fmt.Fprintf(w, "tickfire_zone_event_retransmit_bytes %d\n", rep.EventRetransmitBytes)
+			fmt.Fprintf(w, "tickfire_zone_event_batch_bytes %d\n", rep.EventBatchBytes)
+			fmt.Fprintf(w, "tickfire_zone_event_oversize_single %d\n", rep.EventOversizeSingle)
+			fmt.Fprintf(w, "tickfire_zone_event_batch_encode_errors %d\n", rep.EventBatchEncodeErrors)
+			fmt.Fprintf(w, "tickfire_zone_event_ack_datagrams %d\n", rep.EventAckDatagrams)
+			fmt.Fprintf(w, "tickfire_zone_event_ack_batch_datagrams %d\n", rep.EventAckBatchDatagrams)
+			fmt.Fprintf(w, "tickfire_zone_event_ack_items %d\n", rep.EventAckItems)
+			fmt.Fprintf(w, "tickfire_zone_event_ack_unknown %d\n", rep.EventAckUnknown)
+			fmt.Fprintf(w, "tickfire_zone_event_ack_batches_throttled %d\n", rep.EventAckBatchesThrottled)
+			fmt.Fprintf(w, "tickfire_zone_event_ack_wait_count %d\n", rep.EventAckWaitCount)
+			fmt.Fprintf(w, "tickfire_zone_event_ack_wait_sum_ns %d\n", rep.EventAckWaitSumNs)
+			fmt.Fprintf(w, "tickfire_zone_event_ack_wait_max_ns %d\n", rep.EventAckWaitMaxNs)
+			fmt.Fprintf(w, "tickfire_zone_event_ack_proc_count %d\n", rep.EventAckProcCount)
+			fmt.Fprintf(w, "tickfire_zone_event_ack_proc_sum_ns %d\n", rep.EventAckProcSumNs)
+			fmt.Fprintf(w, "tickfire_zone_event_ack_proc_max_ns %d\n", rep.EventAckProcMaxNs)
+			fmt.Fprintf(w, "tickfire_zone_control_wait_count %d\n", rep.ControlWaitCount)
+			fmt.Fprintf(w, "tickfire_zone_control_wait_sum_ns %d\n", rep.ControlWaitSumNs)
+			fmt.Fprintf(w, "tickfire_zone_control_wait_max_ns %d\n", rep.ControlWaitMaxNs)
+			dropKindNames := [6]string{"auth", "ready", "leave", "event_ack", "other", "event_ack_batch"}
+			for i, name := range dropKindNames {
+				fmt.Fprintf(w, "tickfire_zone_control_drops_kind_%s %d\n", name, rep.ControlDropsByKind[i])
+			}
+			fmt.Fprintf(w, "tickfire_zone_control_queue_high_water %d\n", rep.ControlQueueHighWater)
+			fmt.Fprintf(w, "tickfire_zone_critical_queue_high_water %d\n", rep.CriticalQueueHighWater)
+			fmt.Fprintf(w, "tickfire_zone_pending_events %d\n", rep.PendingEvents)
+			fmt.Fprintf(w, "tickfire_zone_pending_events_high_water %d\n", rep.PendingEventsHighWater)
+			fmt.Fprintf(w, "tickfire_zone_pending_events_max_per_session %d\n", rep.PendingMaxPerSession)
+			fmt.Fprintf(w, "tickfire_zone_event_batch_size_1 %d\n", rep.EventBatchSizeBuckets[0])
+			fmt.Fprintf(w, "tickfire_zone_event_batch_size_2_4 %d\n", rep.EventBatchSizeBuckets[1])
+			fmt.Fprintf(w, "tickfire_zone_event_batch_size_5_8 %d\n", rep.EventBatchSizeBuckets[2])
+			fmt.Fprintf(w, "tickfire_zone_event_batch_size_9_16 %d\n", rep.EventBatchSizeBuckets[3])
+			fmt.Fprintf(w, "tickfire_zone_event_batch_size_17_32 %d\n", rep.EventBatchSizeBuckets[4])
+			fmt.Fprintf(w, "tickfire_zone_event_batch_size_33_64 %d\n", rep.EventBatchSizeBuckets[5])
+			fmt.Fprintf(w, "tickfire_zone_event_ack_delivery_count %d\n", rep.EventAckDeliveryCount)
+			fmt.Fprintf(w, "tickfire_zone_event_ack_delivery_sum_ticks %d\n", rep.EventAckDeliverySumTicks)
+			fmt.Fprintf(w, "tickfire_zone_event_ack_delivery_max_ticks %d\n", rep.EventAckDeliveryMaxTicks)
+			ackHistLe := [17]int{1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, -1}
+			for i, le := range ackHistLe {
+				name := "inf"
+				if le > 0 {
+					name = fmt.Sprintf("%d", le)
+				}
+				fmt.Fprintf(w, "tickfire_zone_event_ack_delivery_bucket_le_%s %d\n", name, rep.EventAckDeliveryHist[i])
+			}
+			fmt.Fprintf(w, "tickfire_zone_send_calls %d\n", rep.SendCalls)
+			fmt.Fprintf(w, "tickfire_zone_send_bytes %d\n", rep.SendBytes)
+			fmt.Fprintf(w, "tickfire_zone_send_ns %d\n", rep.SendNs)
+			fmt.Fprintf(w, "tickfire_zone_send_max_ns %d\n", rep.SendMaxNs)
+			fmt.Fprintf(w, "tickfire_zone_send_max_calls_per_tick %d\n", rep.MaxSendCallsPerTick)
+			fmt.Fprintf(w, "tickfire_zone_send_max_ns_per_tick %d\n", rep.MaxSendNsPerTick)
+			for _, st := range rep.SessionTraffic {
+				fmt.Fprintf(w, "tickfire_session_%d_pending_events %d\n", st.ID, st.PendingEvents)
+				fmt.Fprintf(w, "tickfire_session_%d_pending_high_water %d\n", st.ID, st.PendingHighWater)
+				fmt.Fprintf(w, "tickfire_session_%d_protocol_version %d\n", st.ID, st.ProtocolVersion)
+			}
 			fmt.Fprintf(w, "tickfire_zone_send_errors %d\n", rep.SendErrors)
 			fmt.Fprintf(w, "tickfire_zone_kick_timeout %d\n", rep.KickTimeout)
 			fmt.Fprintf(w, "tickfire_zone_kick_loading %d\n", rep.KickLoading)
@@ -635,6 +708,8 @@ func main() {
 			fmt.Fprintf(w, "game_projectiles_expired %d\n", adapter.World().ProjectilesExpired())
 			fmt.Fprintf(w, "game_projectiles_peak %d\n", adapter.World().ProjectilesPeak())
 			fmt.Fprintf(w, "game_status_applied %d\n", adapter.World().StatusesApplied())
+			fmt.Fprintf(w, "game_status_removed %d\n", adapter.World().StatusesRemoved())
+			fmt.Fprintf(w, "game_status_pulses %d\n", adapter.World().StatusPulses())
 			fmt.Fprintf(w, "game_live_npcs_engaged %d\n", adapter.World().LiveNpcsEngaged())
 			fmt.Fprintf(w, "game_npc_combat_ticks %d\n", adapter.World().NpcCombatTicks())
 			fmt.Fprintf(w, "game_npc_deaths %d\n", adapter.World().NpcDeaths())

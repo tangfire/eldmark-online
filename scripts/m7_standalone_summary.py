@@ -288,6 +288,7 @@ def main():
         "fire_mode": bot.get("fire_mode") or "random",
         "window_s": win,
         "warmup_s": bot.get("warmup_s"),
+        "protocol_mode": bot.get("protocol_mode") or "v3",
         "npc_config": args.npc_config or None,
         "bot": bot,
         "zone_window": {
@@ -310,6 +311,58 @@ def main():
             "events_sent": d("tickfire_zone_events_sent"),
             "events_acked": d("tickfire_zone_events_acked"),
             "events_dropped": d("tickfire_zone_events_dropped"),
+            "events_produced": d("tickfire_zone_events_produced"),
+            "events_enqueued": d("tickfire_zone_events_enqueued"),
+            "events_first_sent": d("tickfire_zone_events_first_sent"),
+            "events_retransmit_sent": d("tickfire_zone_events_retransmit_sent"),
+            "event_single_datagrams": d("tickfire_zone_event_single_datagrams"),
+            "event_batch_datagrams": d("tickfire_zone_event_batch_datagrams"),
+            "event_batch_events": d("tickfire_zone_event_batch_events"),
+            "event_first_bytes": d("tickfire_zone_event_first_bytes"),
+            "event_retransmit_bytes": d("tickfire_zone_event_retransmit_bytes"),
+            "event_batch_bytes": d("tickfire_zone_event_batch_bytes"),
+            "event_oversize_single": d("tickfire_zone_event_oversize_single"),
+            "event_batch_encode_errors": d("tickfire_zone_event_batch_encode_errors"),
+            "event_ack_datagrams": d("tickfire_zone_event_ack_datagrams"),
+            "event_ack_batch_datagrams": d("tickfire_zone_event_ack_batch_datagrams"),
+            "event_ack_items": d("tickfire_zone_event_ack_items"),
+            "event_ack_unknown": d("tickfire_zone_event_ack_unknown"),
+            "event_ack_batches_throttled": d("tickfire_zone_event_ack_batches_throttled"),
+            "event_ack_wait_count": d("tickfire_zone_event_ack_wait_count"),
+            "event_ack_wait_sum_ns": d("tickfire_zone_event_ack_wait_sum_ns"),
+            "event_ack_wait_max_ns": pct("tickfire_zone_event_ack_wait_max_ns"),
+            "event_ack_proc_count": d("tickfire_zone_event_ack_proc_count"),
+            "event_ack_proc_sum_ns": d("tickfire_zone_event_ack_proc_sum_ns"),
+            "event_ack_proc_max_ns": pct("tickfire_zone_event_ack_proc_max_ns"),
+            "control_wait_count": d("tickfire_zone_control_wait_count"),
+            "control_wait_sum_ns": d("tickfire_zone_control_wait_sum_ns"),
+            "control_wait_max_ns": pct("tickfire_zone_control_wait_max_ns"),
+            "control_drops_kind_auth": d("tickfire_zone_control_drops_kind_auth"),
+            "control_drops_kind_ready": d("tickfire_zone_control_drops_kind_ready"),
+            "control_drops_kind_leave": d("tickfire_zone_control_drops_kind_leave"),
+            "control_drops_kind_event_ack": d("tickfire_zone_control_drops_kind_event_ack"),
+            "control_drops_kind_other": d("tickfire_zone_control_drops_kind_other"),
+            "control_drops_kind_event_ack_batch": d("tickfire_zone_control_drops_kind_event_ack_batch"),
+            "control_queue_high_water": pct("tickfire_zone_control_queue_high_water"),
+            "critical_queue_high_water": pct("tickfire_zone_critical_queue_high_water"),
+            "pending_events": pct("tickfire_zone_pending_events"),
+            "pending_events_high_water": pct("tickfire_zone_pending_events_high_water"),
+            "pending_events_max_per_session": pct("tickfire_zone_pending_events_max_per_session"),
+            "event_batch_size_1": d("tickfire_zone_event_batch_size_1"),
+            "event_batch_size_2_4": d("tickfire_zone_event_batch_size_2_4"),
+            "event_batch_size_5_8": d("tickfire_zone_event_batch_size_5_8"),
+            "event_batch_size_9_16": d("tickfire_zone_event_batch_size_9_16"),
+            "event_batch_size_17_32": d("tickfire_zone_event_batch_size_17_32"),
+            "event_batch_size_33_64": d("tickfire_zone_event_batch_size_33_64"),
+            "event_ack_delivery_count": d("tickfire_zone_event_ack_delivery_count"),
+            "event_ack_delivery_sum_ticks": d("tickfire_zone_event_ack_delivery_sum_ticks"),
+            "event_ack_delivery_max_ticks": pct("tickfire_zone_event_ack_delivery_max_ticks"),
+            "send_calls": d("tickfire_zone_send_calls"),
+            "send_bytes": d("tickfire_zone_send_bytes"),
+            "send_ns": d("tickfire_zone_send_ns"),
+            "send_max_ns": pct("tickfire_zone_send_max_ns"),
+            "send_max_calls_per_tick": pct("tickfire_zone_send_max_calls_per_tick"),
+            "send_max_ns_per_tick": pct("tickfire_zone_send_max_ns_per_tick"),
             "inputs_accepted": d("tickfire_zone_inputs_accepted"),
             "inputs_rejected": d("tickfire_zone_inputs_rejected"),
             "input_mailbox_overwrites": d("tickfire_zone_input_mailbox_overwrites"),
@@ -423,8 +476,25 @@ def main():
     chk("control_drops_critical_zero", out["zone_window"]["control_drops_critical"] == 0,
         str(out["zone_window"]["control_drops_critical"]))
     if bw.get("events_received") is not None and bw.get("acks_sent") is not None:
-        chk("loadbot_acks_every_event", bw.get("acks_sent") == bw.get("events_received"),
-            f"acks={bw.get('acks_sent')} received={bw.get('events_received')} duplicate_events={bw.get('events_duplicate')}")
+        ack_items = bw.get("ack_items_sent")
+        if ack_items is None or (ack_items == 0 and bw.get("acks_sent", 0) > 0):
+            ack_items = bw.get("acks_sent")
+        chk("loadbot_acks_every_event", ack_items == bw.get("events_received"),
+            f"ack_items={ack_items} ack_datagrams={bw.get('acks_sent')} ack_batch_dgrams={bw.get('ack_batch_datagrams', 0)} "
+            f"received={bw.get('events_received')} duplicate_events={bw.get('events_duplicate')}")
+    if "tickfire_zone_events_first_sent" in me or "tickfire_zone_events_first_sent" in ms:
+        zw0 = out["zone_window"]
+        chk("events_sent_equals_first_plus_retransmit",
+            zw0["events_sent"] == zw0["events_first_sent"] + zw0["events_retransmit_sent"],
+            f"sent={zw0['events_sent']} first={zw0['events_first_sent']} retransmit={zw0['events_retransmit_sent']}")
+        chk("event_batch_encode_errors_zero", zw0["event_batch_encode_errors"] == 0,
+            str(zw0["event_batch_encode_errors"]))
+        if (out.get("protocol_mode") or "").startswith("v4"):
+            chk("v4_event_batch_sent", zw0["event_batch_datagrams"] > 0 or zw0["events_first_sent"] == 0,
+                f"batch_dgrams={zw0['event_batch_datagrams']} batch_events={zw0['event_batch_events']} first={zw0['events_first_sent']}")
+            if out.get("protocol_mode") == "v4-batch-ack":
+                chk("v4_ack_batch_used", zw0["event_ack_batch_datagrams"] > 0 or zw0["event_ack_items"] == 0,
+                    f"ack_batch_dgrams={zw0['event_ack_batch_datagrams']} acks={zw0['event_ack_datagrams']} items={zw0['event_ack_items']}")
     chk("combat_participated", out["zone_window"]["attacks_started"] > 0 and out["zone_window"]["hits_resolved"] > 0,
         f"attacks={out['zone_window']['attacks_started']} hits={out['zone_window']['hits_resolved']}")
     chk("projectiles_participated", out["zone_window"]["projectiles_fired"] > 0 and out["zone_window"]["projectiles_impact"] > 0,
@@ -474,6 +544,20 @@ def main():
           f"events sent={zw['events_sent']} acked={zw['events_acked']} dropped={zw['events_dropped']} "
           f"control_drops={zw['control_drops']} critical={zw['control_drops_critical']} "
           f"bot_events={bw.get('events_received')} bot_acks={bw.get('acks_sent')} bot_dup={bw.get('events_duplicate')}")
+    print(f"  protocol: mode={out.get('protocol_mode')} events_produced={zw['events_produced']} enqueued={zw['events_enqueued']} "
+          f"first={zw['events_first_sent']} retrans={zw['events_retransmit_sent']} sent={zw['events_sent']} acked={zw['events_acked']} dropped={zw['events_dropped']} "
+          f"single_dgrams={zw['event_single_datagrams']} batch_dgrams={zw['event_batch_datagrams']} batch_events={zw['event_batch_events']} "
+          f"first_bytes={zw['event_first_bytes']} retrans_bytes={zw['event_retransmit_bytes']} batch_bytes={zw['event_batch_bytes']} "
+          f"oversize_single={zw['event_oversize_single']} batch_encode_errors={zw['event_batch_encode_errors']} "
+          f"ack_single_dgrams={zw['event_ack_datagrams']} ack_batch_dgrams={zw['event_ack_batch_datagrams']} ack_items={zw['event_ack_items']} "
+          f"ack_unknown={zw['event_ack_unknown']} ack_throttled={zw['event_ack_batches_throttled']} "
+          f"ack_wait_max_ns={zw['event_ack_wait_max_ns']} ack_proc_max_ns={zw['event_ack_proc_max_ns']} "
+          f"pending={zw['pending_events']} pending_high={zw['pending_events_high_water']} pending_max_session={zw['pending_events_max_per_session']} "
+          f"control_high={zw['control_queue_high_water']} critical_high={zw['critical_queue_high_water']} "
+          f"drops_kind={{ack:{zw['control_drops_kind_event_ack']}, ack_batch:{zw['control_drops_kind_event_ack_batch']}, other:{zw['control_drops_kind_other']}}} "
+          f"batch_sizes=[{zw['event_batch_size_1']},{zw['event_batch_size_2_4']},{zw['event_batch_size_5_8']},{zw['event_batch_size_9_16']},{zw['event_batch_size_17_32']},{zw['event_batch_size_33_64']}] "
+          f"ack_delivery_count={zw['event_ack_delivery_count']} avg_ticks={round(zw['event_ack_delivery_sum_ticks']/zw['event_ack_delivery_count'],2) if zw['event_ack_delivery_count'] else 0} max_ticks={zw['event_ack_delivery_max_ticks']} "
+          f"send_calls={zw['send_calls']} send_bytes={zw['send_bytes']} send_max_ns={zw['send_max_ns']} send_max_calls_per_tick={zw['send_max_calls_per_tick']} send_max_ns_per_tick={zw['send_max_ns_per_tick']}")
     print(f"  tick window: ticks={zw['ticks']} game_tick(samples={zw['game_tick_samples']} zero={zw['game_tick_zero_samples']}) "
           f"p50={zw['game_tick_p50_us']:.1f} p95={zw['game_tick_p95_us']:.1f} p99={zw['game_tick_p99_us']:.1f} max={zw['game_tick_max_us']:.1f} us; "
           f"tickfire p50={zw['tickfire_p50_us']} p95={zw['tickfire_p95_us']} p99={zw['tickfire_p99_us']} max={zw['tickfire_max_us']} us zero={zw['tickfire_zero_samples']} over_budget={zw['over_budget']}")

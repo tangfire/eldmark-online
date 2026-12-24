@@ -150,6 +150,10 @@ type TickDiagRecord struct {
 	EventRecipients       int            `json:"event_recipients"`
 	IncomingByType        map[string]int `json:"incoming_by_type,omitempty"`
 	AckArrivals           int            `json:"ack_arrivals"`
+	EventBatchSends       int            `json:"event_batch_sends"`
+	EventBatchEvents      int            `json:"event_batch_events"`
+	AckBatchArrivals      int            `json:"ack_batch_arrivals"`
+	AckItems              int            `json:"ack_items"`
 }
 
 // TickDiagWireSummary is the cumulative wire/event accounting over the whole
@@ -166,6 +170,10 @@ type TickDiagWireSummary struct {
 	EventRetransmitByKind     map[string]uint64 `json:"event_retransmit_by_kind"`
 	IncomingByType            map[string]uint64 `json:"incoming_by_type"`
 	AckArrivals               uint64            `json:"ack_arrivals"`
+	EventBatchDatagrams       uint64            `json:"event_batch_datagrams"`
+	EventBatchEvents          uint64            `json:"event_batch_events"`
+	AckBatchArrivals          uint64            `json:"ack_batch_arrivals"`
+	AckItems                  uint64            `json:"ack_items"`
 	MaxSendCallsPerTick       int               `json:"max_send_calls_per_tick"`
 	MaxSendBytesPerTick       int               `json:"max_send_bytes_per_tick"`
 	MaxEventRecipients        int               `json:"max_event_recipients"`
@@ -195,6 +203,10 @@ func diagMsgTypeName(t uint8) string {
 		return "event"
 	case protocol.MsgEventAck:
 		return "event_ack"
+	case protocol.MsgEventBatch:
+		return "event_batch"
+	case protocol.MsgEventAckBatch:
+		return "event_ack_batch"
 	case protocol.MsgSnapshotPart:
 		return "snapshot_part"
 	case protocol.MsgReady:
@@ -544,6 +556,117 @@ func (d *TickDiagnostics) ObserveWireSend(start, end int64, msgType uint8, sessi
 	}
 }
 
+// ObserveWireBatchSend records one MsgEventBatch datagram and classifies each
+// contained event with the same (session,event seq) ever-seen rule as single
+// events. Datagram calls/bytes are counted once; event first/retransmit counts
+// are per event (semantic equivalence with MsgEvent accounting).
+func (d *TickDiagnostics) ObserveWireBatchSend(start, end int64, session uint64,
+	events []protocol.Event, bytes int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	dur := end - start
+	if dur < 0 {
+		dur = 0
+	}
+	typeName := diagMsgTypeName(protocol.MsgEventBatch)
+	firstCount, retxCount := 0, 0
+	kinds := make([]string, len(events))
+	firsts := make([]bool, len(events))
+	for i, ev := range events {
+		kind := diagEventKindName(ev.Kind)
+		kinds[i] = kind
+		key := diagEventKey{session: session, seq: ev.Seq}
+		if _, seen := d.seenEvents[key]; seen {
+			firsts[i] = false
+			retxCount++
+		} else {
+			firsts[i] = true
+			firstCount++
+			tick := uint32(0)
+			if d.active {
+				tick = d.state.rec.Tick
+			}
+			d.seenEvents[key] = tick
+		}
+	}
+	if d.active {
+		rec := &d.state.rec
+		rec.SendNs += dur
+		rec.SendCalls++
+		rec.SendBytes += bytes
+		if dur > rec.SendMaxNs {
+			rec.SendMaxNs = dur
+		}
+		if rec.SendCallsByType == nil {
+			rec.SendCallsByType = map[string]int{}
+			rec.SendBytesByType = map[string]int{}
+		}
+		rec.SendCallsByType[typeName]++
+		rec.SendBytesByType[typeName] += bytes
+		rec.EventBatchSends++
+		rec.EventBatchEvents += len(events)
+		firstBytes := 0
+		if firstCount+retxCount > 0 {
+			firstBytes = bytes * firstCount / (firstCount + retxCount)
+		}
+		rec.EventFirstBytes += firstBytes
+		rec.EventRetransmitBytes += bytes - firstBytes
+		for i, ev := range events {
+			if firsts[i] {
+				rec.EventFirstSends++
+				if rec.EventFirstByKind == nil {
+					rec.EventFirstByKind = map[string]int{}
+				}
+				rec.EventFirstByKind[kinds[i]]++
+			} else {
+				rec.EventRetransmitSends++
+				if rec.EventRetransmitByKind == nil {
+					rec.EventRetransmitByKind = map[string]int{}
+				}
+				rec.EventRetransmitByKind[kinds[i]]++
+			}
+			_ = ev
+			if d.state.eventRecipients != nil {
+				d.state.eventRecipients[session] = struct{}{}
+			}
+		}
+		d.touchLocked(start, end)
+	}
+	d.wire.SendCallsByType[typeName]++
+	d.wire.SendBytesByType[typeName] += uint64(bytes)
+	d.wire.EventBatchDatagrams++
+	d.wire.EventBatchEvents += uint64(len(events))
+	firstBytes := 0
+	if firstCount+retxCount > 0 {
+		firstBytes = bytes * firstCount / (firstCount + retxCount)
+	}
+	d.wire.EventFirstBytes += uint64(firstBytes)
+	d.wire.EventRetransmitBytes += uint64(bytes - firstBytes)
+	for i := range events {
+		if firsts[i] {
+			d.wire.EventFirstSends++
+			d.wire.EventFirstByKind[kinds[i]]++
+		} else {
+			d.wire.EventRetransmitSends++
+			d.wire.EventRetransmitByKind[kinds[i]]++
+		}
+	}
+}
+
+// ObserveAckItems records the number of explicit seqs carried by one ACK
+// datagram (single ACK = 1 item; ACKBatch = len(seqs)).
+func (d *TickDiagnostics) ObserveAckItems(n int) {
+	if n <= 0 {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.wire.AckItems += uint64(n)
+	if d.active {
+		d.state.rec.AckItems += n
+	}
+}
+
 // ObserveIncoming records one client->zone datagram read from the transport
 // (ACK arrivals and incoming message types). Attribution to a tick is the
 // currently active tick; ACK processing/queueing/dropping inside TickFire is
@@ -556,6 +679,9 @@ func (d *TickDiagnostics) ObserveIncoming(msgType uint8) {
 	if msgType == protocol.MsgEventAck {
 		d.wire.AckArrivals++
 	}
+	if msgType == protocol.MsgEventAckBatch {
+		d.wire.AckBatchArrivals++
+	}
 	if d.active {
 		rec := &d.state.rec
 		if rec.IncomingByType == nil {
@@ -564,6 +690,9 @@ func (d *TickDiagnostics) ObserveIncoming(msgType uint8) {
 		rec.IncomingByType[name]++
 		if msgType == protocol.MsgEventAck {
 			rec.AckArrivals++
+		}
+		if msgType == protocol.MsgEventAckBatch {
+			rec.AckBatchArrivals++
 		}
 	}
 }
