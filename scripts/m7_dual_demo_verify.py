@@ -208,12 +208,12 @@ def main():
     # M7-05 §G strong constraints: actual skill submission -> skill id HIT ->
     # slowed status application/duration/expiry and both clients observing
     # the same server ticks. Key presses alone are not accepted as proof.
-    pa = A.get("protocol_info") or {}
-    pb = B.get("protocol_info") or {}
+    proto_a = A.get("protocol_info") or {}
+    proto_b = B.get("protocol_info") or {}
     if expected_wire in (3, 4):
         chk("both_clients_same_wire_version",
-            int(pa.get("wire_version", 0)) == expected_wire and int(pb.get("wire_version", 0)) == expected_wire,
-            f"A={pa.get('wire_version')} B={pb.get('wire_version')} expected={expected_wire}")
+            int(proto_a.get("wire_version", 0)) == expected_wire and int(proto_b.get("wire_version", 0)) == expected_wire,
+            f"A={proto_a.get('wire_version')} B={proto_b.get('wire_version')} expected={expected_wire}")
     for label, r in (("A", A), ("B", B)):
         st = r.get("status_summary") or {}
         ah = r.get("ability_hits") or {}
@@ -394,7 +394,7 @@ def main():
         "expected_wire_version": expected_wire,
         "status_summary": {"A": sa, "B": sb, "server_metrics": srv},
         "protocol_stats": {
-            "A": pa, "B": pb, "filler": filler,
+            "A": proto_a, "B": proto_b, "filler": filler,
             "server": {k: zone_vals.get(k) for k in (
                 "tickfire_zone_event_single_datagrams", "tickfire_zone_event_batch_datagrams",
                 "tickfire_zone_event_batch_events", "tickfire_zone_event_ack_datagrams",
