@@ -187,6 +187,20 @@ type bot struct {
 	// inputLead is how many ticks ahead of the newest snapshot the bot numbers
 	// its inputs (the real client's TickSync lead); 1 on a zero-RTT link.
 	inputLead int
+
+	// M7-06 D: optional v4 batch/ACK client support (defaults to v3).
+	requestedVersion    uint8
+	version             uint8 // negotiated wire version
+	welcomeVersion      uint8
+	welcomeCaps         uint8
+	eventBatch          bool
+	ackBatch            bool
+	eventBatchDatagrams int
+	eventBatchEvents    int
+	ackBatchDatagrams   int
+	ackBatchItems       int
+	ackSingleDatagrams  int
+	ackSingleItems      int
 }
 
 func newBot(t testing.TB, addr *net.UDPAddr) *bot {
@@ -196,15 +210,49 @@ func newBot(t testing.TB, addr *net.UDPAddr) *bot {
 // newBotMode is newBot with an explicit auto-ack mode (set before the
 // receive goroutine starts, so the flag is never written concurrently).
 func newBotMode(t testing.TB, addr *net.UDPAddr, autoAck bool) *bot {
+	return newBotVersion(t, addr, autoAck, protocol.Version)
+}
+
+func newBotVersion(t testing.TB, addr *net.UDPAddr, autoAck bool, version uint8) *bot {
 	conn, err := net.DialUDP("udp", nil, addr)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if version == 0 {
+		version = protocol.Version
+	}
 	b := &bot{t: t, conn: conn, serverAddr: addr, closed: make(chan struct{}),
-		autoAck: autoAck, asm: protocol.NewSnapshotAssembler()}
+		autoAck: autoAck, asm: protocol.NewSnapshotAssembler(),
+		requestedVersion: version, version: version}
 	go b.recvLoop()
 	t.Cleanup(b.close)
 	return b
+}
+
+type botProtocolInfo struct {
+	Version             uint8
+	WelcomeVersion      uint8
+	WelcomeCaps         uint8
+	EventBatch          bool
+	AckBatch            bool
+	EventBatchDatagrams int
+	EventBatchEvents    int
+	AckBatchDatagrams   int
+	AckBatchItems       int
+	AckSingleDatagrams  int
+	AckSingleItems      int
+}
+
+func (b *bot) protocolInfo() botProtocolInfo {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return botProtocolInfo{
+		Version: b.version, WelcomeVersion: b.welcomeVersion, WelcomeCaps: b.welcomeCaps,
+		EventBatch: b.eventBatch, AckBatch: b.ackBatch,
+		EventBatchDatagrams: b.eventBatchDatagrams, EventBatchEvents: b.eventBatchEvents,
+		AckBatchDatagrams: b.ackBatchDatagrams, AckBatchItems: b.ackBatchItems,
+		AckSingleDatagrams: b.ackSingleDatagrams, AckSingleItems: b.ackSingleItems,
+	}
 }
 
 func (b *bot) close() {
@@ -234,8 +282,13 @@ func (b *bot) recvLoop() {
 		b.mu.Lock()
 		switch hdr.Type {
 		case protocol.MsgWelcome:
-			if _, w, err := protocol.DecodeWelcome(buf[:n]); err == nil {
+			if hdrv, w, err := protocol.DecodeWelcome(buf[:n]); err == nil {
 				b.sessionID = hdr.SessionID
+				b.welcomeVersion = hdrv.Version
+				b.welcomeCaps = w.Capabilities
+				b.version = hdrv.Version
+				b.eventBatch = hdrv.Version == protocol.VersionV4 && w.Capabilities&protocol.CapEventBatch != 0
+				b.ackBatch = b.eventBatch && w.Capabilities&protocol.CapEventAckBatch != 0
 				b.welcomes = append(b.welcomes, w)
 			}
 		case protocol.MsgReject:
@@ -268,13 +321,63 @@ func (b *bot) recvLoop() {
 					// per-event ACK contract). Inline header build: we hold
 					// b.mu and nextHeader takes it.
 					b.seq++
+					ver := b.version
+					if ver == 0 {
+						ver = protocol.Version
+					}
 					ack, err := protocol.EncodeEventAck(protocol.Header{
-						Magic: protocol.Magic, Version: protocol.Version,
+						Magic: protocol.Magic, Version: ver,
 						Type: protocol.MsgEventAck, SessionID: b.sessionID,
 						Sequence: b.seq,
 					}, protocol.EventAck{Seq: e.Seq})
 					if err == nil {
-						_, _ = b.conn.Write(ack)
+						if _, werr := b.conn.Write(ack); werr == nil {
+							b.ackSingleDatagrams++
+							b.ackSingleItems++
+						}
+					}
+				}
+			}
+		case protocol.MsgEventBatch:
+			if _, evs, err := protocol.DecodeEventBatch(buf[:n]); err == nil {
+				b.eventBatchDatagrams++
+				b.eventBatchEvents += len(evs)
+				seqs := make([]uint32, 0, len(evs))
+				for _, e := range evs {
+					b.events = append(b.events, e)
+					seqs = append(seqs, e.Seq)
+				}
+				if b.autoAck && len(seqs) > 0 {
+					if b.ackBatch {
+						b.seq++
+						ack, aerr := protocol.EncodeEventAckBatch(protocol.Header{
+							Magic: protocol.Magic, Version: protocol.VersionV4,
+							Type: protocol.MsgEventAckBatch, SessionID: b.sessionID, Sequence: b.seq,
+						}, protocol.EventAckBatch{Seqs: seqs})
+						if aerr == nil {
+							if _, werr := b.conn.Write(ack); werr == nil {
+								b.ackBatchDatagrams++
+								b.ackBatchItems += len(seqs)
+							}
+						}
+					} else {
+						ver := b.version
+						if ver == 0 {
+							ver = protocol.Version
+						}
+						for _, seq := range seqs {
+							b.seq++
+							ack, aerr := protocol.EncodeEventAck(protocol.Header{
+								Magic: protocol.Magic, Version: ver,
+								Type: protocol.MsgEventAck, SessionID: b.sessionID, Sequence: b.seq,
+							}, protocol.EventAck{Seq: seq})
+							if aerr == nil {
+								if _, werr := b.conn.Write(ack); werr == nil {
+									b.ackSingleDatagrams++
+									b.ackSingleItems++
+								}
+							}
+						}
 					}
 				}
 			}
@@ -438,8 +541,12 @@ func (b *bot) nextHeader(t uint8) protocol.Header {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.seq++
+	ver := b.version
+	if ver == 0 {
+		ver = protocol.Version
+	}
 	return protocol.Header{
-		Magic: protocol.Magic, Version: protocol.Version, Type: t,
+		Magic: protocol.Magic, Version: ver, Type: t,
 		SessionID: b.sessionID, Sequence: b.seq,
 	}
 }
@@ -450,8 +557,12 @@ func (b *bot) auth(ticket string) error {
 	b.resetAssembly()
 	b.mu.Lock()
 	b.seq++
+	ver := b.requestedVersion
+	if ver == 0 {
+		ver = protocol.Version
+	}
 	header := protocol.Header{
-		Magic: protocol.Magic, Version: protocol.Version, Type: protocol.MsgAuth,
+		Magic: protocol.Magic, Version: ver, Type: protocol.MsgAuth,
 		SessionID: b.sessionID, Sequence: b.seq,
 	}
 	nonce := uint64(b.seq)

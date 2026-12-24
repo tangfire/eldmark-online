@@ -56,6 +56,11 @@ var _auth_done: bool = false
 var _auth_deadline_us: int = 0
 var _auth_first_tick: int = -999999
 var _auth_fallback_done: bool = false
+var _auth_first_us: int = 0
+var _welcome_elapsed_ms: float = -1.0
+var _fallback_reason: String = ""
+var _fallback_elapsed_ms: float = -1.0
+var _reject_code: int = -1
 ## M7-05 protocol v4 (event batch / ACK batch) negotiation. preferred_protocol_version
 ## may be set to GoProtocol.VERSION_V4 before connect_to (default v3 so existing
 ## behavior/tests stay byte-identical). The server's WELCOME decides the final
@@ -68,6 +73,12 @@ var _event_batch_datagrams: int = 0
 var _event_batch_events: int = 0
 var _ack_batch_datagrams: int = 0
 var _ack_batch_items: int = 0
+var _ack_single_datagrams: int = 0
+var _ack_single_items: int = 0
+var _events_delivered: int = 0
+var _duplicate_events_suppressed: int = 0
+var _single_event_datagrams: int = 0
+var _single_event_events: int = 0
 var _leave_close_at: int = -1
 # _now_tick, _app_in and _app_out are inherited from NetTransport.
 var _last_ping_tick: int = -999999
@@ -229,6 +240,8 @@ func send_auth(_peer_id: int, bytes: PackedByteArray) -> Error:
 	_auth_packet = out.duplicate()
 	_last_auth_tick = _now_tick
 	_auth_first_tick = _now_tick
+	if _auth_first_us == 0:
+		_auth_first_us = Time.get_ticks_usec()
 	_send_our(out, true)
 	_state = St.AUTH_SENT
 	_auth_deadline_us = Time.get_ticks_usec() + AUTH_TIMEOUT_TICKS * 16666
@@ -300,6 +313,8 @@ func poll(now_tick: int) -> void:
 		# v3 with the same ticket/nonce and continue on the v3 wire contract.
 		_auth_fallback_done = true
 		_wire_version = GoProtocol.VERSION_V3
+		_fallback_reason = "timeout"
+		_fallback_elapsed_ms = float(Time.get_ticks_usec() - _auth_first_us) / 1000.0
 		_auth_packet.encode_u8(2, GoProtocol.VERSION_V3)
 		_last_auth_tick = now_tick
 		_send_our(_auth_packet, true)
@@ -393,6 +408,11 @@ func _reset_session() -> void:
 	_last_auth_tick = -999999
 	_auth_first_tick = -999999
 	_auth_fallback_done = false
+	_auth_first_us = 0
+	_welcome_elapsed_ms = -1.0
+	_fallback_reason = ""
+	_fallback_elapsed_ms = -1.0
+	_reject_code = -1
 	_wire_version = preferred_protocol_version
 	_event_batch = false
 	_ack_batch = false
@@ -400,6 +420,12 @@ func _reset_session() -> void:
 	_event_batch_events = 0
 	_ack_batch_datagrams = 0
 	_ack_batch_items = 0
+	_ack_single_datagrams = 0
+	_ack_single_items = 0
+	_events_delivered = 0
+	_duplicate_events_suppressed = 0
+	_single_event_datagrams = 0
+	_single_event_events = 0
 	_leave_close_at = -1
 	_last_ping_tick = -999999
 	# M6-1C §2: a session switch starts a fresh frame/gap window — the old
@@ -459,6 +485,8 @@ func _send_input_batch(batch: NetMessages.InputBatch) -> void:
 
 
 func _send_event_ack(seq: int) -> void:
+	_ack_single_datagrams += 1
+	_ack_single_items += 1
 	_send_our(GoProtocol.encode_event_ack(seq), false)
 
 
@@ -491,6 +519,18 @@ func get_go_protocol_info() -> Dictionary:
 		"event_batch_events": _event_batch_events,
 		"ack_batch_datagrams": _ack_batch_datagrams,
 		"ack_batch_items": _ack_batch_items,
+		"ack_single_datagrams": _ack_single_datagrams,
+		"ack_single_items": _ack_single_items,
+		"events_delivered": _events_delivered,
+		"duplicate_events_suppressed": _duplicate_events_suppressed,
+		"single_event_datagrams": _single_event_datagrams,
+		"single_event_events": _single_event_events,
+		"fallback_reason": _fallback_reason,
+		"fallback_elapsed_ms": _fallback_elapsed_ms,
+		"welcome_elapsed_ms": _welcome_elapsed_ms,
+		"reject_code": _reject_code,
+		"auth_fallback_done": _auth_fallback_done,
+		"event_apply_gaps": event_apply_gaps,
 		"malformed": _malformed,
 		"dropped_in": _dropped_in,
 	}
@@ -546,6 +586,7 @@ func _on_welcome(packet: PackedByteArray) -> void:
 	_wire_version = packet.decode_u8(2)
 	if _wire_version != GoProtocol.VERSION_V3 and _wire_version != GoProtocol.VERSION_V4:
 		_wire_version = GoProtocol.VERSION_V3
+	_welcome_elapsed_ms = float(Time.get_ticks_usec() - _auth_first_us) / 1000.0 if _auth_first_us > 0 else -1.0
 	var caps: int = int(w.get("capabilities", 0))
 	_event_batch = _wire_version == GoProtocol.VERSION_V4 and (caps & GoProtocol.CAP_EVENT_BATCH) != 0
 	_ack_batch = _event_batch and (caps & GoProtocol.CAP_EVENT_ACK_BATCH) != 0
@@ -569,6 +610,20 @@ func _on_reject(packet: PackedByteArray) -> void:
 	var r: Dictionary = GoProtocol.decode_reject(packet)
 	if r.is_empty():
 		_malformed += 1
+		return
+	_reject_code = int(r["code"])
+	# Explicit version-unsupported rejection for a v4 AUTH: retry once as v3
+	# with the SAME ticket/nonce packet (no new ticket). Every other reject
+	# code is a business/admission failure and must NOT trigger a protocol
+	# downgrade retry.
+	if _reject_code == GoProtocol.REJECT_VERSION and _wire_version == GoProtocol.VERSION_V4 and not _auth_fallback_done:
+		_auth_fallback_done = true
+		_wire_version = GoProtocol.VERSION_V3
+		_fallback_reason = "reject_version"
+		_fallback_elapsed_ms = float(Time.get_ticks_usec() - _auth_first_us) / 1000.0
+		_auth_packet.encode_u8(2, GoProtocol.VERSION_V3)
+		_last_auth_tick = _now_tick
+		_send_our(_auth_packet, true)
 		return
 	var reject := NetMessages.Reject.new()
 	reject.result = _map_reject_code(r["code"])
@@ -900,6 +955,8 @@ func _on_event(packet: PackedByteArray) -> void:
 	if d.is_empty():
 		_malformed += 1
 		return
+	_single_event_datagrams += 1
+	_single_event_events += 1
 	var seq: int = d["seq"]
 	# Transport-level ack on EVERY arrival (first copy and retransmit) —
 	# independent of playout: a lost ack is recovered by the server's
@@ -942,8 +999,10 @@ func _accept_event_dict(d: Dictionary) -> void:
 	var seq: int = int(d["seq"])
 	# Already delivered? (behind the playout cursor — wrap-safe distance.)
 	if _delta_seq(_next_event_seq, seq) > 0:
+		_duplicate_events_suppressed += 1
 		return
 	if _event_buffer.has(seq):
+		_duplicate_events_suppressed += 1
 		return # duplicate of an event still waiting for its predecessors
 	_event_buffer[seq] = d
 	if _event_head_wait_us == 0 and not _event_buffer.has(_next_event_seq):
@@ -1002,6 +1061,7 @@ func _delta_seq(a: int, b: int) -> int:
 ## Hands one decoded event to the application (the ordered playout's
 ## delivery point).
 func _deliver_event_dict(d: Dictionary) -> void:
+	_events_delivered += 1
 	match d["kind"]:
 		GoProtocol.EVENT_SPAWN:
 			_emit_spawn(d)

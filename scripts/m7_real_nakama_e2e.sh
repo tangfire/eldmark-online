@@ -195,17 +195,22 @@ fortress_metrics() { # tag
 # The bandit is an explicitly recorded acceptance fixture (passive, 100 HP,
 # 8 s respawn); real starter inventory/equip RPCs, real join_zone tickets,
 # real combat and the real KillRewardSink -> real Nakama persist the rewards.
-start_player_zone() {
+start_player_zone() { # tag [v3|v4]
+  local tag="${1:-player}" mode="${2:-v3}"
+  local extra=()
+  if [ "$mode" = "v4" ]; then
+    extra=( -event-batch -event-ack-batch )
+  fi
   ( cd "$ROOT/go-zone-server" && exec "$OUT/go-zone$EXE" \
     -addr "127.0.0.1:$ZPORT" -metrics "127.0.0.1:$MPORT" -ticket-key "$KEY" \
-    -zone vado_gris -dummy=false -max-players 16 \
+    -zone vado_gris -dummy=false -max-players 16 -run-id "$tag" \
     -npc -npc-respawn 8s -npc-passive \
     -nakama-addr "127.0.0.1:$HTTP" -nakama-server-key "${NAKAMA_SERVER_KEY:-defaultkey}" \
-    -heartbeat 2s ) > "$OUT/zone-player.log" 2>&1 &
+    -heartbeat 2s "${extra[@]}" ) > "$OUT/zone-$tag.log" 2>&1 &
   ZPID=$!
   for _ in $(seq 1 150); do
-    if curl -fsS --max-time 1 "http://127.0.0.1:$MPORT/metrics" > "$OUT/metrics-player-zone.txt" 2>/dev/null \
-        && grep -q '^tickfire_zone_ticks ' "$OUT/metrics-player-zone.txt"; then
+    if curl -fsS --max-time 1 "http://127.0.0.1:$MPORT/metrics" > "$OUT/metrics-$tag-zone.txt" 2>/dev/null \
+        && grep -q '^tickfire_zone_ticks ' "$OUT/metrics-$tag-zone.txt"; then
       return 0
     fi
     sleep 0.1
@@ -294,6 +299,43 @@ fi
 note "$(grep -E '^(--- PASS|    progression_test)' "$OUT/progression-settle.log" | tr '\n' ' ' || true)"
 stop_zone
 
+# ------------------------------------------- L2c v4 dual-batch real UDP
+note "== L2c v4 dual-batch: isolated Go Zone (-event-batch -event-ack-batch) + two real UDP clients -> real Nakama/PostgreSQL =="
+ZRUN_V4="${ZRUN}v4"
+export REAL_ZONE_E2E=1 NAKAMA_HTTP="127.0.0.1:$HTTP" ZONE_ADDR="127.0.0.1:$ZPORT" \
+  ZONE_TICKET_KEY="$KEY" ZONE_METRICS_URL="http://127.0.0.1:$MPORT/metrics" \
+  REAL_ZONE_RUN="$ZRUN_V4" REAL_ZONE_EXPECT="$OUT/real_zone_v4_expect.json" REAL_ZONE_EVENT_BATCH=1
+start_player_zone player-v4 v4 || finish FAIL "player-zone-v4-start" 1 "real v4 player zone process did not expose metrics"
+if ! ( cd "$ROOT/go-zone-server" && go test -count=1 -v -timeout 180s -run '^TestRealZoneProgression$' ./internal/e2e ) \
+  > "$OUT/real-zone-v4-phase1.log" 2>&1; then
+  note "FAIL real-zone-v4-phase1: $(grep -E 'real_zone_m7_03_test.go:[0-9]+:|^--- FAIL|^FAIL|panic:|timeout' "$OUT/real-zone-v4-phase1.log" | tail -n 8 | tr '\n' ' ' | cut -c1-1200)"
+  note "zone-player-v4 tail: $(tail -n 4 "$OUT/zone-player-v4.log" | tr '\n' ' ' | cut -c1-500)"
+  finish FAIL "real-zone-v4-phase1" 1 "real v4 process/two UDP client progression failed (see real-zone-v4-phase1.log)"
+fi
+note "OK   v4 phase1: $(grep -E 'protocol mode v4|REAL_ZONE_PHASE1_OK|kill #[0-9]' "$OUT/real-zone-v4-phase1.log" | sed 's/^.*real_zone_m7_03_test.go:[0-9]*: //' | tr '\n' ' ')"
+curl -fsS --max-time 2 "http://127.0.0.1:$MPORT/metrics" > "$OUT/metrics-player-v4-zone.txt" 2>/dev/null || true
+note "OK   v4 server metrics: $(grep -E '^(tickfire_zone_event_single_datagrams|tickfire_zone_event_batch_datagrams|tickfire_zone_event_batch_events|tickfire_zone_event_ack_datagrams|tickfire_zone_event_ack_batch_datagrams|tickfire_zone_event_ack_items|tickfire_zone_event_batch_encode_errors|tickfire_zone_events_queue_rejected|tickfire_zone_kick_overflow|tickfire_zone_event_ack_batches_throttled) ' "$OUT/metrics-player-v4-zone.txt" | tr '\n' ' ')"
+"$PY" - "$OUT/metrics-player-v4-zone.txt" <<'PYCHECK' || finish FAIL "player-zone-v4-metrics" 1 "v4 server metrics missing batch/ack non-zero"
+import sys
+vals = {}
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    p = line.split()
+    if len(p) == 2 and not p[0].startswith("#"):
+        try: vals[p[0]] = int(float(p[1]))
+        except ValueError: pass
+need = ["tickfire_zone_event_batch_datagrams", "tickfire_zone_event_batch_events",
+        "tickfire_zone_event_ack_batch_datagrams", "tickfire_zone_event_ack_items"]
+if any(vals.get(k, 0) <= 0 for k in need):
+    print("v4 metric non-zero check failed:", {k: vals.get(k) for k in need})
+    sys.exit(1)
+for k in ["tickfire_zone_event_batch_encode_errors", "tickfire_zone_events_queue_rejected",
+          "tickfire_zone_kick_overflow", "tickfire_zone_event_ack_batches_throttled"]:
+    if vals.get(k, 0) != 0:
+        print("v4 error metric non-zero:", k, vals.get(k)); sys.exit(1)
+PYCHECK
+stop_zone
+unset REAL_ZONE_EVENT_BATCH
+
 # ---------------------------------------------------------------- restart
 note "== PostgreSQL + Nakama restart on the SAME project volume =="
 "${DC[@]}" down >> "$LOG" 2>&1 || finish FAIL "compose-down" 1 "compose down failed"
@@ -345,6 +387,17 @@ if ! ( cd "$ROOT/go-zone-server" && \
   finish FAIL "real-zone-verify" 1 "real process/two UDP client restart readback failed (see real-zone-phase2.log)"
 fi
 note "$(grep -E 'REAL_ZONE_PHASE2_OK|restart verify' "$OUT/real-zone-phase2.log" | sed 's/^.*real_zone_m7_03_test.go:[0-9]*: //' | tr '\n' ' ')"
+
+if ! ( cd "$ROOT/go-zone-server" && \
+  REAL_ZONE_E2E=1 NAKAMA_HTTP="127.0.0.1:$HTTP" ZONE_TICKET_KEY="$KEY" \
+  ZONE_ADDR="127.0.0.1:$ZPORT" REAL_ZONE_RUN="$ZRUN_V4" REAL_ZONE_EXPECT="$OUT/real_zone_v4_expect.json" \
+  REAL_ZONE_EVENT_BATCH=1 \
+  go test -count=1 -v -timeout 120s -run '^TestRealZoneProgressionVerify$' ./internal/e2e ) \
+  > "$OUT/real-zone-v4-phase2.log" 2>&1; then
+  note "FAIL real-zone-v4-phase2: $(grep -E 'real_zone_m7_03_test.go:[0-9]+:|^--- FAIL|^FAIL|panic:|timeout' "$OUT/real-zone-v4-phase2.log" | tail -n 8 | tr '\n' ' ' | cut -c1-1200)"
+  finish FAIL "real-zone-v4-verify" 1 "real v4 process/two UDP client restart readback failed (see real-zone-v4-phase2.log)"
+fi
+note "OK   v4 phase2: $(grep -E 'REAL_ZONE_PHASE2_OK|restart verify' "$OUT/real-zone-v4-phase2.log" | sed 's/^.*real_zone_m7_03_test.go:[0-9]*: //' | tr '\n' ' ')"
 
 start_zone after_pg || finish FAIL "zone-start-after-pg" 1 "zone after PostgreSQL restart did not expose metrics"
 wait_metric after_pg '^game_fortress_persist_loaded [1-9]' \

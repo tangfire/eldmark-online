@@ -11,12 +11,76 @@ import argparse
 import json
 import math
 import os
+import re
 import sys
 
 
 def load(path):
     with open(path, "r", encoding="utf-8") as fh:
         return json.load(fh)
+
+
+def load_filler_protocol(d):
+    path = os.path.join(d, "godot_filler.log")
+    if not os.path.isfile(path):
+        return {}
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            if line.startswith("GODOT_GO_ZONE_PROBE_PROTOCOL "):
+                try:
+                    return json.loads(line[len("GODOT_GO_ZONE_PROBE_PROTOCOL "):].strip())
+                except Exception:  # noqa: BLE001
+                    return {}
+    return {}
+
+
+def load_zone_metrics(d):
+    path = os.path.join(d, "zone-metrics.txt")
+    vals = {}
+    accounts = {}
+    if not os.path.isfile(path):
+        return vals, accounts
+    pat = re.compile(r"^tickfire_zone_event_session\{([^}]*)\}\s+1$")
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            m = pat.match(line)
+            if m:
+                kv = {}
+                for item in m.group(1).split(","):
+                    if "=" in item:
+                        k, v = item.split("=", 1)
+                        kv[k.strip()] = v.strip().strip('"')
+                try:
+                    sid = int(kv.get("session_id", "0"))
+                except ValueError:
+                    continue
+                if sid > 0:
+                    def gi(k, default=0):
+                        try:
+                            return int(kv.get(k, default))
+                        except ValueError:
+                            return default
+                    accounts[sid] = {
+                        "session_id": sid, "protocol_version": gi("protocol_version"),
+                        "closed": kv.get("closed", "false") == "true",
+                        "close_reason": gi("close_reason"), "first_seq": gi("first_seq"),
+                        "last_seq": gi("last_seq"), "enqueued": gi("enqueued"),
+                        "acked": gi("acked"), "retransmitted": gi("retransmitted"),
+                        "dropped": gi("dropped"), "removed_on_close": gi("removed_on_close"),
+                        "queue_rejected": gi("queue_rejected"), "pending": gi("pending"),
+                    }
+                continue
+            parts = line.split()
+            if len(parts) != 2 or "{" in parts[0]:
+                continue
+            try:
+                vals[parts[0]] = float(parts[1])
+            except ValueError:
+                pass
+    return vals, accounts
 
 
 def interp_at(samples, tick):
@@ -69,9 +133,39 @@ def main():
             if expected_wire == 4:
                 chk(f"{label}_event_batch_negotiated", bool(pinfo.get("event_batch")),
                     f"event_batch={pinfo.get('event_batch')} ack_batch={pinfo.get('ack_batch')}")
+                chk(f"{label}_both_capabilities", bool(pinfo.get("event_batch")) and bool(pinfo.get("ack_batch")),
+                    f"event_batch={pinfo.get('event_batch')} ack_batch={pinfo.get('ack_batch')}")
+                ebd = int(pinfo.get("event_batch_datagrams", 0))
+                ebe = int(pinfo.get("event_batch_events", 0))
+                abd = int(pinfo.get("ack_batch_datagrams", 0))
+                abi = int(pinfo.get("ack_batch_items", 0))
+                chk(f"{label}_event_batch_observed", ebd > 0 and ebe > 0,
+                    f"event_batch_datagrams={ebd} event_batch_events={ebe} single_event_events={pinfo.get('single_event_events')}")
+                chk(f"{label}_ack_batch_observed", abd > 0 and abi > 0 and abi >= ebe,
+                    f"ack_batch_datagrams={abd} ack_batch_items={abi} event_batch_events={ebe} "
+                    f"ack_single_datagrams={pinfo.get('ack_single_datagrams')} ack_single_items={pinfo.get('ack_single_items')}")
+                delivered = int(pinfo.get("events_delivered", 0))
+                dup = int(pinfo.get("duplicate_events_suppressed", 0))
+                arrival = ebe + int(pinfo.get("single_event_events", 0))
+                chk(f"{label}_wire_event_accounting",
+                    delivered + dup == arrival and int(pinfo.get("event_apply_gaps", 0)) == 0 and delivered > 0,
+                    f"delivered={delivered} duplicate_suppressed={dup} wire_arrivals={arrival} "
+                    f"apply_gaps={pinfo.get('event_apply_gaps')}")
             else:
                 chk(f"{label}_v3_no_event_batch", not bool(pinfo.get("event_batch")) and not bool(pinfo.get("ack_batch")),
                     f"event_batch={pinfo.get('event_batch')} ack_batch={pinfo.get('ack_batch')}")
+                chk(f"{label}_v3_single_acks",
+                    int(pinfo.get("ack_single_datagrams", 0)) > 0 and int(pinfo.get("ack_single_items", 0)) > 0
+                    and int(pinfo.get("event_batch_datagrams", 0)) == 0 and int(pinfo.get("ack_batch_datagrams", 0)) == 0,
+                    f"ack_single_datagrams={pinfo.get('ack_single_datagrams')} ack_single_items={pinfo.get('ack_single_items')} "
+                    f"event_batch_datagrams={pinfo.get('event_batch_datagrams')} ack_batch_datagrams={pinfo.get('ack_batch_datagrams')}")
+                delivered = int(pinfo.get("events_delivered", 0))
+                dup = int(pinfo.get("duplicate_events_suppressed", 0))
+                arrival = int(pinfo.get("single_event_events", 0))
+                chk(f"{label}_wire_event_accounting",
+                    delivered + dup == arrival and int(pinfo.get("event_apply_gaps", 0)) == 0 and delivered > 0,
+                    f"delivered={delivered} duplicate_suppressed={dup} wire_arrivals={arrival} "
+                    f"apply_gaps={pinfo.get('event_apply_gaps')}")
         chk(f"{label}_entered_world", bool(r.get("entered_world")), r.get("entered_world"))
         chk(f"{label}_zone_vado_gris", r.get("zone") == "vado_gris", r.get("zone"))
         chk(f"{label}_in_world_ever", bool(r.get("entered_world")) and r.get("net_id", 0) > 0,
@@ -148,21 +242,81 @@ def main():
         and int(sa.get("duration_ticks", 0)) == 180,
         f"A=({sa.get('applied_tick')},{sa.get('until_tick')}) B=({sb.get('applied_tick')},{sb.get('until_tick')}) duration={sa.get('duration_ticks')}")
     # Server-side status result read from zone-metrics.txt (same run dir).
-    metrics_path = os.path.join(d, "zone-metrics.txt")
-    srv = {}
-    if os.path.isfile(metrics_path):
-        with open(metrics_path, "r", encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                parts = line.split()
-                if len(parts) == 2 and parts[0] in ("game_status_applied", "game_status_removed", "game_status_pulses", "game_live_status_effects"):
-                    try:
-                        srv[parts[0]] = float(parts[1])
-                    except ValueError:
-                        pass
+    zone_vals, zone_accounts = load_zone_metrics(d)
+    srv = {k: zone_vals[k] for k in ("game_status_applied", "game_status_removed", "game_status_pulses", "game_live_status_effects") if k in zone_vals}
     chk("server_status_applied_and_removed",
         srv.get("game_status_applied", 0) >= 1 and srv.get("game_status_removed", 0) >= 1,
         f"game_status_applied={srv.get('game_status_applied')} game_status_removed={srv.get('game_status_removed')} "
         f"game_status_pulses={srv.get('game_status_pulses')} live_status_effects={srv.get('game_live_status_effects')}")
+
+    # M7-06 D: separate A/B/filler/server protocol + ACK + lifecycle accounting.
+    filler = load_filler_protocol(d)
+    chk("filler_protocol_present", isinstance(filler, dict) and int(filler.get("wire_version", 0)) in (3, 4),
+        f"wire={filler.get('wire_version')} event_batch={filler.get('event_batch')} ack_batch={filler.get('ack_batch')}")
+    chk("filler_short_client_v3", int(filler.get("wire_version", 0)) == 3 and not bool(filler.get("event_batch")),
+        f"wire={filler.get('wire_version')} event_batch={filler.get('event_batch')} "
+        f"events_delivered={filler.get('events_delivered')} ack_single_dgrams={filler.get('ack_single_datagrams')}")
+    if expected_wire == 4:
+        chk("server_v4_batches_observed",
+            zone_vals.get("tickfire_zone_event_batch_datagrams", 0) > 0 and
+            zone_vals.get("tickfire_zone_event_batch_events", 0) > 0 and
+            zone_vals.get("tickfire_zone_event_ack_batch_datagrams", 0) > 0 and
+            zone_vals.get("tickfire_zone_event_ack_items", 0) > 0,
+            f"event_batch_dgrams={zone_vals.get('tickfire_zone_event_batch_datagrams')} "
+            f"event_batch_events={zone_vals.get('tickfire_zone_event_batch_events')} "
+            f"ack_batch_dgrams={zone_vals.get('tickfire_zone_event_ack_batch_datagrams')} "
+            f"ack_items={zone_vals.get('tickfire_zone_event_ack_items')} "
+            f"single_event_dgrams={zone_vals.get('tickfire_zone_event_single_datagrams')} "
+            f"single_ack_dgrams={zone_vals.get('tickfire_zone_event_ack_datagrams')}")
+    elif expected_wire == 3:
+        chk("server_v3_no_batches",
+            zone_vals.get("tickfire_zone_event_batch_datagrams", 0) == 0 and
+            zone_vals.get("tickfire_zone_event_ack_batch_datagrams", 0) == 0 and
+            zone_vals.get("tickfire_zone_event_single_datagrams", 0) > 0 and
+            zone_vals.get("tickfire_zone_event_ack_datagrams", 0) > 0,
+            f"event_batch_dgrams={zone_vals.get('tickfire_zone_event_batch_datagrams')} "
+            f"ack_batch_dgrams={zone_vals.get('tickfire_zone_event_ack_batch_datagrams')} "
+            f"single_event_dgrams={zone_vals.get('tickfire_zone_event_single_datagrams')} "
+            f"single_ack_dgrams={zone_vals.get('tickfire_zone_event_ack_datagrams')}")
+    srv_enq = int(zone_vals.get("tickfire_zone_events_enqueued", 0))
+    srv_ack = int(zone_vals.get("tickfire_zone_events_acked", 0))
+    srv_pending = int(zone_vals.get("tickfire_zone_pending_events", 0))
+    srv_drop = int(zone_vals.get("tickfire_zone_events_dropped", 0))
+    srv_removed = int(zone_vals.get("tickfire_zone_events_removed_on_close", 0))
+    acc_enq = sum(a["enqueued"] for a in zone_accounts.values())
+    acc_ack = sum(a["acked"] for a in zone_accounts.values())
+    acc_pending = sum(a["pending"] for a in zone_accounts.values())
+    acc_drop = sum(a["dropped"] for a in zone_accounts.values())
+    acc_removed = sum(a["removed_on_close"] for a in zone_accounts.values())
+    chk("server_event_accounting_balanced",
+        srv_enq == srv_ack + srv_pending + srv_drop + srv_removed and
+        srv_enq == acc_enq and srv_ack == acc_ack and srv_pending == acc_pending and
+        srv_drop == acc_drop and srv_removed == acc_removed,
+        f"metrics enq={srv_enq} acked={srv_ack} pending={srv_pending} dropped={srv_drop} removed_on_close={srv_removed}; "
+        f"accounts enq={acc_enq} acked={acc_ack} pending={acc_pending} dropped={acc_drop} removed_close={acc_removed}")
+    closed_accounts = [a for a in zone_accounts.values() if a["closed"]]
+    chk("server_closed_sessions_accounted",
+        len(zone_accounts) >= 3 and len(closed_accounts) == len(zone_accounts) and
+        all(a["pending"] == 0 for a in zone_accounts.values()),
+        f"accounts={len(zone_accounts)} closed={len(closed_accounts)} pending={acc_pending} "
+        f"removed_on_close={acc_removed} protocols={sorted(a['protocol_version'] for a in zone_accounts.values())}")
+    v4_accounts = [a for a in zone_accounts.values() if a["protocol_version"] == 4]
+    v3_accounts = [a for a in zone_accounts.values() if a["protocol_version"] == 3]
+    if expected_wire == 4:
+        chk("server_mixed_v4_and_v3_sessions", len(v4_accounts) >= 2 and len(v3_accounts) >= 1,
+            f"v4_sessions={len(v4_accounts)} v3_sessions={len(v3_accounts)}")
+    else:
+        chk("server_v3_sessions", len(v4_accounts) == 0 and len(v3_accounts) >= 3,
+            f"v4_sessions={len(v4_accounts)} v3_sessions={len(v3_accounts)}")
+    chk("server_no_error_counters",
+        zone_vals.get("tickfire_zone_event_batch_encode_errors", 0) == 0 and
+        zone_vals.get("tickfire_zone_events_queue_rejected", 0) == 0 and
+        zone_vals.get("tickfire_zone_kick_overflow", 0) == 0 and
+        zone_vals.get("tickfire_zone_event_ack_batches_throttled", 0) == 0,
+        f"encode_errors={zone_vals.get('tickfire_zone_event_batch_encode_errors')} "
+        f"queue_rejected={zone_vals.get('tickfire_zone_events_queue_rejected')} "
+        f"kick_overflow={zone_vals.get('tickfire_zone_kick_overflow')} "
+        f"ack_throttled={zone_vals.get('tickfire_zone_event_ack_batches_throttled')}")
 
     # Same NPC trajectory on both clients (raw snapshot sample positions).
     ta = {int(k): v for k, v in (A.get("npc_trajectories") or {}).items()}
@@ -239,6 +393,29 @@ def main():
         "combat_summary": {"hits": total_hits, "deaths": total_deaths, "respawns": total_respawns},
         "expected_wire_version": expected_wire,
         "status_summary": {"A": sa, "B": sb, "server_metrics": srv},
+        "protocol_stats": {
+            "A": pa, "B": pb, "filler": filler,
+            "server": {k: zone_vals.get(k) for k in (
+                "tickfire_zone_event_single_datagrams", "tickfire_zone_event_batch_datagrams",
+                "tickfire_zone_event_batch_events", "tickfire_zone_event_ack_datagrams",
+                "tickfire_zone_event_ack_batch_datagrams", "tickfire_zone_event_ack_items",
+                "tickfire_zone_events_enqueued", "tickfire_zone_events_acked",
+                "tickfire_zone_pending_events", "tickfire_zone_events_dropped",
+                "tickfire_zone_events_removed_on_close",
+                "tickfire_zone_event_batch_size_1", "tickfire_zone_event_batch_size_2_4",
+                "tickfire_zone_event_batch_size_5_8", "tickfire_zone_event_batch_size_9_16",
+                "tickfire_zone_event_batch_size_17_32", "tickfire_zone_event_batch_size_33_64")},
+        },
+        "server_accounts": sorted(zone_accounts.values(), key=lambda a: a["session_id"]),
+        "server_event_accounting": {
+            "enqueued": srv_enq, "acked": srv_ack, "pending": srv_pending,
+            "dropped": srv_drop, "removed_on_close": srv_removed,
+            "accounts_enqueued": acc_enq, "accounts_acked": acc_ack,
+            "accounts_pending": acc_pending, "accounts_dropped": acc_drop,
+            "accounts_removed_on_close": acc_removed, "accounts": len(zone_accounts),
+            "closed_accounts": len(closed_accounts), "v4_sessions": len(v4_accounts),
+            "v3_sessions": len(v3_accounts),
+        },
     }
     with open(args.out, "w", encoding="utf-8") as fh:
         json.dump(out, fh, indent=2, sort_keys=True)

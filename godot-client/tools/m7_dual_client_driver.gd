@@ -639,18 +639,28 @@ func _capture(tag: String) -> void:
 	_capture_busy = false
 
 
+func _capture_protocol_info() -> void:
+	if _client == null or not is_instance_valid(_client):
+		return
+	var trc: NetTransport = _client.get_transport()
+	if trc is GoZoneTransport:
+		var info: Dictionary = (trc as GoZoneTransport).get_go_protocol_info()
+		# A graceful LEAVE closes the transport and _reset_session() zeroes the
+		# per-session flags/counters. Never overwrite an already captured live
+		# view with such an all-zero reset view.
+		var reset_view: bool = int(info.get("events_delivered", 0)) == 0 \
+			and int(info.get("single_event_events", 0)) == 0 \
+			and int(info.get("event_batch_events", 0)) == 0 \
+			and int(info.get("event_batch_datagrams", 0)) == 0 \
+			and int(info.get("ack_single_datagrams", 0)) == 0 \
+			and int(info.get("ack_batch_datagrams", 0)) == 0 \
+			and not _protocol_info.is_empty()
+		if not reset_view:
+			_protocol_info = info
+
+
 func _write_report() -> void:
-	if _client != null and is_instance_valid(_client):
-		var trc: NetTransport = _client.get_transport()
-		if trc is GoZoneTransport:
-			var info: Dictionary = (trc as GoZoneTransport).get_go_protocol_info()
-			# A graceful LEAVE closes the transport before the report is written;
-			# _reset_session() clears the per-session negotiation flags. Keep the
-			# last in-world view (the verifier also cross-checks zone metrics).
-			var closed_after_negotiation: bool = not bool(info.get("event_batch", false)) \
-				and not _protocol_info.is_empty() and bool(_protocol_info.get("event_batch", false))
-			if not closed_after_negotiation:
-				_protocol_info = info
+	_capture_protocol_info()
 	var now := Time.get_ticks_msec()
 	var fps_min := 0.0
 	var fps_max := 0.0
@@ -743,6 +753,8 @@ var _report: Dictionary = {}
 func _finish_ok() -> void:
 	if _done:
 		return
+	# Capture final protocol and send/receive counters BEFORE leave/reset.
+	_capture_protocol_info()
 	_release_all()
 	_exit_code = 0
 	_leaving = true

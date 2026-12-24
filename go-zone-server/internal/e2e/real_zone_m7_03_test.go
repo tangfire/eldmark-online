@@ -40,6 +40,8 @@ type realZoneConfigT struct {
 	run        string
 	expectPath string
 	metricsURL string
+	eventBatch bool
+	protocol   string
 }
 
 func realZoneEnv(t *testing.T) realZoneConfigT {
@@ -53,6 +55,11 @@ func realZoneEnv(t *testing.T) realZoneConfigT {
 		run:        os.Getenv("REAL_ZONE_RUN"),
 		expectPath: os.Getenv("REAL_ZONE_EXPECT"),
 		metricsURL: os.Getenv("ZONE_METRICS_URL"),
+		eventBatch: os.Getenv("REAL_ZONE_EVENT_BATCH") == "1",
+		protocol:   "v3",
+	}
+	if cfg.eventBatch {
+		cfg.protocol = "v4-batch-ack"
 	}
 	if cfg.nakamaHTTP == "" || cfg.ticketKey == "" || cfg.run == "" || cfg.expectPath == "" {
 		t.Fatalf("set NAKAMA_HTTP, ZONE_TICKET_KEY, REAL_ZONE_RUN and REAL_ZONE_EXPECT")
@@ -114,6 +121,8 @@ type realZoneExpect struct {
 	KillsBy          map[string]int                `json:"kills_by"`
 	MetricsAtWrite   map[string]string             `json:"metrics_at_write"`
 	RewardRPCsByTest bool                          `json:"reward_rpcs_called_directly"`
+	Protocol         string                        `json:"protocol"`
+	ProtocolInfo     map[string]any                `json:"protocol_info,omitempty"`
 }
 
 func realZoneProfileOf(t *testing.T, nakamaHTTP, token, charID string) realZoneProfile {
@@ -233,7 +242,11 @@ func realZoneJoinActor(t *testing.T, cfg realZoneConfigT, key, suffix, name stri
 
 func realZoneConnectBot(t *testing.T, cfg realZoneConfigT, actor *realZoneActor) (*bot, protocol.Snapshot) {
 	t.Helper()
-	b := newBotMode(t, cfg.zoneAddr, true)
+	ver := protocol.VersionV3
+	if cfg.eventBatch {
+		ver = protocol.VersionV4
+	}
+	b := newBotVersion(t, cfg.zoneAddr, true, ver)
 	if err := b.auth(actor.Ticket); err != nil {
 		t.Fatalf("%s auth: %v", actor.Key, err)
 	}
@@ -243,6 +256,16 @@ func realZoneConnectBot(t *testing.T, cfg realZoneConfigT, actor *realZoneActor)
 	}
 	if w.ZoneID != "vado_gris" {
 		t.Fatalf("%s welcome zone=%q", actor.Key, w.ZoneID)
+	}
+	pi := b.protocolInfo()
+	if cfg.eventBatch {
+		if pi.Version != protocol.VersionV4 || pi.WelcomeVersion != protocol.VersionV4 ||
+			!pi.EventBatch || !pi.AckBatch ||
+			pi.WelcomeCaps&(protocol.CapEventBatch|protocol.CapEventAckBatch) != protocol.CapEventBatch|protocol.CapEventAckBatch {
+			t.Fatalf("%s v4 negotiation failed: %+v", actor.Key, pi)
+		}
+	} else if pi.Version != protocol.VersionV3 || pi.EventBatch || pi.AckBatch {
+		t.Fatalf("%s v3 negotiation failed: %+v", actor.Key, pi)
 	}
 	if err := b.ready(); err != nil {
 		t.Fatalf("%s ready: %v", actor.Key, err)
@@ -517,6 +540,49 @@ func TestRealZoneProgression(t *testing.T) {
 	if sessions != 2 {
 		t.Fatalf("active UDP sessions=%d want 2\n%s", sessions, metrics)
 	}
+	// M7-06 D: explicit protocol-mode assertions on both clients and server.
+	infoA, infoB := heroA.protocolInfo(), heroB.protocolInfo()
+	if cfg.eventBatch {
+		for name, pi := range map[string]botProtocolInfo{"heroA": infoA, "heroB": infoB} {
+			if pi.Version != protocol.VersionV4 || !pi.EventBatch || !pi.AckBatch ||
+				pi.EventBatchDatagrams == 0 || pi.EventBatchEvents == 0 ||
+				pi.AckBatchDatagrams == 0 || pi.AckBatchItems == 0 {
+				t.Fatalf("%s v4 batch/ack traffic missing: %+v", name, pi)
+			}
+		}
+		for _, key := range []string{"tickfire_zone_event_batch_datagrams", "tickfire_zone_event_batch_events",
+			"tickfire_zone_event_ack_batch_datagrams", "tickfire_zone_event_ack_items"} {
+			v, ok := realZoneMetricValue(metrics, key)
+			if !ok || v <= 0 {
+				t.Fatalf("server v4 metric %s=%d ok=%v, want >0\n%s", key, v, ok, metrics)
+			}
+		}
+		for _, key := range []string{"tickfire_zone_event_batch_encode_errors", "tickfire_zone_events_queue_rejected",
+			"tickfire_zone_kick_overflow", "tickfire_zone_event_ack_batches_throttled"} {
+			if v, _ := realZoneMetricValue(metrics, key); v != 0 {
+				t.Fatalf("server v4 error counter %s=%d, want 0", key, v)
+			}
+		}
+	} else {
+		for name, pi := range map[string]botProtocolInfo{"heroA": infoA, "heroB": infoB} {
+			if pi.Version != protocol.VersionV3 || pi.EventBatch || pi.AckBatch ||
+				pi.EventBatchDatagrams != 0 || pi.AckBatchDatagrams != 0 ||
+				pi.AckSingleDatagrams == 0 || pi.AckSingleItems == 0 {
+				t.Fatalf("%s v3 traffic unexpected: %+v", name, pi)
+			}
+		}
+		for _, key := range []string{"tickfire_zone_event_batch_datagrams", "tickfire_zone_event_ack_batch_datagrams"} {
+			if v, _ := realZoneMetricValue(metrics, key); v != 0 {
+				t.Fatalf("server v3 metric %s=%d, want 0", key, v)
+			}
+		}
+		for _, key := range []string{"tickfire_zone_event_single_datagrams", "tickfire_zone_event_ack_datagrams"} {
+			if v, ok := realZoneMetricValue(metrics, key); !ok || v <= 0 {
+				t.Fatalf("server v3 metric %s=%d ok=%v, want >0", key, v, ok)
+			}
+		}
+	}
+	t.Logf("protocol mode %s negotiated: heroA=%+v heroB=%+v", cfg.protocol, infoA, infoB)
 
 	state := realZoneExpect{
 		Run: cfg.run,
@@ -531,6 +597,17 @@ func TestRealZoneProgression(t *testing.T) {
 		},
 		KillsBy:          map[string]int{"heroA": 2, "heroB": 1},
 		RewardRPCsByTest: false,
+		Protocol:         cfg.protocol,
+		ProtocolInfo: map[string]any{
+			"heroA_wire_version": infoA.Version, "heroA_event_batch": infoA.EventBatch,
+			"heroA_ack_batch": infoA.AckBatch, "heroA_event_batch_datagrams": infoA.EventBatchDatagrams,
+			"heroA_event_batch_events": infoA.EventBatchEvents, "heroA_ack_batch_datagrams": infoA.AckBatchDatagrams,
+			"heroA_ack_batch_items": infoA.AckBatchItems, "heroA_ack_single_datagrams": infoA.AckSingleDatagrams,
+			"heroB_wire_version": infoB.Version, "heroB_event_batch": infoB.EventBatch,
+			"heroB_ack_batch": infoB.AckBatch, "heroB_event_batch_datagrams": infoB.EventBatchDatagrams,
+			"heroB_event_batch_events": infoB.EventBatchEvents, "heroB_ack_batch_datagrams": infoB.AckBatchDatagrams,
+			"heroB_ack_batch_items": infoB.AckBatchItems, "heroB_ack_single_datagrams": infoB.AckSingleDatagrams,
+		},
 		MetricsAtWrite: map[string]string{
 			"game_attacks_started":   strconv.FormatInt(attacks, 10),
 			"game_hits_resolved":     strconv.FormatInt(hits, 10),
@@ -545,8 +622,8 @@ func TestRealZoneProgression(t *testing.T) {
 	if err := os.WriteFile(cfg.expectPath, raw, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("REAL_ZONE_PHASE1_OK heroA xp=%d gold=%d; heroB xp=%d gold=%d; attacks=%d hits=%d deaths=%d sessions=%d",
-		heroAProfile.XPTotal, heroAProfile.Gold, heroBProfile.XPTotal, heroBProfile.Gold,
+	t.Logf("REAL_ZONE_PHASE1_OK protocol=%s heroA xp=%d gold=%d; heroB xp=%d gold=%d; attacks=%d hits=%d deaths=%d sessions=%d",
+		cfg.protocol, heroAProfile.XPTotal, heroAProfile.Gold, heroBProfile.XPTotal, heroBProfile.Gold,
 		attacks, hits, deaths, sessions)
 }
 
@@ -612,7 +689,7 @@ func TestRealZoneProgressionVerify(t *testing.T) {
 		t.Logf("restart verify %s: xp=%d gold=%d level=%d items=%d equipped=%v quests=%v",
 			key, got.XPTotal, got.Gold, got.Level, len(got.Items), got.Equipped, q.Completed)
 	}
-	t.Logf("REAL_ZONE_PHASE2_OK restart readback + fresh join_zone tickets")
+	t.Logf("REAL_ZONE_PHASE2_OK protocol=%s restart readback + fresh join_zone tickets", cfg.protocol)
 }
 
 func absf(v float64) float64 {

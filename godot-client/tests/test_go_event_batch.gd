@@ -52,6 +52,65 @@ class BatchSpy extends GoZoneTransport:
 		return out
 
 
+class AuthSpy extends GoZoneTransport:
+	var sent: Array = []
+	var failed: bool = false
+
+	func _init() -> void:
+		_socket = PacketPeerUDP.new()
+
+	func close() -> void:
+		# poll() calls close() on the final auth timeout; overriding avoids a
+		# self-signal connection cycle that would leak this RefCounted spy.
+		failed = true
+		super.close()
+
+	func _read_packets() -> void:
+		pass
+
+	func _send_our(out: PackedByteArray, is_auth: bool) -> void:
+		var copy: PackedByteArray = out.duplicate()
+		if not is_auth:
+			copy.encode_u8(2, _wire_version)
+		sent.append(copy)
+
+
+func _auth_spy(version: int) -> AuthSpy:
+	var spy := AuthSpy.new()
+	spy._state = GoZoneTransport.St.CONNECTING
+	spy.preferred_protocol_version = version
+	spy._wire_version = version
+	var hello := NetMessages.Hello.new()
+	hello.protocol_version = NetProtocol.PROTOCOL_VERSION
+	hello.display_name = "AuthSpy"
+	hello.ticket = "ticket-same-nonce".to_utf8_buffer()
+	assert_eq(spy.send_auth(GoZoneTransport.SERVER_PEER, hello.encode()), OK, "send_auth")
+	return spy
+
+
+func _reject_packet(code: int, reason: String) -> PackedByteArray:
+	var out := PackedByteArray()
+	GoProtocol.write_header(out, GoProtocol.MSG_REJECT, 0, 0, 0, GoProtocol.VERSION_V3)
+	_app_u8(out, code)
+	var rb: PackedByteArray = reason.to_utf8_buffer()
+	_app_u16(out, rb.size())
+	out.append_array(rb)
+	return out
+
+
+func _welcome_packet(version: int, caps: int) -> PackedByteArray:
+	var w := PackedByteArray()
+	GoProtocol.write_header(w, GoProtocol.MSG_WELCOME, 9, 1, 0, version)
+	_app_u32(w, 10); _app_u32(w, 1); _app_u32(w, 3)
+	for i in 4:
+		_app_u32(w, 0)
+	_app_u16(w, 3); w.append_array("foo".to_utf8_buffer())
+	_app_u16(w, 1); w.append_array("a".to_utf8_buffer())
+	if version == GoProtocol.VERSION_V4:
+		_app_u8(w, caps)
+	return w
+
+
 func _spy(event_batch: bool, ack_batch: bool) -> BatchSpy:
 	var spy := BatchSpy.new()
 	spy._state = GoZoneTransport.St.CONNECTED
@@ -214,7 +273,16 @@ func test_batch_transport_ordered_dedup_and_one_ack_batch() -> void:
 	assert_eq(spy._ack_batch_items, 5, "duplicate seqs included in re-ack")
 	assert_eq(spy._event_batch_datagrams, 3, "three batch datagrams counted")
 	assert_eq(spy._event_batch_events, 5, "five event arrivals counted")
+	assert_eq(spy._events_delivered, 3, "three business deliveries")
+	assert_eq(spy._duplicate_events_suppressed, 2, "two duplicate arrivals suppressed")
+	assert_eq(spy._ack_single_datagrams, 0, "no single ACK in v4 batch+ack mode")
+	assert_eq(spy._single_event_datagrams, 0, "no single event datagrams")
 	assert_eq(spy.event_apply_gaps, 0, "no gaps")
+	var pinfo: Dictionary = spy.get_go_protocol_info()
+	assert_eq(int(pinfo.get("events_delivered", 0)), 3, "protocol info exposes delivered")
+	assert_eq(int(pinfo.get("duplicate_events_suppressed", 0)), 2, "protocol info exposes duplicates")
+	assert_eq(int(pinfo.get("ack_batch_items", 0)), 5, "protocol info exposes ACK items")
+	spy.free()
 
 
 func test_batch_transport_event_batch_only_acks_singly() -> void:
@@ -226,6 +294,10 @@ func test_batch_transport_event_batch_only_acks_singly() -> void:
 	assert_eq(spy.ack_single_seqs(), [1, 2], "single ACK seqs in arrival order")
 	assert_eq(spy.sent[0].decode_u8(2), GoProtocol.VERSION_V4, "ACK header keeps negotiated v4")
 	assert_eq(spy._ack_batch_datagrams, 0, "no ACK batch in this mode")
+	assert_eq(spy._ack_single_datagrams, 2, "two single ACK datagrams")
+	assert_eq(spy._ack_single_items, 2, "two single ACK seq items")
+	assert_eq(spy._events_delivered, 2, "both events delivered once")
+	spy.free()
 
 
 func test_batch_transport_unnegotiated_drops_batch() -> void:
@@ -234,3 +306,102 @@ func test_batch_transport_unnegotiated_drops_batch() -> void:
 	assert_eq(spy.delivered.size(), 0, "unnegotiated client never applies batch")
 	assert_eq(spy.sent.size(), 0, "unnegotiated client sends no ACK")
 	assert_eq(spy._dropped_in, 1, "batch counted as dropped-in")
+	spy.free()
+
+
+func test_v3_single_event_counters() -> void:
+	var spy := BatchSpy.new()
+	spy._state = GoZoneTransport.St.CONNECTED
+	spy._session_id = 9
+	spy._wire_version = GoProtocol.VERSION_V3
+	spy._event_batch = false
+	spy._ack_batch = false
+	spy._next_event_seq = 1
+	var packet := PackedByteArray()
+	GoProtocol.write_header(packet, GoProtocol.MSG_EVENT, 9, 1, 0, GoProtocol.VERSION_V3)
+	packet.append_array(_event_hit(1, 3, 7, 2))
+	spy._handle_datagram(packet)
+	assert_eq(spy.delivered.size(), 1, "v3 single event delivered")
+	assert_eq(spy.sent_types(), [GoProtocol.MSG_EVENT_ACK], "one single ACK")
+	assert_eq(spy._ack_single_datagrams, 1, "single ACK datagram counted")
+	assert_eq(spy._ack_single_items, 1, "single ACK item counted")
+	assert_eq(spy._single_event_datagrams, 1, "single event datagram counted")
+	assert_eq(spy._ack_batch_datagrams, 0, "no batch ACK in v3")
+	assert_eq(spy._event_batch_datagrams, 0, "no event batch in v3")
+	assert_eq(spy._events_delivered, 1, "delivered event counted")
+	assert_eq(spy.sent[0].decode_u8(2), GoProtocol.VERSION_V3, "v3 ACK header")
+	spy.free()
+
+
+func test_auth_fallback_matrix() -> void:
+	# 1) Old v0.5.1 server: silent timeout after 45 ticks -> retry v3 with the
+	# same ticket/nonce payload; record reason and elapsed time.
+	var spy := _auth_spy(GoProtocol.VERSION_V4)
+	assert_eq(spy.sent.size(), 1, "initial v4 AUTH")
+	assert_eq(spy.sent[0].decode_u8(2), GoProtocol.VERSION_V4, "AUTH offered v4")
+	spy.poll(GoZoneTransport.AUTH_V4_FALLBACK_TICKS - 1)
+	assert_eq(spy.sent.size(), 1, "no fallback before threshold")
+	spy.poll(GoZoneTransport.AUTH_V4_FALLBACK_TICKS)
+	assert_eq(spy.sent.size(), 2, "one v3 AUTH retry after timeout")
+	assert_eq(spy.sent[1].decode_u8(2), GoProtocol.VERSION_V3, "fallback AUTH uses v3 header")
+	assert_eq(spy.sent[0].slice(3), spy.sent[1].slice(3), "same ticket/nonce payload")
+	assert_eq(spy._fallback_reason, "timeout", "fallback reason")
+	assert_true(spy._fallback_elapsed_ms >= 0.0, "fallback elapsed recorded")
+	assert_eq(spy._wire_version, GoProtocol.VERSION_V3, "wire downgraded")
+	spy.close()
+	spy.free()
+
+	# 2) Explicit REJECT_VERSION for v4 AUTH triggers the same idempotent v3 retry.
+	var spy2 := _auth_spy(GoProtocol.VERSION_V4)
+	spy2._handle_datagram(_reject_packet(GoProtocol.REJECT_VERSION, "unsupported version"))
+	assert_eq(spy2.sent.size(), 2, "REJECT_VERSION triggers one v3 retry")
+	assert_eq(spy2.sent[1].decode_u8(2), GoProtocol.VERSION_V3, "retry v3")
+	assert_eq(spy2.sent[0].slice(3), spy2.sent[1].slice(3), "same ticket/nonce payload")
+	assert_eq(spy2._fallback_reason, "reject_version", "reason recorded")
+	assert_eq(spy2._reject_code, GoProtocol.REJECT_VERSION, "reject code recorded")
+	assert_eq(spy2._state, GoZoneTransport.St.AUTH_SENT, "still awaiting WELCOME")
+	spy2.close()
+	spy2.free()
+
+	# 3) Business/admission rejects must NOT auto-retry with another protocol.
+	for code: int in [GoProtocol.REJECT_BAD_TICKET, GoProtocol.REJECT_FULL,
+			GoProtocol.REJECT_RATE_LIMIT, GoProtocol.REJECT_WRONG_ZONE,
+			GoProtocol.REJECT_REPLAY, GoProtocol.REJECT_EXPIRED]:
+		var s := _auth_spy(GoProtocol.VERSION_V4)
+		s._handle_datagram(_reject_packet(code, "business reject"))
+		assert_eq(s.sent.size(), 1, "no protocol retry for reject code %d" % code)
+		assert_eq(s._fallback_reason, "", "no fallback reason for reject code %d" % code)
+		assert_eq(s._reject_code, code, "reject code stored")
+		s.close()
+		s.free()
+
+	# 4) New server with batching disabled replies a v3 WELCOME: runs v3.
+	var s3 := _auth_spy(GoProtocol.VERSION_V4)
+	s3._handle_datagram(_welcome_packet(GoProtocol.VERSION_V3, 0))
+	assert_eq(s3._wire_version, GoProtocol.VERSION_V3, "disabled server negotiates v3")
+	assert_false(s3._event_batch, "event batch off")
+	assert_false(s3._ack_batch, "ACK batch off")
+	s3.close()
+	s3.free()
+
+	# 5) Delayed v4 WELCOME arriving after the timeout fallback is still accepted
+	# (actual negotiated version comes from WELCOME); batching stays consistent.
+	var s4 := _auth_spy(GoProtocol.VERSION_V4)
+	s4.poll(GoZoneTransport.AUTH_V4_FALLBACK_TICKS)
+	assert_eq(s4.sent.size(), 2, "fallback sent before delayed WELCOME")
+	s4._handle_datagram(_welcome_packet(GoProtocol.VERSION_V4,
+		GoProtocol.CAP_EVENT_BATCH | GoProtocol.CAP_EVENT_ACK_BATCH))
+	assert_eq(s4._wire_version, GoProtocol.VERSION_V4, "delayed v4 WELCOME accepted")
+	assert_true(s4._event_batch, "v4 event batch negotiated")
+	assert_true(s4._ack_batch, "v4 ACK batch negotiated")
+	assert_true(s4._welcome_elapsed_ms >= 0.0, "welcome elapsed recorded")
+	s4.close()
+	s4.free()
+
+	# 6) No WELCOME before the auth deadline: final timeout closes and signals.
+	var s5 := _auth_spy(GoProtocol.VERSION_V4)
+	s5._auth_deadline_us = Time.get_ticks_usec() - 1
+	s5.poll(0)
+	assert_true(s5.failed, "connection_failed emitted on final auth timeout")
+	assert_eq(s5._state, GoZoneTransport.St.CLOSED, "transport closed after timeout")
+	s5.free()
