@@ -1,6 +1,6 @@
-# M7-03 校招交付材料（3 分钟 / 10 分钟路线、架构时序、性能、简历与面试问答）
+# M7-03/M7-04 校招交付材料（3 分钟 / 10 分钟路线、架构时序、性能、简历与面试问答）
 
-> 所有数字/结论来自本仓库实际代码、测试与本地证据（M7-01/M7-02/M7-03：`test-results/m7-03/20261223-224424/`、`test-results/m7-02/20261223-172237/`、`test-results/m7-01/20261223-145819/`、`test-results/m6-4-night/20261222-185948/`）。不虚构线上部署、用户规模或个人经历。真实 Nakama/PostgreSQL 实库验收已在 GitHub Actions ubuntu-latest 实际通过（含 M7-03 独立 `cmd/go-zone` + 两个真实 UDP 客户端 L2b 完整战斗/奖励/任务/重启读回）；本机 Docker 仍无响应（`timeout 10 docker version` rc=124），真实双图形 original/control 双窗口仍未运行，明确标为 **BLOCKED / NOT RUN**；离线层次（Go 逻辑/真实 UDP/真实 `cmd/go-zone` 进程/Nakama 生产处理器+内存存储替身/Godot headless/本机 Godot headless↔独立 Zone 真实传输/WSL Linux `-race`/Nakama 插件构建/干净检出 Terrain3D 准备）均有实际结果。
+> 所有数字/结论来自本仓库实际代码、测试与本地证据（M7-04：`test-results/m7-04/20261224-130754/`；M7-01/M7-02/M7-03：`test-results/m7-03/20261223-224424/`、`test-results/m7-02/20261223-172237/`、`test-results/m7-01/20261223-145819/`、`test-results/m6-4-night/20261222-185948/`）。不虚构线上部署、用户规模或个人经历。真实 Nakama/PostgreSQL 实库验收已在 GitHub Actions ubuntu-latest 实际通过（含 M7-03 独立 `cmd/go-zone` + 两个真实 UDP 客户端 L2b 完整战斗/奖励/任务/重启读回）；本机 Docker 仍无响应（`timeout 10 docker version` rc=124），真实双图形 original/control 双窗口仍未运行，明确标为 **BLOCKED / NOT RUN**；M7-04 新增本机双真实图形 Godot 客户端局部演示（独立 Go Zone、正式票据校验、真实地图/渲染/截图/NPC 轨迹对比；缺 Nakama 登录/落库/切区，不替代真实双窗口实库验收）；离线层次（Go 逻辑/真实 UDP/真实 `cmd/go-zone` 进程/Nakama 生产处理器+内存存储替身/Godot headless/本机 Godot headless↔独立 Zone 真实传输/WSL Linux `-race`/Nakama 插件构建/干净检出 Terrain3D 准备）均有实际结果。
 
 ## 1. 三分钟面试讲解路线
 
@@ -11,7 +11,8 @@
    - **权威与一致性**：客户端只发意图；Nakama 单对象 OCC + Revision + 幂等键指纹（同 ID 换参数拒绝）；消耗品“本地预留→确认→生效/拒绝回滚”，消费 revision 成为快照下限，旧快照不能回写已扣药数量；奖励/任务重复提交不双发。
 4. **可验证性**（40s）：Go 逻辑黄金向量（31 条伤害向量、760 tick Go↔Godot 动作机轨迹）、真实 UDP/真实 `cmd/go-zone` 进程演示（普通箭/满蓄力/墙遮挡、组队 Boss 两命/增援/重连）、Nakama 生产处理器一致性测试、Godot headless 战斗表现桥接测试、WSL Linux `-race`、Nakama 插件构建、8–64 客户端真实 UDP 压测。
 5. **M7-03 工程收口**（30s）：Terrain3D 1.0.2 以 SHA256 清单+准备脚本在全新检出验证；真实 GitHub Actions 实库 job 跑通独立 Zone 进程+两个真实 UDP 客户端经真实登录/装备/票据/战斗/击杀/任务/重启读回，并修复 `join_zone` 全失联时签发空 zone 票的真实控制面 bug（返回 UNAVAILABLE 码14）；用有界 tick 诊断把 64 客户端超预算定位到事件突发时逐客户端 UDP Send 循环（15.7–23.7ms）并保持严格 FAIL 记录；导航失败全量回放证实只有“跳跃目标吸附失败（落地后可达）”和“keep 塔楼内部 60 格孤立分量”两类；本机 Godot headless `GoZoneTransport` 连接独立 Zone 真实 UDP 校验通过。
-6. **诚实边界**（20s）：本机 Docker 不可用导致真实双图形 original/control 双窗口未验收（GitHub Actions 实库与本机 headless 传输不等同真实图形联机）；持续 NPC 64 客户端严格 `over_budget_zero` FAIL（已定位发送循环瓶颈，未改冻结协议/未放宽断言，建议 16/32 并发）；冻结 TickFire v0.5.1 缺 STATUS/HEAL/投射物/OwnState 字段，Godot 侧箭矢/武器/状态/预测是兼容桥接/估计并已文档化；不宣称生产容量。
+6. **M7-04 工程收口**（30s）：修正 NPC 存活统计把尸体计入的问题（独立复核测试先红后绿，改为每 tick 存活直方图+registered/corpses/engaged 分列）；补齐线缆级事件/ACK/重传/control 分类诊断，用 64 客户端 random/burst/stagger 对照证明应用侧无重复广播、根因是冻结 TickFire v0.5.1 逐事件×逐客户端 `MsgEvent` 发送与 ACK/重传放大，并输出独立 v0.6.0 批量事件/批量 ACK 评审；用同 tick 寻路慢搜索追踪把 16 客户端长测尖峰对齐到 4096 展开预算搜索（追 keep 孤立分量目标），实现 1–2s 有界失败退避与落地/切层/门变立即重试；本机 Docker 仍不可用时交付了**双真实图形 Godot 局部演示**（两个 Vulkan 窗口+独立 Zone+正式传输/真实地图/24 截图/NPC 轨迹两侧 0.0m 差异，明确缺 Nakama 登录落库切区，不冒充完整验收）。
+7. **诚实边界**（20s）：本机 Docker 不可用导致真实双图形 original/control 双窗口未验收（GitHub Actions 实库、本机双图形局部演示与 headless 传输不等同完整实库双窗口）；持续 NPC 64 客户端在 burst/stagger 严格 `over_budget_zero`/`control_drops_zero` FAIL，终态 60s 部分正常/诊断轮也有 1–4 个超预算（含冷瓦片构建与宿主调度脉冲，原始失败保留、已分类）；冻结 TickFire v0.5.1 缺 STATUS/HEAL/投射物/OwnState 字段，Godot 侧箭矢/武器/状态/预测是兼容桥接/估计并已文档化；不宣称生产容量。
 
 ## 2. 十分钟详细项目演示路线
 
@@ -22,8 +23,10 @@ cd D:/FedLab04/eldmark-nakama-migration/wt-integration
 bash scripts/m6_4_demo.sh          # 输出 M6_4_DEMO_OK
 # 或 Windows PowerShell：
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\m6_4_demo.ps1
-# M7-03 本机真实客户端传输（无 Docker/Nakama）：独立 Zone + Godot headless GoZoneTransport
+# M7-03/M7-04 本机真实客户端传输（无 Docker/Nakama）：独立 Zone + Godot headless GoZoneTransport
 bash scripts/m7_local_godot_zone.sh
+# M7-04 本机双真实图形 Godot 局部演示（两个 Vulkan 窗口 + 独立 Zone；无 Nakama 登录/落库/切区）：
+M7_DUAL_OUT=../test-results/m7-04/<run-id>/C/local_dual bash scripts/m7_local_dual_godot_zone.sh
 # Terrain3D 1.0.2 原生库（干净检出首次需要）：
 bash scripts/prepare_terrain3d.sh --source=/path/to/Terrain3D_v1.0.2-stable && bash scripts/prepare_terrain3d.sh --check
 ```
@@ -54,6 +57,7 @@ bash scripts/prepare_terrain3d.sh --source=/path/to/Terrain3D_v1.0.2-stable && b
 - `godot-client/scripts/client/net/go_zone_transport.gd`、`tests/test_go_combat_d.gd`
 - `go-zone-server/internal/fortressstore/nakama.go`、`nakama-server/fortress_state.go`、`testdata/fortress_state_v1.json`
 - `go-zone-server/internal/e2e/load_test.go`、`scripts/m7_perf_matrix.sh`
+- M7-04 新增：`go-zone-server/internal/game/tick_diag.go`（wire 分解/慢 tick）、`go-zone-server/internal/game/{nav.go,npc.go,nav_backoff_test.go,world.go,review_alive_test.go,npc_alive_stats_test.go}`（存活统计/寻路退避/慢搜索）、`godot-client/tools/m7_dual_client_driver.gd` + `scripts/m7_local_dual_godot_zone.sh` + `scripts/m7_dual_demo_verify.py`（双真实图形局部演示）、`TICKFIRE_v0.6.0_EVENT_BATCHING_REVIEW.md`。
 
 运行单个亮点：
 
@@ -188,9 +192,35 @@ sequenceDiagram
 
 持续 NPC 16 610s soak（无诊断正常模式）：**FAIL（严格 over_budget_zero=1/36600，0.0027%）**——game p50/p95/p99/max=312.7/571.7/4844.2/26268.5µs，TickFire p50/p95/p99/max=549/1552/6009/26243µs，30.00Hz、events 210752 全 ack/0 dropped、快照 292800；NPC 6/6 全程存活+交战（alive/engaged=1.0），NPC 死/生 26/26，玩家 528/527，攻击 6017/命中 3855；CPU 7.42% 单核、goroutine 8→8、heap 4.82MB、GC 1062/pause 56.68ms；单次 26ms 尖峰发生在无诊断正常测量轮、不归因 GC/宿主/调度；未放宽断言、未复测到绿。
 
+> M7-04 口径更正：M7-03 的 `game_live_npcs` 含未清理尸体，上表与旧 soak 段落中的 `live_npcs=6 全程`/`alive_frac=1.0` 仅表示注册实体/含尸体数恒为 6；`engaged_frac=1.0`（engaged 排除尸体）与 NPC 死/生计数仍是真实交战证据。M7-04 已修正存活统计并新增每 tick 存活直方图，终态 60s/610s 重测见 §4.2 与 `test-results/m7-04/20261224-130754/SUMMARY.md`（旧原始证据保留）。
+
+### 4.2 M7-04 终态固定机器性能回归（Windows 10.0.26100，i7-13650HX 14C/20T，Go 1.23.2；正常/诊断分开）
+
+终态代码（`8ccff8d`，含寻找失败有界退避与 loadbot tick 同步）同机 60s，严格 `over_budget_zero`/`control_drops_zero` 未放宽，全部失败轮保留：
+
+| 场景（60s） | 判定 | game p50/p95/p99/max (µs) | TickFire p50/p95/p99/max (µs) | over / control_drops | 说明 |
+|---|---|---|---|---|---|
+| 自然 16（正常） | **PASS** | 397.4/621.5/774.9/6930.0 | 627/1257/1794/7057 | 0/0 | 30.00Hz、0 dropped |
+| 自然 32（正常） | **PASS** | 664.9/958.5/1145.6/2773.5 | 1223/2633/3670/6666 | 0/0 | 30.00Hz、0 dropped |
+| 自然 64（正常） | **FAIL** | 1255.2/1688.1/1942.4/6574.0 | 3908/7085/9222/24581 | 1/256 | bot_dup=256、events dropped=0 |
+| 持续 NPC 16（正常） | **PASS** | 356.8/588.9/1208.8/13115.6 | 611/1576/6088/13453 | 0/0 | 30.02Hz、0 dropped |
+| 持续 NPC 32（正常） | **FAIL** | 399.7/780.3/1002.3/37480.9 | 1037/2653/4199/38201 | 1/0 | 单 tick 37ms 脉冲 |
+| 持续 NPC 64（正常） | **FAIL** | 716.9/1551.3/1898.1/23297.0 | 2864/6901/9627/60410 | 4/384 | 发送/重传+脉冲 |
+| 持续 NPC 16（诊断） | **FAIL** | 257.7/470.7/994.7/24015.1 | 539/1555/4740/24404 | 2/0 | movement 23.9ms + 调度 gap 22.6ms |
+| 持续 NPC 32（诊断） | **FAIL** | 395.5/757.8/1175.8/16666.9 | 1039/2656/5024/20203 | 2/0 | 冷瓦片构建 16.2ms + 调度/Send |
+| 持续 NPC 64（诊断） | **FAIL** | 726.0/1299.0/1645.8/21930.2 | 2625/5877/8426/22583 | 1/0 | npc_inputs 21.4ms、无 nav_search delta |
+
+导航优化效果（终态 16 客户端 610s 正常模式）：搜索 2832（M7-03 旧 soak 4577，-38%）、失败 991（goal810+budget181；旧 2770，-64%）、backoffs=1700、stalls=0；该轮严格 **FAIL over_budget_zero=8/36600 (0.0219%)**，game p50/p95/p99/max=219.2/421.9/625.5/29138.9µs、TickFire 539/1299/4209/30039µs、30.00Hz、events 212400 全 ACK/0 dropped、inputs_rejected=0；NPC alive_any=1.0、全配置存活 0.8302、尸体 0.1698、交战 1.0（真实显示死亡期），NPC 死/生 27/27；8 个超预算 tick 因正常模式无同 tick 诊断未逐一定因，保留 FAIL。终态 16 客户端 610s 诊断模式：**FAIL over_budget_zero=4/36601 (0.0109%)**，game p50/p95/p99/max=277.8/506.6/723.0/40997.6µs、TickFire 558/1567/3092/64150µs、30.00Hz、events 213232 全 ACK/0 dropped/control_drops=0/inputs_rejected=0；寻路 searches=2660/failures=1003（goal800+budget203）/backoffs=1643/stalls=0；窗口 203 条 4096 展开预算搜索耗时合计 1.036s（旧 4.012s）、单次最高 11.285ms（旧 26.097ms）、无任何寻路 tick 达 16.67ms；窗口 4 个超预算 tick 全部非寻路：3 个 adapter 外宿主暂停 21.79/41.00/22.08ms（world 仅 0.24–0.27ms）与 tick25171 单次 UDP Send 63.12ms（send 63.87ms、TickFire 64.15ms），gap≤0.01ms、GC 仅累计计数（整轮 GC418/pause13.70ms）、CPU 8.38% 单核、goroutine 8→8；详细证据见 `test-results/m7-04/20261224-130754/SUMMARY.md`。
+
 ## 5. 脱敏验收摘要
 
-- **M7-03 最新层次**：
+- **M7-04 最新层次**（证据 `test-results/m7-04/20261224-130754/`）：
+  - 存活统计修正（`24e216f`）：独立复核测试先红后绿；`game_live_npcs` 仅存活，分列 registered/corpses/engaged 与每 tick 存活直方图；同体复活/新实体补员/堡垒换防增援尸体清理测试 PASS；旧 M7-03 报告口径已更正。
+  - 事件/ACK 诊断（`5e57c92`）：64 客户端 60s random PASS（over0/control0/retrans0，首发送291392）；burst FAIL（over117/control237973/critical0/retrans237973=bot重复）；stagger FAIL（over1/control128）；应用侧无重复广播，`first_sends == drained × recipients`；根因 TickFire v0.5.1 逐事件×逐客户端 UDP Send + 重传/ACK 洪泛放大；TickFire v0.6.0 批量事件/批量 ACK 评审已输出（框架只读）。
+  - 寻路尖峰（`8ccff8d`）：优化前 16 客户端 610s 诊断 651 次 4096 展开预算搜索全部追 keep 孤立分量/出生点 `(0,-4)` 目标，窗口内单次最高 26.1ms，慢搜索总耗时 4.01s/610s；同 tick 对齐 tick28114 31.9ms↔activity 32.5ms 等 16 条；有界退避（1–2s + netID 错峰，目标移动/落地切层/门变立即重试）+ 4 项新测试与 262 起点/跨层/停滞/破门回归通过；loadbot 增加落后 tick 同步修正（不降负载）。
+  - 图形交付：本机 Docker rc=124 **BLOCKED**；本机双真实图形 Godot 局部演示 **PASS**（两个真实 Vulkan 窗口 + 独立 Zone + 正常 HMAC 票据；A#3/B#5，双方可见/移动/跳跃/闪避/弓箭/技能/命中/死亡/重生，24 张真实截图，avg FPS 101.0/112.3，共享 tick 118 个 NPC 轨迹最大差 0.0m，验证 36/36）；明确缺 Nakama 登录/落库/切区与本地 bow 夹具，不替代真实双窗口实库验收。
+  - 终态性能与最终门禁/CI/合并预演见 `SUMMARY.md`；60s 终态矩阵中自然 16/32 与持续 NPC 16 正常通过，自然 64、持续 NPC 32/64 正常与诊断 16/32/64 各 1–2/4 个 over 均保留失败；16 客户端 610s 正常/诊断结果见 SUMMARY。
+- **M7-03 层次**：
   - Terrain3D 1.0.2：清单+`prepare_terrain3d.sh`；全新完整检出缺库/错版本/损坏非零清晰，合法来源恢复后 `--import` rc=0、Terrain3D 7/7、vado_gris 8/8、世界场景启动 rc=0；不提交第三方二进制。
   - GitHub Actions 真实实库（`1217d07` @ run `51368401828` Real job SUCCESS）：真实 PostgreSQL 12.2 + Nakama 3.26 + 当前提交插件 + 独立 `cmd/go-zone` + 两真实 UDP 客户端 L2b（真实登录/真实 starter 背包装备/真实票据/真实 3 击杀/真实 KillRewardSink 自动签名结算+任务/重启读回+新票）；修复 `join_zone` 全失联空 zone 票 bug（UNAVAILABLE 码14）并加单测。
   - 本机真实 Godot headless `GoZoneTransport`/`NetClient` ↔ 独立 `cmd/go-zone`（正常 HMAC 票据）PASS：`WELCOME zone=vado_gris`、`SPAWN`、`snapshot_tick=464`、`snapshot_updates=76`、`events=1`。
@@ -205,8 +235,9 @@ sequenceDiagram
 ## 6. 实际运行截图索引
 
 - `godot-client/docs/screenshots/`（character_creation/chat_demo/combat/fort_capture/hero/hud/map）是**上游美术/参考截图**，不代表 M7 新能力；不得配 M6-4/M7 新功能说明。
-- 本轮没有真实图形客户端截图：Docker 阻塞导致真实 Nakama/双窗口验收未运行。
-- M7 离线证据（文本/JSON，不随 clone）：`test-results/m7-01/20261223-145819/`：`A-*.log`、`B-*.log`、`C-*.log`、`D-godot-*.log`、`E-*.log`、`perf/load_*.json`、`perf/F-*.log`、`P-*.log`（最终门禁）、`CHECKPOINT.md`、`SUMMARY.md`。
+- **M7-04 本机双真实图形局部演示截图（真实 Vulkan 960x540 渲染，非上游参考图）**：`test-results/m7-04/20261224-130754/C/local_dual/A_*.png` / `B_*.png` 共 24 张（最小 510KB），来自两个真实 `OnlineMain` 客户端 + 独立 `cmd/go-zone`（正式 `GoZoneTransport`/`NetClient`、真实 `vado_gris`、真实 HUD/相机/渲染与正常 HMAC 票据），覆盖 spawn/jump/dodge/approach/quick_arrow/charge/projectile/volley/slowing_shot/evasive_shot/death/respawn。**限制**：无 Nakama 登录/真实落库/切区，两客户端用本地 bow 夹具与 headless 填充对齐 tick；不替代真实 Nakama/PostgreSQL 双图形 original/control 验收（后者仍 **BLOCKED/NOT RUN**，本机 Docker rc=124）。
+- M7 离线证据（文本/JSON，不随 clone）：`test-results/m7-04/20261224-130754/`：`A/`（存活统计）、`B/`（64 random/burst/stagger 诊断、nav-slow 同 tick、610s 优化前诊断）、`C/`（Docker 探测、`local_dual` 双图形演示）、`D/`（终态 60s/610s 性能回归）、`P/`（最终门禁）、`CHECKPOINT.md`、`SUMMARY.md`。
+- M7-03/M7-02/M7-01 历史证据：`test-results/m7-03/20261223-224424/`、`test-results/m7-02/20261223-172237/`、`test-results/m7-01/20261223-145819/`：`A-*.log`、`B-*.log`、`C-*.log`、`P-*.log`、`perf/load_*.json`、`CHECKPOINT.md`、`SUMMARY.md`。
 - M6-4 历史证据：`test-results/m6-4-night/20261222-185948/`（`P-demo-run.log`、`P-final-zone-tests.log`、`P-race-wsl.log` 等）。
 
 ## 7. 简历描述草案（真实、可核对；明确 AI 辅助）
@@ -216,6 +247,7 @@ sequenceDiagram
 > - 设计 Nakama 权威存档链路：签名 `zone_combat_snapshot`（等级/装备/护甲/消耗品 + Revision 版本护栏）、`zone_consume_item` 确认/回滚与幂等指纹、商人 OCC 买卖回购、奖励/任务幂等；对丢失响应、重复确认、乱序快照、旧实例写入与重启恢复编写故障注入测试。
 > - 将堡垒持久化从同步文件 IO 改为有界异步 worker：不可变快照、按堡垒合并、失败指数退避、版本冲突保护、限时 Flush/Close；注入 50ms 存储延迟时 tick p99 3.1µs（同步基线 50.7ms），120 tick 失败仅 3 次写尝试。
 > - 在冻结 TickFire v0.5.1 协议下补齐 Godot 可见战斗桥接：技能/状态 HIT ID 直通、权威 HIT 推断武器 LOADOUT、箭矢 SPAWN/DESPAWN→ProjectileWorld（quick/drawn/volley 样式）、`bow_slowing_shot` 状态合成；用真实 UDP 8–64 客户端压测与 Godot headless 套件验证。
+> - **M7-04 补充**：修正 NPC 存活统计（排除尸体）并建立 registered/corpses/alive/engaged 分列与每 tick 存活直方图；实现同 tick 线缆级事件/ACK/重传/control 分类诊断并用 64 客户端 random/burst/stagger 对照定位冻结 TickFire 逐事件发送与 ACK/重传放大，输出 v0.6.0 批量事件/批量 ACK 技术评审；用 `/debug/nav-slow` 同 tick 追踪定位 4096 展开预算寻路尖峰并实现有界失败退避（落地/切层/门变立即重试）；交付本机双真实图形 Godot 局部演示（两个 Vulkan OnlineMain 客户端 + 独立 Go Zone + 正常 HMAC 票据，24 张真实截图、FPS 与 NPC 轨迹逐 tick 对比），明确不等同真实 Nakama/PostgreSQL 双窗口实库验收。
 > - **M7-03 补充**：建立 Terrain3D 1.0.2 SHA256 清单与可复现准备脚本并在干净检出验证；扩充 GitHub Actions 实库验收为独立 Zone+双真实 UDP 客户端完整战斗→奖励→任务→重启读回，并修复 `join_zone` 全失联返回空 zone 票据的控制面 bug；实现有界同 tick 诊断（阶段/发送/gap/GC/实体）与导航失败分类/回放（无界 BFS 验证），将 64 客户端超预算定位到事件突发时逐客户端 UDP Send 循环 15.7–23.7ms；用真实 Godot headless `GoZoneTransport` 与独立 Zone 的 UDP 票据校验传输验证本地链路。
 > - 说明：开发由本人设定目标、审阅代码与验收边界，AI 助手参与编码/测试/文档起草；本机 Docker 仍不可用，真实双图形联机验收明确未完成（GitHub Actions 实库与本地 headless 传输不等同真实图形联机）；持续 NPC 64 客户端严格断言如实记录 FAIL。
 

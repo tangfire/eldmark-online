@@ -17,11 +17,17 @@ v0.5.1 冻结语义（`zone/actor.go`）：
 - 客户端每收到一个 `MsgEvent`（含重传）回一个 `MsgEventAck(0x13)`；`ReadLoop` 把 ACK 送入容量 1024 的 `controlCh`，`drainControl` 每 tick 最多 `ControlDrainMax=256` 条；满则 `ControlDrops++`（ACK/Ping/未知控制），`EventsAcked` 仅按被精确匹配的 seq 计数。
 - 结果：64 客户端 × 一次世界事件 = 64 个 UDP 包 + 最多 64 个 ACK；一个 tick 突发 28 个世界事件时，1856 次 UDP Send（1792 event + 64 snapshot）→ 客户端下一 tick 可能回 ~1792 个 ACK，超过 `controlCh`/drain 预算，导致普通 control drop。
 
-M7-04 应用侧核查：
+M7-04 应用侧核查与实测（64 客户端 60s 诊断，`test-results/m7-04/20261224-130754/B/`）：
 
-- 逐 tick 线缆诊断（`/debug/tick-diag` 的 `wire` 段）显示 `event_first_sends = drained_by_kind 总数 × in-world recipients`（无自 despawn 例外时），**未发现应用侧重复广播**；`retransmit` 与首发送分离计数。
-- 普通 64 客户端场景主要事件为箭矢 SPAWN/DESPAWN 与 HIT（`drained_by_kind`）；每 tick 事件数在弓箭齐射/技能相位重合时集中，事件数×客户端数线性放大发送调用。
-- 应用侧无法在不改变协议/客户端表现的前提下合并/丢弃事件（每个 SPAWN/DESPAWN/HIT 都被 Godot 客户端消费）；本轮不做“增大队列/降低负载/少发事件/关可靠”的表面修补，保留 64 客户端严格 `over_budget_zero`/`control_drops_zero` FAIL。若要在 64 客户端满足严格预算，需要框架层事件批量编码与批量确认。
+- 逐 tick 线缆诊断（`/debug/tick-diag` 的 `wire` 段）显示 `event_first_sends = drained_by_kind 总数 × in-world recipients`：random 轮首发送 291392 = drained 4553 × 64，重传 0；burst 轮首发送 310208 = drained 4847 × 64，重传 237973 == loadbot 重复事件 237973 == 额外接收 237973；stagger 轮首发送 293120 = drained 4580 × 64，重传 128 == 重复 128。**未发现应用侧重复广播**；首发送与重传已分开计数，ACK 到达 291392/548181/293248 与客户端实际回 ACK 一致（`acks_in`，旧版 `events_acked` 不含重复 ACK）。
+- 普通 64 客户端场景主要事件为箭矢 SPAWN/DESPAWN 与 HIT（random drained：spawn 1617/despawn 1618/hit 1114/death 69/kill 69/respawn 66；burst 首发送：spawn 100544/despawn 100416/hit 78912/death 9792/kill 9792/respawn 10752）；每 tick 事件数在弓箭齐射/技能相位重合时集中，事件数×客户端数线性放大发送调用。
+- 三种射击相位对照（同一 64 客户端、6 NPC、60s 夹具）：
+  - **random**（错开填充，接近常规）：**PASS**，over=0，control_drops=0，critical=0；首发送 291392/重传 0；`send_calls` event 291392 + snapshot_part 230592；max_send_calls/tick 2558、max_first/tick 2500；TickFire p50/p95/p99/max=2275/5215/7397/12396µs；窗口内慢 tick 98（如 tick3660 activity 12.53ms、send 10.24ms、1024 次调用），尚未超 16.67ms 预算。
+  - **burst**（所有客户端同 tick 齐射）：**FAIL**，over=117，control_drops=237973，critical=0；首发送 310208/重传 237973（重传字节 12553495）；`send_calls` event 548181 + snapshot 229824；max_send_calls/tick 8448、max_first 8384、max_retransmit 7360；TickFire p50/p95/p99/max=1597/13269/28747/79326µs，快照 29.92Hz；重传与 ACK 洪泛形成反馈放大（control 队列丢弃 ACK → 100ms 后重传 → 每副本再回 ACK）。
+  - **stagger**（按客户端均匀错开）：**FAIL**，over=1，control_drops=128，critical=0；首发送 293120/重传 128；TickFire p50/p95/p99/max=2838/6068/8438/16792µs，30.00Hz。
+  - 结论：64 客户端严格 `over_budget_zero`/`control_drops_zero` 在 burst/stagger 均 FAIL，random 仅代表常规相位下通过；不因 random 通过而放宽整体结论，也不因 burst 失败归咎于应用重复广播。
+- 应用侧无法在不改变协议/客户端表现的前提下合并/丢弃事件（每个 SPAWN/DESPAWN/HIT 都被 Godot 客户端消费）；本轮不做“增大队列/降低负载/少发事件/关可靠”的表面修补，保留 64 客户端严格 `over_budget_zero`/`control_drops_zero` 的失败证据。若要在 64 客户端（尤其 burst）满足严格预算，需要框架层事件批量编码与批量确认。
+- 观测缺口：TickFire v0.5.1 只导出 `ControlDrops` 总数，不区分被丢弃的非关键控制消息类型（ACK/Ping/未知），无法从 Zone 侧证明 237973 次丢弃全部为事件 ACK；已通过“重传数==客户端重复事件数==ACK 入站数与事件到达数一致”间接验证，v0.6 建议按类型细分控制丢包计数。
 
 ## 2. v0.6.0 目标与非目标
 
@@ -139,14 +145,14 @@ TickFire 单元/协议测试（v0.6）：
 
 性能基线（固定机器同配置，Windows 10.0.26100 i7-13650HX，Go 1.23.2；对比 M7-04 64 客户端持续 NPC 60s）：
 
-| 指标 | v0.5.1 基线（M7-04 复测） | v0.6 目标（验证后填写） |
+| 指标 | v0.5.1 基线（M7-04 复测，64 客户端 60s 诊断） | v0.6 目标（验证后填写） |
 |---|---|---|
-| 64 客户端 Send calls / tick max | 1856（tick3432，1792 event + 64 snapshot） | 预期 ≤ 2×clients + snapshot（每 session 1 批+分片），目标 ≤ 192 |
-| 64 客户端 Send 耗时 / 超预算 tick | 15.70–23.71ms；over=1–4 | 目标 over_budget=0（≤16.67ms，含余量） |
-| 普通 ControlDrops / critical | 448–1472 / 0 | 目标 0 / 0（ACKBatch ≤64/tick） |
-| 首发送/重传/扇出 | first 1792/批，drained 28×64，无重复；retransmit 按 ACK 丢失 | 首发送事件计数不变；batch bytes 降 26B Header/event |
-| 快照/事件/业务指标 | 30Hz、events_dropped=0、NPC 6/6 存活+交战 | 不退化 |
-| 真实 16 客户端 610s | 持续 NPC base（M7-04 复测记录） | 不退化、严格断言 |
+| 64 客户端 Send calls / tick max | random 2558（event 2500+snapshot）、burst 8448（首发送 8384+重传 7360 重叠）、stagger 2509 | 预期 ≤ 2×clients + snapshot（每 session 1 批+分片），目标 ≤ 192 |
+| 64 客户端 Send 耗时 / 超预算 tick | random over=0（慢 tick send 10.24ms/1024 调用）；burst over=117（TickFire max 79.3ms）；stagger over=1 | 目标 over_budget=0（≤16.67ms，含余量） |
+| 普通 ControlDrops / critical | random 0/0、burst 237973/0、stagger 128/0 | 目标 0 / 0（ACKBatch ≤64/tick） |
+| 首发送/重传/扇出 | random first 291392/retx 0；burst first 310208/retx 237973；stagger first 293120/retx 128；first == drained×64，无应用重复广播 | 首发送事件计数不变；batch bytes 降 26B Header/event |
+| 快照/事件/业务指标 | 30.00/29.92/30.00Hz、events_dropped=0、NPC 6/6 存活+交战、临界控制丢弃 0 | 不退化 |
+| 真实 16 客户端 610s | v0.5.1 优化前诊断（`B/npc_16_610s_diag`）：事件 195600 全 ACK、重传 0、ACK 入站 195600、events_dropped=0、control_drops/critical=0；TickFire p50/p95/p99/max=600/1739/6832/49241µs，over=30（仅 6 个直接对应 A* 预算搜索 16–32ms，其余为宿主调度/单次 UDP Send 20ms 等脉冲，非逐事件发送瓶颈；send 调用 max 216/tick）。loadbot tick 同步修正 + 有界寻路退避后的终态复测见 `test-results/m7-04/<run>/SUMMARY.md` | 不退化、严格断言 |
 
 验收门槛：v0.6 实现后，同一 64 客户端随机/集中/错峰三轮与 16 客户端 610s 复测；**不得以放宽 `over_budget_zero`、`control_drops_zero`、减少事件/目标/降低频率换绿**；若 batch 仍不能解决，保留 v0.5.1 失败结论并继续定位。M7-04 不改 TickFire、不做未经实现验证的“预期通过”声明。
 
@@ -159,5 +165,5 @@ TickFire 单元/协议测试（v0.6）：
 
 ## 7. 结论与建议
 
-- **本轮（M7-04）**：不修改 TickFire；64 客户端严格 `over_budget_zero` / `control_drops_zero` 保留 FAIL；已用同一 tick 诊断证明瓶颈为逐事件×逐客户端 UDP Send（非 GC/锁/调度），应用侧无重复广播、loadbot ACK 与正式 Godot 客户端行为一致（每个到达事件含重传都回 ACK）；Eldmark 侧完成逐 tick/窗口事件扇出、批次/首重传/ACK/入站 wires 观测与 `ControlDropsCritical` 分离。
+- **本轮（M7-04）**：不修改 TickFire；64 客户端严格 `over_budget_zero` / `control_drops_zero` 在 burst（117/237973）与 stagger（1/128）FAIL，random 相位 0/0 通过但不足以覆盖集中齐射；根因证据为同一 tick 诊断（Send 循环占 activity 约 90%，burst 时重传反馈放大），非 GC/锁/调度，应用侧无重复广播、loadbot 与正式 Godot 客户端 ACK 行为一致（每个到达事件含重传都回 ACK）；Eldmark 侧完成逐 tick/窗口事件扇出、批次/首重传/ACK/入站 wires 观测与 `ControlDropsCritical` 分离。
 - **建议**：在独立 TickFire 仓库按本提案实现 v0.6.0 并以本文测试/性能门槛评审；批准前不合并/不发布；v0.6 验证通过后，Eldmark 在同批提交中适配客户端 v4 与 v3 回退，重新执行 16/32/64 60s 与 16 610s 全套严格断言，再更新容量声明。
