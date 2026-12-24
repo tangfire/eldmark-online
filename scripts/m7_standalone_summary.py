@@ -323,6 +323,8 @@ def main():
             "event_batch_bytes": d("tickfire_zone_event_batch_bytes"),
             "event_oversize_single": d("tickfire_zone_event_oversize_single"),
             "event_batch_encode_errors": d("tickfire_zone_event_batch_encode_errors"),
+            "events_queue_rejected": d("tickfire_zone_events_queue_rejected"),
+            "kick_overflow": d("tickfire_zone_kick_overflow"),
             "event_ack_datagrams": d("tickfire_zone_event_ack_datagrams"),
             "event_ack_batch_datagrams": d("tickfire_zone_event_ack_batch_datagrams"),
             "event_ack_items": d("tickfire_zone_event_ack_items"),
@@ -549,6 +551,7 @@ def main():
           f"single_dgrams={zw['event_single_datagrams']} batch_dgrams={zw['event_batch_datagrams']} batch_events={zw['event_batch_events']} "
           f"first_bytes={zw['event_first_bytes']} retrans_bytes={zw['event_retransmit_bytes']} batch_bytes={zw['event_batch_bytes']} "
           f"oversize_single={zw['event_oversize_single']} batch_encode_errors={zw['event_batch_encode_errors']} "
+          f"queue_rejected={zw['events_queue_rejected']} kick_overflow={zw['kick_overflow']} "
           f"ack_single_dgrams={zw['event_ack_datagrams']} ack_batch_dgrams={zw['event_ack_batch_datagrams']} ack_items={zw['event_ack_items']} "
           f"ack_unknown={zw['event_ack_unknown']} ack_throttled={zw['event_ack_batches_throttled']} "
           f"ack_wait_max_ns={zw['event_ack_wait_max_ns']} ack_proc_max_ns={zw['event_ack_proc_max_ns']} "

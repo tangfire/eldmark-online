@@ -620,6 +620,8 @@ func main() {
 			fmt.Fprintf(w, "tickfire_zone_event_batch_bytes %d\n", rep.EventBatchBytes)
 			fmt.Fprintf(w, "tickfire_zone_event_oversize_single %d\n", rep.EventOversizeSingle)
 			fmt.Fprintf(w, "tickfire_zone_event_batch_encode_errors %d\n", rep.EventBatchEncodeErrors)
+			fmt.Fprintf(w, "tickfire_zone_events_queue_rejected %d\n", rep.EventsQueueRejected)
+			fmt.Fprintf(w, "tickfire_zone_kick_overflow %d\n", rep.KickOverflow)
 			fmt.Fprintf(w, "tickfire_zone_event_ack_datagrams %d\n", rep.EventAckDatagrams)
 			fmt.Fprintf(w, "tickfire_zone_event_ack_batch_datagrams %d\n", rep.EventAckBatchDatagrams)
 			fmt.Fprintf(w, "tickfire_zone_event_ack_items %d\n", rep.EventAckItems)

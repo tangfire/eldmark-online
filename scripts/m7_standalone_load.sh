@@ -35,6 +35,11 @@ ZONE_EVENT_ACK_BATCH="${M7_ZONE_EVENT_ACK_BATCH:-0}"
 ZONE_SEND_STATS="${M7_ZONE_SEND_STATS:-0}"
 LOAD_EVENT_BATCH="${M7_LOAD_EVENT_BATCH:-0}"
 LOAD_ACK_BATCH="${M7_LOAD_ACK_BATCH:-0}"
+IMPAIR_RTT="${M7_ZONE_IMPAIR_RTT:-0ms}"
+IMPAIR_JITTER="${M7_ZONE_IMPAIR_JITTER:-0ms}"
+IMPAIR_LOSS="${M7_ZONE_IMPAIR_LOSS:-0}"
+IMPAIR_DUP="${M7_ZONE_IMPAIR_DUP:-0}"
+IMPAIR_SEED="${M7_ZONE_IMPAIR_SEED:-1}"
 SCEN="$OUT/$LABEL"
 BIN="$OUT/_bin"
 mkdir -p "$SCEN" "$BIN"
@@ -102,6 +107,9 @@ if [ "$ZONE_EVENT_BATCH" = "1" ]; then
 fi
 if [ "$ZONE_EVENT_ACK_BATCH" = "1" ]; then
   ZONE_ARGS+=( -event-ack-batch )
+fi
+if [ "$IMPAIR_RTT" != "0ms" ] || [ "$IMPAIR_JITTER" != "0ms" ] || [ "$IMPAIR_LOSS" != "0" ] || [ "$IMPAIR_DUP" != "0" ]; then
+  ZONE_ARGS+=( -impair-rtt "$IMPAIR_RTT" -impair-jitter "$IMPAIR_JITTER" -impair-loss "$IMPAIR_LOSS" -impair-dup "$IMPAIR_DUP" -impair-seed "$IMPAIR_SEED" )
 fi
 "$BIN/go-zone$EXE" "${ZONE_ARGS[@]}" > "$SCEN/zone.log" 2>&1 &
 ZPID=$!
