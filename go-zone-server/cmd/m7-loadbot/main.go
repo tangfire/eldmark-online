@@ -893,22 +893,67 @@ func main() {
 			}
 			return err
 		}
-		if err := sendAuth(c); err != nil {
-			rep.Failures = append(rep.Failures, fmt.Sprintf("client %d auth send: %v", i, err))
-			c.close()
-			continue
+		// Handshake with bounded retransmits of the same AUTH ticket (a single
+		// UDP WELCOME can be lost even under 1% loss). A v4 request first
+		// retransmits v4 for up to 1.5 s, then downgrades to v3 with the same
+		// ticket for old v0.5.1 servers that silently drop v4 headers.
+		deadline := time.Now().Add(*joinTimeout)
+		fallbackAt := time.Time{}
+		if wantedVersion == protocol.VersionV4 {
+			fallbackAt = time.Now().Add(1500 * time.Millisecond)
 		}
-		firstWait := *joinTimeout
-		if wantedVersion == protocol.VersionV4 && firstWait > 1500*time.Millisecond {
-			// Give a v0.5.1 server (which silently drops v4 headers) a short
-			// window, then retry AUTH as v3 without consuming a new ticket.
-			firstWait = 1500 * time.Millisecond
-		}
-		_, werr := c.waitWelcome(firstWait)
-		if werr != nil && wantedVersion == protocol.VersionV4 {
-			c.setVersion(protocol.VersionV3)
-			if serr := sendAuth(c); serr == nil {
-				_, werr = c.waitWelcome(*joinTimeout)
+		const authRetry = 250 * time.Millisecond
+		sentV3 := wantedVersion != protocol.VersionV4
+		var lastSend time.Time
+		var werr error
+		for {
+			c.mu.Lock()
+			welcomed := len(c.welcomes) > 0
+			rejected := len(c.rejects) > 0
+			c.mu.Unlock()
+			if welcomed {
+				werr = nil
+				break
+			}
+			if rejected {
+				werr = fmt.Errorf("rejected by server")
+				break
+			}
+			now := time.Now()
+			if !now.Before(deadline) {
+				werr = fmt.Errorf("timeout waiting for welcome")
+				break
+			}
+			if !sentV3 && !now.Before(fallbackAt) {
+				sentV3 = true
+				c.setVersion(protocol.VersionV3)
+				lastSend = time.Time{}
+			}
+			if lastSend.IsZero() || now.Sub(lastSend) >= authRetry {
+				if err := sendAuth(c); err != nil {
+					werr = fmt.Errorf("auth send: %w", err)
+					break
+				}
+				lastSend = now
+			}
+			wait := 100 * time.Millisecond
+			if rem := time.Until(deadline); rem < wait {
+				wait = rem
+			}
+			if !sentV3 && !fallbackAt.IsZero() {
+				if rem := time.Until(fallbackAt); rem < wait {
+					wait = rem
+				}
+			}
+			if wait < 5*time.Millisecond {
+				wait = 5 * time.Millisecond
+			}
+			if _, err := c.waitWelcome(wait); err == nil {
+				werr = nil
+				break
+			} else if strings.HasPrefix(err.Error(), "rejected") {
+				werr = err
+				break
 			}
 		}
 		if werr != nil {
@@ -916,13 +961,45 @@ func main() {
 			c.close()
 			continue
 		}
-		if err := c.ready(); err != nil {
-			rep.Failures = append(rep.Failures, fmt.Sprintf("client %d ready: %v", i, err))
-			c.close()
-			continue
+		// READY is also a single critical UDP datagram; retransmit it (the
+		// server ignores duplicate READY while in world) until the first
+		// snapshot arrives or joinTimeout expires.
+		readyDeadline := time.Now().Add(*joinTimeout)
+		var lastReady time.Time
+		var rerr error
+		for {
+			c.mu.Lock()
+			haveSnap := c.haveSnap
+			c.mu.Unlock()
+			if haveSnap {
+				rerr = nil
+				break
+			}
+			if !time.Now().Before(readyDeadline) {
+				rerr = fmt.Errorf("timeout waiting for first snapshot")
+				break
+			}
+			if lastReady.IsZero() || time.Since(lastReady) >= 250*time.Millisecond {
+				if err := c.ready(); err != nil {
+					rerr = fmt.Errorf("ready: %w", err)
+					break
+				}
+				lastReady = time.Now()
+			}
+			wait := 100 * time.Millisecond
+			if rem := time.Until(readyDeadline); rem < wait {
+				wait = rem
+			}
+			if wait < 5*time.Millisecond {
+				wait = 5 * time.Millisecond
+			}
+			if err := c.waitSnapshot(wait); err == nil {
+				rerr = nil
+				break
+			}
 		}
-		if err := c.waitSnapshot(*joinTimeout); err != nil {
-			rep.Failures = append(rep.Failures, fmt.Sprintf("client %d %v", i, err))
+		if rerr != nil {
+			rep.Failures = append(rep.Failures, fmt.Sprintf("client %d %v", i, rerr))
 			c.close()
 			continue
 		}
