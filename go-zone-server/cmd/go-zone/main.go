@@ -593,6 +593,21 @@ func main() {
 			fmt.Fprintf(w, "game_deaths %d\n", adapter.World().Deaths())
 			fmt.Fprintf(w, "game_respawns %d\n", adapter.World().Respawns())
 			fmt.Fprintf(w, "game_live_entities %d\n", adapter.World().LiveEntities())
+			// M7-04: live_npcs counts LIVING NPCs only; registered includes
+			// dead bodies waiting for cleanup/respawn, tracked as corpses.
+			fmt.Fprintf(w, "game_npc_registered %d\n", adapter.World().RegisteredNpcs())
+			fmt.Fprintf(w, "game_npc_corpses %d\n", adapter.World().NpcCorpses())
+			fmt.Fprintf(w, "game_npc_ticks_total %d\n", adapter.World().NpcStepTicks())
+			fmt.Fprintf(w, "game_npc_alive_any_ticks %d\n", adapter.World().NpcAliveAnyTicks())
+			fmt.Fprintf(w, "game_npc_corpse_ticks %d\n", adapter.World().NpcCorpseTicks())
+			aliveHist := adapter.World().NpcAliveHistogram()
+			for i, v := range aliveHist {
+				name := fmt.Sprintf("game_npc_alive_ticks_%d", i)
+				if i == len(aliveHist)-1 {
+					name = "game_npc_alive_ticks_16plus"
+				}
+				fmt.Fprintf(w, "%s %d\n", name, v)
+			}
 			fmt.Fprintf(w, "game_live_npcs %d\n", adapter.World().LiveNpcs())
 			fmt.Fprintf(w, "game_live_projectiles %d\n", adapter.World().LiveProjectileCount())
 			fmt.Fprintf(w, "game_live_status_effects %d\n", adapter.World().LiveStatusEffects())

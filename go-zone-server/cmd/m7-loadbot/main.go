@@ -390,8 +390,14 @@ type worldSample struct {
 	Tick              int64   `json:"tick"`
 	Sessions          int64   `json:"sessions"`
 	LiveEntities      int64   `json:"live_entities"`
+	NpcRegistered     int64   `json:"registered_npcs"`
 	LiveNpcs          int64   `json:"live_npcs"`
+	NpcCorpses        int64   `json:"npc_corpses"`
 	NpcsEngaged       int64   `json:"npcs_engaged"`
+	NpcTicksTotal     int64   `json:"npc_ticks_total"`
+	NpcAliveAnyTicks  int64   `json:"npc_alive_any_ticks"`
+	NpcCorpseTicks    int64   `json:"npc_corpse_ticks"`
+	NpcCombatTicks    int64   `json:"npc_combat_ticks"`
 	LiveProjectiles   int64   `json:"live_projectiles"`
 	LiveStatuses      int64   `json:"live_status_effects"`
 	Attacks           int64   `json:"attacks"`
@@ -445,8 +451,11 @@ func fetchMetricsMap(url string) (map[string]int64, error) {
 func buildWorldSample(sec float64, m map[string]int64) worldSample {
 	return worldSample{
 		Sec: sec, Tick: m["tickfire_zone_ticks"], Sessions: m["tickfire_zone_sessions"],
-		LiveEntities: m["game_live_entities"], LiveNpcs: m["game_live_npcs"],
-		NpcsEngaged: m["game_live_npcs_engaged"], LiveProjectiles: m["game_live_projectiles"],
+		LiveEntities: m["game_live_entities"], NpcRegistered: m["game_npc_registered"],
+		LiveNpcs: m["game_live_npcs"], NpcCorpses: m["game_npc_corpses"],
+		NpcsEngaged: m["game_live_npcs_engaged"], NpcTicksTotal: m["game_npc_ticks_total"],
+		NpcAliveAnyTicks: m["game_npc_alive_any_ticks"], NpcCorpseTicks: m["game_npc_corpse_ticks"],
+		NpcCombatTicks: m["game_npc_combat_ticks"], LiveProjectiles: m["game_live_projectiles"],
 		LiveStatuses: m["game_live_status_effects"],
 		Attacks:      m["game_attacks_started"], Hits: m["game_hits_resolved"], Deaths: m["game_deaths"],
 		NpcDeaths: m["game_npc_deaths"], PlayerDeaths: m["game_player_deaths"], Respawns: m["game_respawns"],

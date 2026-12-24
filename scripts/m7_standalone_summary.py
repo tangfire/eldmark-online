@@ -4,6 +4,7 @@ per-second world time series, nav-failure classification and tick-diag ring."""
 import argparse
 import json
 import os
+import re
 import sys
 from collections import Counter
 
@@ -60,6 +61,11 @@ def main():
     def pct(k):
         return me.get(k, 0)
 
+    configured_npcs = None
+    mc = re.search(r"npcs=(\d+)", args.npc_config or "")
+    if mc:
+        configured_npcs = int(mc.group(1))
+
     cpu_s = d("process_cpu_seconds")
 
     # World time series (1 s sampling during the window).
@@ -68,8 +74,16 @@ def main():
     if series:
         live = [int(s.get("live_npcs", 0)) for s in series]
         engaged = [int(s.get("npcs_engaged", 0)) for s in series]
+        has_split = any(("registered_npcs" in s or "npc_corpses" in s) for s in series)
+        registered = [int(s.get("registered_npcs", 0)) for s in series]
+        corpses = [int(s.get("npc_corpses", 0)) for s in series]
         alive_samples = sum(1 for v in live if v > 0)
         eng_samples = sum(1 for v in engaged if v > 0)
+        all_alive_samples = None
+        all_alive_fraction = None
+        if configured_npcs is not None:
+            all_alive_samples = sum(1 for v in live if v == configured_npcs)
+            all_alive_fraction = round(all_alive_samples / len(live), 3)
         first, last = series[0], series[-1]
         def delta(k):
             return int(last.get(k, 0)) - int(first.get(k, 0))
@@ -81,6 +95,16 @@ def main():
             "live_npcs_avg": round(sum(live) / len(live), 2),
             "alive_samples": alive_samples,
             "alive_fraction": round(alive_samples / len(live), 3),
+            "all_alive_samples": all_alive_samples,
+            "all_alive_fraction": all_alive_fraction,
+            "configured_npcs": configured_npcs,
+            "has_split_fields": has_split,
+            "registered_min": min(registered) if has_split else None,
+            "registered_max": max(registered) if has_split else None,
+            "registered_avg": round(sum(registered) / len(registered), 2) if has_split else None,
+            "corpses_min": min(corpses) if has_split else None,
+            "corpses_max": max(corpses) if has_split else None,
+            "corpses_avg": round(sum(corpses) / len(corpses), 2) if has_split else None,
             "engaged_min": min(engaged),
             "engaged_max": max(engaged),
             "engaged_avg": round(sum(engaged) / len(engaged), 2),
@@ -146,6 +170,40 @@ def main():
             "phase_order": diag.get("phase_order") or [],
         }
 
+    # M7-04 per-tick NPC distribution (cumulative counters/gauges from
+    # World.publishLiveStats, delta over the measured window). Old reports
+    # without these keys cleanly fall back to sampled values with present=false.
+    hist = {}
+    for i in range(16):
+        hist[str(i)] = d(f"game_npc_alive_ticks_{i}")
+    hist["16+"] = d("game_npc_alive_ticks_16plus")
+    hist_total = sum(hist.values())
+    ticks_metric = d("game_npc_ticks_total")
+    alive_any_ticks = sum(v for k, v in hist.items() if k != "0")
+    engaged_ticks = d("game_npc_combat_ticks")
+    per_tick_total = hist_total if hist_total > 0 else ticks_metric
+    all_cfg_ticks = None
+    all_cfg_frac = None
+    if configured_npcs is not None and configured_npcs < 16 and per_tick_total > 0:
+        all_cfg_ticks = hist.get(str(configured_npcs), 0)
+        all_cfg_frac = round(all_cfg_ticks / per_tick_total, 4)
+    corpse_ticks = d("game_npc_corpse_ticks")
+    npc_ticks = {
+        "present": bool(hist_total > 0 or ticks_metric > 0),
+        "total": per_tick_total,
+        "ticks_metric": ticks_metric,
+        "histogram": hist,
+        "alive_any_ticks": alive_any_ticks,
+        "alive_any_fraction": round(alive_any_ticks / per_tick_total, 4) if per_tick_total > 0 else 0.0,
+        "configured_npcs": configured_npcs,
+        "all_configured_alive_ticks": all_cfg_ticks,
+        "all_configured_alive_fraction": all_cfg_frac,
+        "corpse_ticks": corpse_ticks,
+        "corpse_fraction": round(corpse_ticks / per_tick_total, 4) if per_tick_total > 0 else 0.0,
+        "engaged_ticks": engaged_ticks,
+        "engaged_fraction": round(engaged_ticks / per_tick_total, 4) if per_tick_total > 0 else 0.0,
+    }
+
     out = {
         "label": args.label,
         "clients": args.clients,
@@ -196,7 +254,10 @@ def main():
             "player_respawns": d("game_player_respawns"),
             "npc_reinforcements": d("game_npc_reinforcements"),
             "npc_target_lost": d("game_npc_target_lost"),
-            "npc_combat_ticks": d("game_npc_combat_ticks"),
+            "npc_combat_ticks": engaged_ticks,
+            "npc_corpse_ticks": corpse_ticks,
+            "npc_alive_any_ticks": d("game_npc_alive_any_ticks"),
+            "npc_ticks_total": ticks_metric,
             "projectiles_fired": d("game_projectiles_fired"),
             "projectiles_impact": d("game_projectiles_impact"),
             "projectiles_expired": d("game_projectiles_expired"),
@@ -225,6 +286,8 @@ def main():
         "zone_end_gauges": {
             "sessions": pct("tickfire_zone_sessions"),
             "live_entities": pct("game_live_entities"),
+            "npc_registered": pct("game_npc_registered"),
+            "npc_corpses": pct("game_npc_corpses"),
             "live_npcs": pct("game_live_npcs"),
             "live_npcs_engaged": pct("game_live_npcs_engaged"),
             "live_projectiles": pct("game_live_projectiles"),
@@ -248,6 +311,7 @@ def main():
             "gc_pause_total_ns": d("process_gc_pause_total_ns"),
         },
         "world_series": npc_series,
+        "npc_ticks": npc_ticks,
         "nav_analysis": nav_analysis,
         "tick_diag": diag_analysis,
     }
@@ -287,10 +351,28 @@ def main():
     if args.require_npc_load:
         chk("npc_series_present", bool(npc_series), f"samples={len(series)}")
         if npc_series:
-            chk("npc_alive_all_samples", npc_series["live_npcs_min"] > 0,
-                f"min={npc_series['live_npcs_min']} avg={npc_series['live_npcs_avg']} max={npc_series['live_npcs_max']} alive_frac={npc_series['alive_fraction']}")
-            chk("npc_engaged_fraction_ge_50pct", npc_series["engaged_fraction"] >= 0.5,
-                f"engaged_frac={npc_series['engaged_fraction']} avg={npc_series['engaged_avg']}")
+            if npc_ticks["present"]:
+                # Per-tick cumulative counters are authoritative: separate
+                # "at least one alive", "all configured alive", "corpses" and
+                # "actually in combat".
+                chk("npc_alive_any_all_ticks",
+                    npc_ticks["total"] > 0 and npc_ticks["alive_any_ticks"] == npc_ticks["total"],
+                    f"alive_any={npc_ticks['alive_any_ticks']}/{npc_ticks['total']} "
+                    f"alive_any_frac={npc_ticks['alive_any_fraction']} "
+                    f"all_configured={npc_ticks['all_configured_alive_ticks']}/{npc_ticks['total']} "
+                    f"all_configured_frac={npc_ticks['all_configured_alive_fraction']} "
+                    f"sample_min={npc_series['live_npcs_min']} sample_all_alive_frac={npc_series['all_alive_fraction']}")
+                chk("npc_engaged_tick_fraction_ge_50pct", npc_ticks["engaged_fraction"] >= 0.5,
+                    f"engaged_ticks={npc_ticks['engaged_ticks']}/{npc_ticks['total']} "
+                    f"engaged_frac={npc_ticks['engaged_fraction']} "
+                    f"corpse_ticks={npc_ticks['corpse_ticks']} "
+                    f"sample_engaged_frac={npc_series['engaged_fraction']}")
+            else:
+                # Legacy raw summaries (pre-M7-04) only have 1 s samples.
+                chk("npc_alive_all_samples", npc_series["live_npcs_min"] > 0,
+                    f"legacy-sampled min={npc_series['live_npcs_min']} avg={npc_series['live_npcs_avg']} max={npc_series['live_npcs_max']} alive_frac={npc_series['alive_fraction']}")
+                chk("npc_engaged_fraction_ge_50pct", npc_series["engaged_fraction"] >= 0.5,
+                    f"legacy-sampled engaged_frac={npc_series['engaged_fraction']} avg={npc_series['engaged_avg']}")
 
     failed = [c for c in checks if not c["ok"]]
     out["checks"] = checks
@@ -310,16 +392,30 @@ def main():
           f"reinforcements={zw['npc_reinforcements']} target_lost={zw['npc_target_lost']} npc_combat_ticks={zw['npc_combat_ticks']}) "
           f"projectiles fired={zw['projectiles_fired']} impact={zw['projectiles_impact']} expired={zw['projectiles_expired']} peak={zw['projectiles_peak']} "
           f"status_applied={zw['status_applied']}")
+    if npc_ticks["present"]:
+        key = "16+" if configured_npcs is not None and configured_npcs >= 16 else str(configured_npcs)
+        print(f"  npc ticks: total={npc_ticks['total']} alive_any={npc_ticks['alive_any_ticks']}/{npc_ticks['total']} "
+              f"({npc_ticks['alive_any_fraction']:.4f}) configured={configured_npcs} "
+              f"all_configured_alive={npc_ticks['all_configured_alive_ticks']}/{npc_ticks['total']} "
+              f"({npc_ticks['all_configured_alive_fraction']}) corpse_ticks={npc_ticks['corpse_ticks']} "
+              f"({npc_ticks['corpse_fraction']:.4f}) engaged_ticks={npc_ticks['engaged_ticks']}/{npc_ticks['total']} "
+              f"({npc_ticks['engaged_fraction']:.4f}) hist={npc_ticks['histogram']}")
     if npc_series:
+        split = ""
+        if npc_series.get("has_split_fields"):
+            split = (f" registered min/avg/max={npc_series['registered_min']}/{npc_series['registered_avg']}/{npc_series['registered_max']}"
+                     f" corpses min/avg/max={npc_series['corpses_min']}/{npc_series['corpses_avg']}/{npc_series['corpses_max']}"
+                     f" all_alive_frac={npc_series['all_alive_fraction']}")
         print(f"  npc series: samples={npc_series['samples']} covered={npc_series['covered_s']}s live_npcs min/avg/max="
               f"{npc_series['live_npcs_min']}/{npc_series['live_npcs_avg']}/{npc_series['live_npcs_max']} alive_frac={npc_series['alive_fraction']} "
               f"engaged min/avg/max={npc_series['engaged_min']}/{npc_series['engaged_avg']}/{npc_series['engaged_max']} engaged_frac={npc_series['engaged_fraction']} "
               f"npc_deaths={npc_series['npc_deaths']} npc_respawns={npc_series['npc_respawns']} player_deaths={npc_series['player_deaths']} "
-              f"nav_failures={npc_series['nav_failures']}")
+              f"nav_failures={npc_series['nav_failures']}{split}")
     print(f"  process: cpu={out['zone_process_window']['cpu_percent_of_one_core']:.2f}% of 1 core, goroutines={g0}->{g1}, "
           f"heap_alloc={out['zone_end_gauges']['heap_alloc_bytes']} heap_sys={out['zone_end_gauges']['heap_sys_bytes']} "
           f"gc={out['zone_process_window']['gc_count']} pause_ms={out['zone_process_window']['gc_pause_total_ns']/1e6:.2f}")
     print(f"  gauges: entities={out['zone_end_gauges']['live_entities']} npcs={out['zone_end_gauges']['live_npcs']} "
+          f"registered={out['zone_end_gauges']['npc_registered']} corpses={out['zone_end_gauges']['npc_corpses']} "
           f"engaged={out['zone_end_gauges']['live_npcs_engaged']} projectiles={out['zone_end_gauges']['live_projectiles']} "
           f"statuses={out['zone_end_gauges']['live_status_effects']} fortress pending={zw['fortress_pending']} peak={zw['fortress_peak_pending']}")
     print(f"  network: bytes_in={zw['transport_bytes_in']} bytes_out={zw['transport_bytes_out']} "

@@ -270,6 +270,17 @@ type World struct {
 	playerRespawns    atomic.Uint64
 	npcReinforcements atomic.Uint64
 	npcTargetLost     atomic.Uint64
+	// M7-04 NPC accounting split: registered bodies (including dead
+	// corpses waiting for cleanup), living NPCs, corpses and engaged living
+	// NPCs are tracked separately, with cumulative per-tick counts and an
+	// alive-count histogram so validation never infers per-frame survival
+	// from 1 s samples.
+	npcRegistered  atomic.Uint64
+	npcCorpses     atomic.Uint64
+	npcStepTicks   atomic.Uint64
+	npcCorpseTicks atomic.Uint64
+	npcAliveAny    atomic.Uint64
+	npcAliveHist   [NpcAliveHistogramBuckets]atomic.Uint64
 	// M7-03 bounded tick diagnostics (nil = zero overhead normal path).
 	diag *TickDiagnostics
 	// M7-02 live gauges + projectile/status counters for standalone /metrics.
@@ -358,19 +369,41 @@ func (w *World) ProjectilesPeak() uint64     { return w.projPeak.Load() }
 func (w *World) StatusesApplied() uint64     { return w.statusApplied.Load() }
 
 func (w *World) publishLiveStats() {
-	var npcs, engaged, effects uint64
+	var registered, alive, corpses, engaged, effects uint64
 	for _, e := range w.entities {
 		if e.Type == EntityNpc {
-			npcs++
-			if !e.Dead && e.Npc != nil && e.Npc.State == NpcCombat {
-				engaged++
+			registered++
+			if e.Dead {
+				// M7-04 fix: a dead NPC body waiting for corpse cleanup or
+				// same-body respawn is NOT alive. It is counted separately
+				// as a registered corpse.
+				corpses++
+			} else {
+				alive++
+				if e.Npc != nil && e.Npc.State == NpcCombat {
+					engaged++
+				}
 			}
 		}
 		effects += uint64(len(e.Effects))
 	}
 	w.liveEntities.Store(uint64(len(w.entities)))
-	w.liveNpcs.Store(npcs)
+	w.npcRegistered.Store(registered)
+	w.liveNpcs.Store(alive)
+	w.npcCorpses.Store(corpses)
 	w.npcEngaged.Store(engaged)
+	w.npcStepTicks.Add(1)
+	if alive > 0 {
+		w.npcAliveAny.Add(1)
+	}
+	if corpses > 0 {
+		w.npcCorpseTicks.Add(1)
+	}
+	bucket := alive
+	if bucket >= NpcAliveHistogramBuckets {
+		bucket = NpcAliveHistogramBuckets - 1
+	}
+	w.npcAliveHist[bucket].Add(1)
 	if engaged > 0 {
 		w.npcCombatTicks.Add(1)
 	}
@@ -458,8 +491,16 @@ func (w *World) NavFailureLog() []NavFailureRecord {
 	return out
 }
 
-// M7-03 NPC load / combat counters.
+// M7-03/M7-04 NPC load / combat counters.
+//
+// LiveNpcs is the number of LIVING NPC entities (dead bodies awaiting
+// cleanup/respawn are excluded; see NpcCorpses/RegisteredNpcs).
 func (w *World) LiveNpcsEngaged() uint64   { return w.npcEngaged.Load() }
+func (w *World) RegisteredNpcs() uint64    { return w.npcRegistered.Load() }
+func (w *World) NpcCorpses() uint64        { return w.npcCorpses.Load() }
+func (w *World) NpcStepTicks() uint64      { return w.npcStepTicks.Load() }
+func (w *World) NpcCorpseTicks() uint64    { return w.npcCorpseTicks.Load() }
+func (w *World) NpcAliveAnyTicks() uint64  { return w.npcAliveAny.Load() }
 func (w *World) NpcCombatTicks() uint64    { return w.npcCombatTicks.Load() }
 func (w *World) NpcDeaths() uint64         { return w.npcDeaths.Load() }
 func (w *World) PlayerDeaths() uint64      { return w.playerDeaths.Load() }
@@ -467,6 +508,21 @@ func (w *World) NpcRespawns() uint64       { return w.npcRespawns.Load() }
 func (w *World) PlayerRespawns() uint64    { return w.playerRespawns.Load() }
 func (w *World) NpcReinforcements() uint64 { return w.npcReinforcements.Load() }
 func (w *World) NpcTargetLost() uint64     { return w.npcTargetLost.Load() }
+
+// NpcAliveHistogramBuckets is the number of live-NPC count buckets: index
+// 0..15 hold exact counts and index 16 is "16 or more".
+const NpcAliveHistogramBuckets = 17
+
+// NpcAliveHistogram returns a copy of the cumulative per-Step distribution
+// of living NPC counts (index = alive count, last bucket = 16+). The sum is
+// NpcStepTicks.
+func (w *World) NpcAliveHistogram() [NpcAliveHistogramBuckets]uint64 {
+	var out [NpcAliveHistogramBuckets]uint64
+	for i := range w.npcAliveHist {
+		out[i] = w.npcAliveHist[i].Load()
+	}
+	return out
+}
 
 // SetTickDiagnostics enables bounded per-tick diagnostics (nil disables).
 func (w *World) SetTickDiagnostics(d *TickDiagnostics) { w.diag = d }
