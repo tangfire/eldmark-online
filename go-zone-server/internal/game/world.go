@@ -259,6 +259,7 @@ type World struct {
 	navFailBudget      atomic.Uint64
 	navFailUnreachable atomic.Uint64
 	navFailPathLen     atomic.Uint64
+	navFailBackoffs    atomic.Uint64
 	navFailMu          sync.Mutex
 	navFailRing        []NavFailureRecord
 	navFailRingLimit   int
@@ -464,6 +465,7 @@ func (w *World) NavFailGoalSnap() uint64    { return w.navFailGoal.Load() }
 func (w *World) NavFailBudget() uint64      { return w.navFailBudget.Load() }
 func (w *World) NavFailUnreachable() uint64 { return w.navFailUnreachable.Load() }
 func (w *World) NavFailPathLen() uint64     { return w.navFailPathLen.Load() }
+func (w *World) NavFailBackoffs() uint64    { return w.navFailBackoffs.Load() }
 
 // NavFailureRecord is one bounded navigation failure event for replay.
 type NavFailureRecord struct {

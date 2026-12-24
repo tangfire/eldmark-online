@@ -290,6 +290,15 @@ func (c *client) drive(stop <-chan struct{}, idx int, aimNearest bool, fireMode 
 		snapTick := snap.ServerTick
 		if nextTick == 0 {
 			nextTick = snapTick + 8
+		} else if nextTick+2 <= snapTick {
+			// The real client predicts/syncs its newest tick to the server
+			// (NetClient._tick_sync), so a host stall never leaves it sending
+			// stale ticks. Without this resync a lagging bot kept sending
+			// already-consumed ticks (TickFire counts every stale-only batch
+			// in inputs_rejected). Jump to the normal lead: this skips stale
+			// ticks (server substitutes them) and keeps the same 60 Hz batch
+			// rate; it never lowers load, events or reliability.
+			nextTick = snapTick + 8
 		}
 		if nextTick > snapTick+25 {
 			time.Sleep(2 * time.Millisecond)

@@ -302,6 +302,15 @@ type NpcBrain struct {
 	// place does not follow the path and must not be judged as a navigation
 	// stall (M6-3B.2).
 	navFollowing bool
+	// Bounded retry backoff after a failed navigation search (M7-04): the
+	// failed goal/gate is remembered with a retry tick so an unchanged
+	// unreachable or airborne target is not re-searched on every think.
+	// Target movement, landing/floor change and gate changes retry at once.
+	navFailActive bool
+	navFailGoal   Vec3
+	navFailGate   GateBlocker
+	navFailReason NavFailReason
+	navFailUntil  uint32
 }
 
 // newNpcBrain seeds the RNG from identity so the same spawn always replays
@@ -556,6 +565,31 @@ func (b *NpcBrain) clearPath() {
 	b.pathHasGate = false
 	b.navBestDist = 0
 	b.navBestTick = 0
+	b.clearNavFailure()
+}
+
+func (b *NpcBrain) clearNavFailure() {
+	b.navFailActive = false
+	b.navFailReason = NavFailNone
+	b.navFailUntil = 0
+}
+
+// navFailureBackoffActive reports whether a failed search for the same goal
+// and gate state is still inside its bounded retry wait. A goal move beyond
+// NpcRepathGoalDistance, a vertical change beyond NpcSameFloorTol (target
+// landing or changing floor) or a gate state change returns false so the
+// next steer searches again immediately.
+func (b *NpcBrain) navFailureBackoffActive(tick uint32, goal Vec3, gate GateBlocker) bool {
+	if !b.navFailActive || tick >= b.navFailUntil || gate != b.navFailGate {
+		return false
+	}
+	if distance3(b.navFailGoal, goal) > NpcRepathGoalDistance {
+		return false
+	}
+	if math.Abs(b.navFailGoal.Y-goal.Y) > NpcSameFloorTol {
+		return false
+	}
+	return true
 }
 
 // resetNavProgress clears the navigation progress/stall state (state change
@@ -565,6 +599,7 @@ func (b *NpcBrain) resetNavProgress() {
 	b.navBestDist = 0
 	b.navBestTick = 0
 	b.navStallCount = 0
+	b.clearNavFailure()
 }
 
 // steer returns the point to walk toward for `goal` from `pos` (hfsm
@@ -601,30 +636,49 @@ func (b *NpcBrain) steer(goal, pos Vec3, tick uint32, self *Entity, w *World) Ve
 		distance3(b.path[len(b.path)-1], goal) > NpcRepathGoalDistance {
 		need = true
 	}
+	skippedBackoff := false
 	if need {
-		if len(b.path) > 0 {
-			w.navReplans.Add(1)
+		if b.navFailureBackoffActive(tick, goal, gate) {
+			w.navFailBackoffs.Add(1)
+			skippedBackoff = true
+		} else {
+			if len(b.path) > 0 {
+				w.navReplans.Add(1)
+			}
+			if goalMoved {
+				// A new goal starts a fresh progress streak; a replan for the
+				// same goal keeps the stall count so repeated failing routes
+				// escalate (M6-3B.2).
+				b.navStallCount = 0
+			}
+			path, reason := w.navPathFromNPC(self, pos, goal, realm)
+			if reason != NavFailNone && reason != NavFailNoGeometry {
+				delay := uint32(NpcNavFailBackoffTicks)
+				if self != nil && NpcNavFailBackoffJitterTicks > 0 {
+					delay += uint32(self.NetID) % uint32(NpcNavFailBackoffJitterTicks)
+				}
+				b.navFailActive = true
+				b.navFailGoal = goal
+				b.navFailGate = gate
+				b.navFailReason = reason
+				b.navFailUntil = tick + delay
+			} else {
+				b.clearNavFailure()
+			}
+			b.path = path
+			b.pathTick = tick
+			b.pathGoal = goal
+			b.pathGate = gate
+			b.pathHasGate = true
+			// Follow the path from its snapped start node: the smoothing
+			// validated node-to-node segments from that node, not lines from
+			// the guard's actual position to a later shortcut node.
+			b.pathIndex = 0
+			b.navBestDist = 0
+			b.navBestTick = tick
 		}
-		if goalMoved {
-			// A new goal starts a fresh progress streak; a replan for the
-			// same goal keeps the stall count so repeated failing routes
-			// escalate (M6-3B.2).
-			b.navStallCount = 0
-		}
-		path := w.navPathFromNPC(self, pos, goal, realm)
-		b.path = path
-		b.pathTick = tick
-		b.pathGoal = goal
-		b.pathGate = gate
-		b.pathHasGate = true
-		// Follow the path from its snapped start node: the smoothing
-		// validated node-to-node segments from that node, not lines from
-		// the guard's actual position to a later shortcut node.
-		b.pathIndex = 0
-		b.navBestDist = 0
-		b.navBestTick = tick
 	}
-	recomputed := need
+	recomputed := need && !skippedBackoff
 	if len(b.path) == 0 {
 		b.navFollowing = false
 		return goal

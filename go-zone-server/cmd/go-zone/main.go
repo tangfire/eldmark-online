@@ -648,6 +648,7 @@ func main() {
 			fmt.Fprintf(w, "game_nav_fail_budget %d\n", adapter.World().NavFailBudget())
 			fmt.Fprintf(w, "game_nav_fail_unreachable %d\n", adapter.World().NavFailUnreachable())
 			fmt.Fprintf(w, "game_nav_fail_path_too_long %d\n", adapter.World().NavFailPathLen())
+			fmt.Fprintf(w, "game_nav_fail_backoffs %d\n", adapter.World().NavFailBackoffs())
 			// M6-3A: bounded patrol recovery events (unreachable point skipped)
 			fmt.Fprintf(w, "game_patrol_stuck %d\n", adapter.World().PatrolStuck())
 			// M6-3B: navigation counters (searches, failures, replans,

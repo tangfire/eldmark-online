@@ -32,6 +32,12 @@ LOAD_NAV_FAIL_RING="${M7_LOAD_NAV_FAIL_RING:-64}"
 SCEN="$OUT/$LABEL"
 BIN="$OUT/_bin"
 mkdir -p "$SCEN" "$BIN"
+# Resolve absolute paths: the build runs inside go-zone-server (cd below), so a
+# relative OUT would write binaries to a different directory than the one the
+# script later executes.
+OUT="$(cd "$OUT" && pwd)"
+SCEN="$OUT/$LABEL"
+BIN="$OUT/_bin"
 
 PY="$(command -v python || command -v python3 || true)"
 [ -n "$PY" ] || { echo "python required" >&2; exit 2; }

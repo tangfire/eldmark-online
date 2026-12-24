@@ -96,7 +96,17 @@ const (
 	// change, a cleared path (stuck) or the path ending short of the goal.
 	NpcRepathTicks        = 45  // REPATH_TICKS (upstream cadence, see above)
 	NpcRepathGoalDistance = 1.5 // REPATH_GOAL_DISTANCE
-	NpcWaypointDistance   = 0.8 // WAYPOINT_DISTANCE
+	// NpcNavFailBackoffTicks / Jitter bound repeated searches after a failed
+	// search for the same goal (M7-04): airborne/jumping targets and targets
+	// in an isolated nav component were re-searching on every 6-tick think
+	// (up to 4096 A* expansions each). A failed search now waits 1–2 s
+	// (60 ticks + netID phase) before retrying an unchanged goal/gate; a goal
+	// move > NpcRepathGoalDistance, a vertical change > NpcSameFloorTol
+	// (target landing/changing floor) or a gate change retries immediately.
+	// Normal (successful) chase is not affected.
+	NpcNavFailBackoffTicks       = 60
+	NpcNavFailBackoffJitterTicks = 60
+	NpcWaypointDistance          = 0.8 // WAYPOINT_DISTANCE
 
 	// Navigation progress detection (M6-3B.2): while a path exists and the
 	// plan asks to move, the distance to the current waypoint must improve
@@ -939,19 +949,20 @@ func (g *Geometry) nav() *navGrid {
 // nil when there is no geometry or no standable node near the endpoints.
 // Counters: searches, failures (goal node not reached), search time.
 func (w *World) NavPath(from, to Vec3, realm int) []Vec3 {
-	return w.navPathWithContext(nil, from, to, realm)
+	path, _ := w.navPathWithContext(nil, from, to, realm)
+	return path
 }
 
 // navPathFromNPC is the NPC steering entry: it records the requesting body,
 // target state and per-search cache work in the bounded M7-04 nav slow trace.
-func (w *World) navPathFromNPC(self *Entity, from, to Vec3, realm int) []Vec3 {
+func (w *World) navPathFromNPC(self *Entity, from, to Vec3, realm int) ([]Vec3, NavFailReason) {
 	return w.navPathWithContext(self, from, to, realm)
 }
 
-func (w *World) navPathWithContext(self *Entity, from, to Vec3, realm int) []Vec3 {
+func (w *World) navPathWithContext(self *Entity, from, to Vec3, realm int) ([]Vec3, NavFailReason) {
 	g := w.Arena.Geometry
 	if g == nil {
-		return nil
+		return nil, NavFailNoGeometry
 	}
 	ng := g.nav()
 	gate := w.gateBlocker()
@@ -1055,7 +1066,7 @@ func (w *World) navPathWithContext(self *Entity, from, to Vec3, realm int) []Vec
 		}
 		w.recordNavFailure(fr)
 	}
-	return path
+	return path, reason
 }
 
 // NavStats reports the navigation grid cache work: tiles built (each tile

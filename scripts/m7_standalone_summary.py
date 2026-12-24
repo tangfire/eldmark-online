@@ -354,6 +354,7 @@ def main():
             "nav_fail_budget": d("game_nav_fail_budget"),
             "nav_fail_unreachable": d("game_nav_fail_unreachable"),
             "nav_fail_path_too_long": d("game_nav_fail_path_too_long"),
+            "nav_fail_backoffs": d("game_nav_fail_backoffs"),
             "fortress_puts": d("game_fortress_persist_puts"),
             "fortress_put_ok": d("game_fortress_persist_put_ok"),
             "fortress_put_failed": d("game_fortress_persist_put_failed"),
@@ -512,7 +513,7 @@ def main():
           f"bot_bytes_in={bw.get('bytes_in')} bot_packets_in={bw.get('packets_in')}")
     print(f"  navigation: searches={zw['nav_searches']} replans={zw['nav_replans']} failures={zw['nav_failures']} stalls={zw['nav_stalls']} "
           f"fail[start={zw['nav_fail_start_snap']} goal={zw['nav_fail_goal_snap']} budget={zw['nav_fail_budget']} "
-          f"unreachable={zw['nav_fail_unreachable']} path_too_long={zw['nav_fail_path_too_long']}] "
+          f"unreachable={zw['nav_fail_unreachable']} path_too_long={zw['nav_fail_path_too_long']}] backoffs={zw['nav_fail_backoffs']} "
           f"target_lost={zw['npc_target_lost']} recorded_in_window={len(nav_records)} reasons={dict(nav_reason_counts)}")
     if nav_slow_analysis["count_total"] or nav_slow_analysis["count_in_window"]:
         nsa = nav_slow_analysis
